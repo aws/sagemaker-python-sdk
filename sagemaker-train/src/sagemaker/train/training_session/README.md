@@ -544,8 +544,11 @@ Every datum needs loss inputs, and which keys are required depends on the loss:
 |---|---|
 | `cross_entropy` | `target_tokens`, `weights` |
 | `ppo` / `importance_sampling` / `cispo` | `target_tokens`, `weights`, `logprobs`, `advantages` |
+| `dpo_sigmoid` | `target_tokens`, `weights`, `dpo_boundary_offset`, and `ref_log_prob` unless `reference_free` is set |
 
 Each is **per-token**: one value per `model_input` token, prompt included.
+The one exception is `dpo_boundary_offset`, which holds a single index (see
+[Preference pairs for `dpo_sigmoid`](#preference-pairs-for-dpo_sigmoid)).
 `weights` is what selects the tokens the loss applies to: `0.0` where the target
 is a prompt token, `1.0` where it is a response token. Pass them as `TensorData`
 (which also accepts a torch tensor or numpy array) so they carry a dtype.
@@ -594,6 +597,111 @@ mistakes are caught before the request leaves. A datum missing any of them
 raises, naming the datum, the loss function and the keys it needs. Giving
 response-length values instead of one per `model_input` token raises too,
 naming the datum and the key.
+
+#### Preference pairs for `dpo_sigmoid`
+
+`dpo_sigmoid` trains with Direct Preference Optimization (DPO), and the service
+computes the loss. Each datum packs one preference pair: the chosen sequence
+(prompt plus preferred response), then the rejected sequence (the same prompt
+plus the other response). Each sequence is shifted on its own, so
+`model_input` is `x[:-1]` and `target_tokens` is `x[1:]` for each side, joined.
+`dpo_boundary_offset` is the index in `model_input` where the rejected side
+starts, which is `len(prompt) + len(chosen) - 1`. `weights` select the response
+tokens on both sides.
+
+For prompt `1 2 3`, chosen response `11 12` and rejected response `21 22 23`:
+
+```text
+model_input          1  2  3  11 |  1  2  3  21  22
+target_tokens        2  3 11  12 |  2  3 21  22  23
+weights              0  0  1   1 |  0  0  1   1   1
+dpo_boundary_offset  [4]
+```
+
+The DPO loss compares the trained model with a reference model, the model as it
+was before DPO training, so each datum also carries `ref_log_prob`: the
+reference model's log-prob of each target token. Compute it on the training
+client itself, before the first `optim_step`, while its weights are still the
+reference: pack each batch without `ref_log_prob` and run `forward` on it once
+with `dpo_sigmoid` and `reference_free=True`. Use the DPO loss for this pass, not
+`cross_entropy`: it scores the chosen and the rejected sequence of each pair on
+their own, while a `cross_entropy` pass over the packed datum scores the rejected
+sequence with the chosen one in its context, and nothing downstream detects it.
+
+The pass returns the log-probs in `loss_fn_outputs`, under `logprobs`, in request
+order. Each datum contributes `len(model_input) + 1` values, and its reference
+log-probs are the first `len(model_input)` of them. A batch too large for one
+request is split, and then `loss_fn_outputs` holds one entry per request, in
+request order, so join the `logprobs` of every entry before splitting them per
+datum:
+
+```python
+from sagemaker.train.training_session import AdamParams, Datum, LossFunction, ModelInput
+
+def make_pair(prompt, chosen, rejected, ref_log_prob=None):
+    """One packed DPO datum for a prompt and its chosen and rejected responses."""
+    sides = [prompt + chosen, prompt + rejected]
+    loss_fn_inputs = {
+        "target_tokens": sides[0][1:] + sides[1][1:],
+        "weights": [0.0] * (len(prompt) - 1) + [1.0] * len(chosen)
+        + [0.0] * (len(prompt) - 1) + [1.0] * len(rejected),
+        "dpo_boundary_offset": [len(sides[0]) - 1],
+    }
+    if ref_log_prob is not None:
+        loss_fn_inputs["ref_log_prob"] = ref_log_prob
+    return Datum(
+        model_input=ModelInput.from_ints(sides[0][:-1] + sides[1][:-1]),
+        loss_fn_inputs=loss_fn_inputs,
+    )
+
+def with_reference(tc, pairs, beta=0.1):
+    """The pairs as datums carrying ref_log_prob. Call it before the first optim_step."""
+    batch = [make_pair(*pair) for pair in pairs]
+    result = tc.forward(
+        batch,
+        loss_fn=LossFunction.DPO_SIGMOID,
+        loss_fn_config={"beta": beta, "reference_free": True},
+    ).result()
+    flat = [v for entry in result.loss_fn_outputs for v in entry["logprobs"]["data"]]
+    datums, start = [], 0
+    for pair, datum in zip(pairs, batch):
+        n = datum.model_input.length
+        datums.append(make_pair(*pair, ref_log_prob=flat[start : start + n]))
+        start += n + 1   # skip the extra value at the end of each datum's row
+    if start != len(flat):
+        raise RuntimeError(f"{len(flat)} log-probs don't split into {len(batch)} datums")
+    return datums
+
+pairs = [([1, 2, 3], [11, 12], [21, 22, 23])]
+batch = with_reference(tc, pairs)   # the training client is still the reference model
+result = tc.forward_backward(
+    batch, loss_fn=LossFunction.DPO_SIGMOID, loss_fn_config={"beta": 0.1}
+).result()
+tc.optim_step(AdamParams(learning_rate=1e-4)).result()
+print(result.metrics)   # {"dpo/loss": ..., "dpo/accuracy": ..., "dpo/num_pairs": 1.0, ...}
+```
+
+Compute the reference for every batch you will train or evaluate on before the
+first `optim_step`, and keep the values: after that step the training client no
+longer holds the reference model, so a run that resumes needs the saved values.
+Use the same batches as training, so each reference call is the size of a
+training call.
+
+`loss_fn_config` takes `beta` (default `0.1`), `label_smoothing`, `sft_weight`
+(adds a supervised loss on the chosen response) and `reference_free`. With
+`reference_free=True` the loss uses no reference model and `ref_log_prob` can be
+left out. The metrics are means over the pairs (`dpo/loss`, `dpo/accuracy`,
+`dpo/chosen_reward`, `dpo/rejected_reward`, `dpo/reward_margin`, and
+`dpo/sft_loss` when `sft_weight` is above zero), plus the pair count
+`dpo/num_pairs`. Use `forward` with the same arguments to evaluate pairs without
+a gradient.
+
+Three mistakes are caught before the request leaves, each naming the datum: a
+boundary that isn't one whole number strictly inside `model_input`, a missing
+`ref_log_prob` without `reference_free`, and a `ref_log_prob` that isn't one
+value per token. A large batch is split across requests as for any other loss;
+the service sums the pairs up to the next `optim_step`, so the gradient is the
+same, and the combined result totals `dpo/num_pairs`.
 
 #### forward_backward
 
