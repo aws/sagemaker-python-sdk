@@ -78,6 +78,33 @@ def _get_pipeline_name_prefix(eval_type: EvalType) -> str:
     return f"{_PIPELINE_NAME_PREFIX}-{eval_type_name}"
 
 
+# ---------------------------------------------------------------------------
+# Unified evaluation job API (CreateJob / DescribeJob).
+#
+# GenAIEvaluation does not run through SageMaker Pipelines, so it has no
+# EvalType member: EvalType exists only to name pipelines and tag pipeline
+# executions.
+# ---------------------------------------------------------------------------
+
+GENAI_EVALUATION_JOB_CATEGORY = "GenAIEvaluation"
+GENAI_EVALUATION_SCHEMA_VERSION = "1.0.0"
+
+# Terminal JobStatus values this API returns. It never returns "Succeeded" -
+# that belongs to the Pipelines vocabulary, and waiting on it hangs forever.
+JOB_TERMINAL_STATUSES = frozenset({"Completed", "Failed", "Stopped", "DeleteFailed"})
+
+# The status that means the job produced results.
+JOB_SUCCESS_STATUS = "Completed"
+
+# Private-beta front door for us-west-2. The public endpoint does not carry the
+# GenAIEvaluation category yet, so an allow-listed account reaches it through
+# this URL, either as GenAIEvaluator(endpoint_url=...) or via boto3's
+# AWS_ENDPOINT_URL_SAGEMAKER environment variable.
+GENAI_EVALUATION_BETA_ENDPOINT_URL = (
+    "https://api.sagemaker.beta.us-west-2.ml-platform.aws.a2z.com"
+)
+
+
 # Tag keys for pipeline execution classification
 _TAG_EVAL_TYPE_PREFIX = "sagemaker-pysdk"
 _TAG_EVALUATION = "sagemaker-pysdk-evaluation"

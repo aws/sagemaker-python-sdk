@@ -18,14 +18,22 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from itertools import islice
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import pandas as pd
 
-from sagemaker.ai_registry.dataset_format_detector import DatasetFormatDetector
+from sagemaker.ai_registry.dataset_format_detector import (
+    FORMAT_MATCHERS,
+    SKILL_FORMAT_ALIASES,
+    DatasetFormatDetector,
+    FormatDetectionOptions,
+    FormatDetectionResult,
+    detect_dataset_format,
+)
 from sagemaker.ai_registry.air_hub import AIRHub
 from sagemaker.ai_registry.air_utils import (
     _determine_new_version,
@@ -205,6 +213,58 @@ class DataSet(AIRHubEntity):
     @classmethod
     def _get_hub_content_type_for_list(cls) -> str:
         return DATASET_HUB_CONTENT_TYPE
+
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="DataSet.detect_format")
+    def detect_format(
+        self, options: Optional[FormatDetectionOptions] = None
+    ) -> FormatDetectionResult:
+        """Detect the file format of this dataset from the first bytes of its ``source``.
+
+        Reads one ranged ``GetObject`` of the registered S3 object (1 MiB by default), so
+        a large dataset costs no download. The result carries the format name, a
+        confidence ratio, the other candidates, and the lines that failed.
+
+        Args:
+            options: Sample size, strict or relaxed selection, and the session for the S3
+                read. When the options carry no session, the read uses the dataset's
+                ``sagemaker_session``.
+
+        Returns:
+            FormatDetectionResult: ``format`` is one of the ``FORMAT_MATCHERS`` names
+                (``hf_prompt_completion``, ``dpo``, ``converse``, ...) or ``None``.
+
+        Raises:
+            ValueError: If the dataset has no ``source``.
+        """
+        if not self.source:
+            raise ValueError(f"DataSet '{self.name}' has no source to detect the format of.")
+        options = options or FormatDetectionOptions()
+        if options.sagemaker_session is None and self.sagemaker_session is not None:
+            options = replace(options, sagemaker_session=self.sagemaker_session)
+        return detect_dataset_format(self.source, options)
+
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="DataSet.check_format")
+    def check_format(
+        self,
+        expected: Union[str, DatasetFileFormat],
+        options: Optional[FormatDetectionOptions] = None,
+    ) -> bool:
+        """Return whether the detected format of this dataset is ``expected``.
+
+        Args:
+            expected: A ``DatasetFileFormat`` member, its value (``HF_Prompt_Completion``), a
+                skill alias (``open_weights_sft``), or a detector name (``hf_prompt_completion``).
+            options: Passed to :meth:`detect_format`.
+
+        Raises:
+            ValueError: If ``expected`` names no known format, or the dataset has no ``source``.
+        """
+        expected_name = expected.value if isinstance(expected, DatasetFileFormat) else expected
+        detector_name = SKILL_FORMAT_ALIASES.get(expected_name, expected_name)
+        if detector_name not in FORMAT_MATCHERS:
+            known = ", ".join(sorted(FORMAT_MATCHERS))
+            raise ValueError(f"Unknown dataset format '{expected_name}'. Known formats: {known}.")
+        return self.detect_format(options).format == detector_name
 
     @classmethod
     def _validate_dataset_file(cls, file_path: str) -> None:

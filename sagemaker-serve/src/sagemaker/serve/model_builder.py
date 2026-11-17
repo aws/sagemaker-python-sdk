@@ -23,11 +23,12 @@ import re
 import os
 import copy
 import logging
+import time
 import uuid
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TYPE_CHECKING, Union, Set
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING, Union, Set, Tuple
 from botocore.exceptions import ClientError
 import packaging.version
 
@@ -49,15 +50,18 @@ from sagemaker.core.shapes import (
     InferenceComponentSpecification,
     InferenceComponentContainerSpecification,
     InferenceComponentRuntimeConfig,
+    InferenceComponentStartupParameters,
+    InstancePool,
     ProductionVariant,
 )
+from sagemaker.core.shapes.shapes import BaseModel as CoreBaseModel
 from sagemaker.core.resources import (
     ModelPackage,
     ModelPackageGroup,
     ModelCard,
     ModelPackageModelCard,
 )
-from sagemaker.core.utils.utils import logger
+from sagemaker.core.utils.utils import logger, serialize
 from sagemaker.core.exceptions import CapacityError, UnexpectedStatusException
 from sagemaker.core.helper import session_helper
 from sagemaker.core.helper.iam_role_resolver import resolve_and_validate_role
@@ -89,7 +93,7 @@ from sagemaker.serve.validations.check_image_uri import is_1p_image_uri, validat
 from sagemaker.core.inference_config import ResourceRequirements
 from sagemaker.serve.inference_recommendation_mixin import _InferenceRecommenderMixin
 from sagemaker.serve.model_builder_utils import _ModelBuilderUtils
-from sagemaker.serve.model_builder_servers import _ModelBuilderServers
+from sagemaker.serve.model_builder_servers import _ModelBuilderServers, _cuda_13_inference_ami
 from sagemaker.serve.validations.optimization import _validate_optimization_configuration
 from sagemaker.core.enums import Tag
 from sagemaker.core.model_registry import (
@@ -101,6 +105,7 @@ from sagemaker.core.jumpstart.enums import JumpStartModelType
 from sagemaker.core.jumpstart.configs import JumpStartConfig
 from sagemaker.core.jumpstart.utils import add_jumpstart_uri_tags
 from sagemaker.core.jumpstart.artifacts.kwargs import _retrieve_model_deploy_kwargs
+from sagemaker.core.instance_types import describe_instance_type
 
 from sagemaker.core.inference_config import AsyncInferenceConfig, ServerlessInferenceConfig
 from sagemaker.serve.batch_inference.batch_transform_inference_config import (
@@ -151,6 +156,9 @@ from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_b
 from sagemaker.core import fw_utils
 from sagemaker.core.helper.session_helper import container_def
 from sagemaker.core.workflow import is_pipeline_variable
+from sagemaker.core.workflow.functions import Join
+from sagemaker.core.workflow.properties import Properties
+from sagemaker.core.workflow.step_outputs import get_step
 
 from sagemaker.core import image_uris
 from sagemaker.core.fw_utils import model_code_key_prefix
@@ -180,6 +188,119 @@ JOB_NAME_PARAM_NAME = "sagemaker_job_name"
 MODEL_SERVER_WORKERS_PARAM_NAME = "sagemaker_model_server_workers"
 SAGEMAKER_REGION_PARAM_NAME = "sagemaker_region"
 SAGEMAKER_OUTPUT_LOCATION = "sagemaker_s3_output"
+
+
+def _normalize_tags(
+    tags: Optional[Tags], key_name: str = "key", value_name: str = "value"
+) -> List[Dict[str, Any]]:
+    """Return ``tags`` as a list of ``{key_name: ..., value_name: ...}`` dicts.
+
+    Accepts what :func:`format_tags` accepts: a ``{key: value}`` dict, or a list of
+    ``{"Key": ..., "Value": ...}`` dicts, ``{"key": ..., "value": ...}`` dicts or
+    ``sagemaker.core.shapes.Tag`` objects. The default ``{"key": ..., "value": ...}`` form is the
+    one sagemaker-core ``create`` calls validate; they send it as ``{"Key": ..., "Value": ...}``.
+    """
+    normalized = []
+    for tag in format_tags(tags) or []:
+        if isinstance(tag, dict):
+            key, value = tag.get("Key", tag.get("key")), tag.get("Value", tag.get("value"))
+        else:
+            key, value = tag.key, tag.value
+        normalized.append({key_name: key, value_name: value})
+    return normalized
+
+
+def _merge_tags(tags: List[Dict[str, Any]], new_tags: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Append the ``new_tags`` whose key is not already in ``tags``, as ``add_tags`` does."""
+    keys = {tag["key"] for tag in tags}
+    return tags + [tag for tag in new_tags if tag["key"] not in keys]
+
+
+# The characters unique_name_from_base appends to a base: "-<epoch seconds>-<4 hex digits>".
+_UNIQUE_NAME_SUFFIX_LENGTH = 2 + 10 + 4
+# The recommendation job starts its own deployments with these timeouts.
+_RECOMMENDATION_STARTUP_TIMEOUT_SECONDS = 3600
+
+
+def _unique_marked_name(base: str, marker: str) -> str:
+    """Return a unique name of at most 63 characters that starts with ``base`` and ``marker``.
+
+    The name is ``<base, shortened><marker>-<epoch seconds>-<4 hex digits>``, made by
+    :func:`unique_name_from_base`. ``base`` is shortened to leave room for the marker, so
+    ``unique_name_from_base`` never trims it.
+    """
+    trimmed = base[: 63 - _UNIQUE_NAME_SUFFIX_LENGTH - len(marker)]
+    return unique_name_from_base(f"{trimmed}{marker}")
+
+
+def _instance_type_marker(instance_type: str) -> str:
+    """Return the name marker of an instance type: ``"ml.g5.12xlarge"`` -> ``"-g5-12xlarge"``."""
+    return "-" + instance_type.removeprefix("ml.").replace(".", "-")
+
+
+def _fallback_container(
+    base_image: Optional[str],
+    base_env: Optional[Dict[str, str]],
+    primary_image: Optional[str],
+    primary_env: Optional[Dict[str, str]],
+    fallback_image: Optional[str],
+    fallback_env: Optional[Dict[str, str]],
+) -> Tuple[Optional[str], Dict[str, str]]:
+    """Return the ``(image, environment)`` that serves a model on a fallback instance type.
+
+    ``base_*`` is the container of the model on the variant, ``primary_*`` the hosting
+    configuration it was built with for the deployment's instance type, and ``fallback_*`` the
+    hosting configuration published for the fallback instance type. The image is the fallback's
+    when the base image came from the primary's hosting configuration, else the base image (an
+    image the user supplied is kept on every pool). The environment drops each base key whose
+    value is the primary's (it came from the configuration), keeps every other base key (the
+    user's, including an override of a configuration key), and adds each fallback key not
+    already present, so each path keeps the precedence its build used.
+    """
+    image = fallback_image if base_image == primary_image else base_image
+    primary_env = primary_env or {}
+    env = {
+        key: value
+        for key, value in (base_env or {}).items()
+        if key not in primary_env or primary_env[key] != value
+    }
+    for key, value in (fallback_env or {}).items():
+        env.setdefault(key, value)
+    return image, env
+
+
+def _instance_pools(
+    primary: str, overrides: Dict[str, Optional[str]], as_dicts: bool = False
+) -> Union[List[InstancePool], List[Dict[str, Any]]]:
+    """Return a variant's instance pools: ``primary`` at priority 1, then each fallback in order.
+
+    ``overrides`` maps each fallback instance type, in priority order, to the model that serves
+    it (its pool's ``ModelNameOverride``), or None for the variant's model. ``as_dicts`` returns
+    ``{"InstanceType", "Priority", "ModelNameOverride"}`` dicts, for
+    :func:`sagemaker.core.helper.session_helper.production_variant`, instead of
+    ``InstancePool`` shapes.
+    """
+    pools = [(primary, 1, None)] + [
+        (instance_type, priority, model_name)
+        for priority, (instance_type, model_name) in enumerate(overrides.items(), start=2)
+    ]
+    if as_dicts:
+        return [
+            {
+                "InstanceType": instance_type,
+                "Priority": priority,
+                **({"ModelNameOverride": model_name} if model_name else {}),
+            }
+            for instance_type, priority, model_name in pools
+        ]
+    return [
+        InstancePool(
+            instance_type=instance_type,
+            priority=priority,
+            **({"model_name_override": model_name} if model_name else {}),
+        )
+        for instance_type, priority, model_name in pools
+    ]
 
 
 @dataclass
@@ -437,6 +558,47 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
     _optimizing: bool = field(default=False, init=False)
     _deployment_config: Optional[Dict[str, Any]] = field(default=None, init=False)
     _selected_hosting_config: Optional[Dict[str, Any]] = field(default=None, init=False)
+    # deploy(fallback_instance_types=..., variant_instance_provision_timeout_in_seconds=...).
+    _fallback_instance_types: List[str] = field(default_factory=list, init=False)
+    _variant_provision_timeout: Optional[int] = field(default=None, init=False)
+
+    shadow_endpoint_config_name: Optional[str] = field(
+        default=None,
+        init=False,
+        metadata={
+            "help": "Set by deploy(shadow=True): the new endpoint configuration that adds the "
+            "shadow variant. Its name is unique to the deployment and contains '-shadow'. None "
+            "for other deployments."
+        },
+    )
+    previous_endpoint_config_name: Optional[str] = field(
+        default=None,
+        init=False,
+        metadata={
+            "help": "Set by deploy(shadow=True): the endpoint configuration the endpoint served "
+            "before the shadow update. None for other deployments."
+        },
+    )
+    merged_model_name: Optional[str] = field(
+        default=None,
+        init=False,
+        metadata={
+            "help": "Set by a single-model (endpoint_type=EndpointType.MODEL_BASED) or shadow "
+            "deployment of a LoRA fine-tuned model: the model created from its merged weights. "
+            "Its name is unique to the deployment and contains '-merged'. None for other "
+            "deployments."
+        },
+    )
+    instance_pool_model_names: Optional[Dict[str, str]] = field(
+        default=None,
+        init=False,
+        metadata={
+            "help": "Set by deploy(): for deploy(fallback_instance_types=...), maps each fallback "
+            "instance type that got its own model to that model's name, which is unique to the "
+            "deployment and contains the instance type, such as '-g5-12xlarge'. {} when no "
+            "fallback got a model, and for other deployments."
+        },
+    )
 
     shared_libs: List[str] = field(
         default_factory=list,
@@ -762,8 +924,6 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             raise ValueError(error_msg)
 
     def _fetch_hub_document_for_custom_model(self) -> dict:
-        from sagemaker.core.shapes import BaseModel as CoreBaseModel
-
         base_model: CoreBaseModel = (
             self._fetch_model_package().inference_specification.containers[0].base_model
         )
@@ -790,22 +950,26 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         return hosting_configs
 
     def _get_instance_resources(self, instance_type: str) -> tuple:
-        """Get CPU and memory for an instance type by querying EC2."""
+        """Get CPU and memory for an instance type by querying EC2.
+
+        Args:
+            instance_type: The SageMaker instance type (for example 'ml.g5.12xlarge')
+
+        Returns:
+            A ``(vcpus, memory_mib)`` tuple, or ``(None, None)`` when EC2 does not know the
+            instance type or the call fails
+        """
         try:
-            ec2_client = self.sagemaker_session.boto_session.client("ec2")
-            ec2_instance_type = instance_type.replace("ml.", "")
-            response = ec2_client.describe_instance_types(InstanceTypes=[ec2_instance_type])
-            if response["InstanceTypes"]:
-                instance_info = response["InstanceTypes"][0]
-                cpus = instance_info["VCpuInfo"]["DefaultVCpus"]
-                memory_mb = instance_info["MemoryInfo"]["SizeInMiB"]
-                return cpus, memory_mb
+            spec = describe_instance_type(
+                instance_type, session=self.sagemaker_session.boto_session
+            )
         except Exception as e:
             logger.warning(
                 f"Could not query instance type {instance_type}: {e}. "
                 f"Unable to validate CPU requirements. Proceeding with recipe defaults."
             )
-        return None, None
+            return None, None
+        return spec.vcpus, spec.memory_mib
 
     def _resolve_compute_requirements(
         self, instance_type: str, user_resource_requirements: Optional[ResourceRequirements] = None
@@ -989,23 +1153,21 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         """Infer the number of accelerator devices by querying EC2 instance type info.
 
         Args:
-            instance_type: The EC2 instance type (e.g., 'ml.g5.12xlarge')
+            instance_type: The SageMaker instance type (for example 'ml.g5.12xlarge')
 
         Returns:
-            Number of accelerator devices, or None if cannot be determined
+            Number of accelerator devices, or None for a CPU instance, an instance type EC2
+            does not know, or a failed call
         """
         try:
-            ec2_client = self.sagemaker_session.boto_session.client("ec2")
-            ec2_instance_type = instance_type.replace("ml.", "")
-            response = ec2_client.describe_instance_types(InstanceTypes=[ec2_instance_type])
-            if response["InstanceTypes"]:
-                gpu_info = response["InstanceTypes"][0].get("GpuInfo")
-                if gpu_info and gpu_info.get("Gpus"):
-                    total_gpus = sum(g.get("Count", 0) for g in gpu_info["Gpus"])
-                    if total_gpus > 0:
-                        return total_gpus
+            spec = describe_instance_type(
+                instance_type, session=self.sagemaker_session.boto_session
+            )
         except Exception as e:
             logger.warning(f"Could not query GPU count for {instance_type}: {e}.")
+            return None
+        if spec.gpu_count > 0:
+            return spec.gpu_count
         return None
 
     def _is_gpu_instance(self, instance_type: str) -> bool:
@@ -1070,10 +1232,20 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             return configs
 
         detail = f"recipe '{recipe_name}'" if recipe_name else "this model's recipe"
-        raise ValueError(
+        message = (
             f"Model is not supported for deployment: {detail} does not publish any "
             "hosting configurations."
         )
+        if self._is_nova_model():
+            message += (
+                " Nova models use built-in hosting configurations; choose one with "
+                "ModelBuilder(instance_type=...)."
+            )
+        raise ValueError(message)
+
+    # The DeploymentArgs key under which list_deployment_configs() reports every instance type a
+    # fine-tuned model's config offers, the set that set_deployment_config() matches against.
+    _DEPLOYMENT_CONFIG_OFFERED_INSTANCE_TYPES_KEY = "SupportedInstanceTypes"
 
     @staticmethod
     def _raw_config_instance_type(cfg: Dict[str, Any]) -> Optional[str]:
@@ -1088,8 +1260,15 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         This returns the config's PRIMARY/default instance (the one used as the normalized
         identifier and materialization target). A config may additionally advertise more instances
         via ``SupportedInstanceTypes`` — use :meth:`_raw_config_offered_instances` for matching.
+        A config that publishes neither ``InstanceType`` nor ``DefaultInstanceType`` falls back to
+        the smallest (sorted-first) of its ``SupportedInstanceTypes``, so it still has a primary
+        instance (and therefore a name, see :meth:`_hosting_config_name`).
         """
-        return cfg.get("InstanceType") or cfg.get("DefaultInstanceType")
+        return (
+            cfg.get("InstanceType")
+            or cfg.get("DefaultInstanceType")
+            or min(cfg.get("SupportedInstanceTypes") or [], default=None)
+        )
 
     @staticmethod
     def _raw_config_offered_instances(cfg: Dict[str, Any]) -> set:
@@ -1108,6 +1287,16 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         if primary:
             offered.add(primary)
         return offered
+
+    @staticmethod
+    def _hosting_config_name(cfg: Dict[str, Any]) -> Optional[str]:
+        """Return the ``DeploymentConfigName`` of a recipe hosting config.
+
+        A config with a ``Profile`` is named by it. An unnamed config is named by its own
+        instance type only, not by the other instance types it offers: another config may be
+        named by one of those.
+        """
+        return cfg.get("Profile") or ModelBuilder._raw_config_instance_type(cfg)
 
     def _base_config_supported_instances(self, config_name: str) -> set:
         """Instance types a base/JumpStart deployment config supports, from JumpStart metadata.
@@ -1138,13 +1327,15 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         The serving fields live under ``DeploymentArgs`` with the SAME keys the base response
         nests (``ImageUri``, ``InstanceType``, ``Environment``, ``ComputeResourceRequirements``,
         ``ModelData``, ``ModelPackageArn``, ``ModelDataDownloadTimeout``,
-        ``ContainerStartupHealthCheckTimeout``, ``AdditionalDataSources``). This normalized
-        (fine-tuned) shape always populates all of these keys, using ``None`` for values a recipe
-        does not provide. NOTE: the base/JumpStart response is built from a slotted dataclass whose
-        ``to_json()`` OMITS unset slots, so a base config may be MISSING some of these keys
-        entirely. The normalized shape is therefore a superset of the base shape, not byte-identical
-        to it — a caller iterating results from both pathways should use ``.get()`` for the optional
-        ``DeploymentArgs`` keys rather than direct indexing. ``BenchmarkMetrics``/
+        ``ContainerStartupHealthCheckTimeout``, ``AdditionalDataSources``), plus the additive
+        ``SupportedInstanceTypes`` (sorted): every instance type the config offers, i.e. the set
+        that the ``instance_type`` filter and :meth:`set_deployment_config` match on. This
+        normalized (fine-tuned) shape always populates all of these keys, using ``None`` for values
+        a recipe does not provide. NOTE: the base/JumpStart response is built from a slotted
+        dataclass whose ``to_json()`` OMITS unset slots, so a base config may be MISSING some of
+        these keys entirely. The normalized shape is therefore a superset of the base shape, not
+        byte-identical to it — a caller iterating results from both pathways should use ``.get()``
+        for the optional ``DeploymentArgs`` keys rather than direct indexing. ``BenchmarkMetrics``/
         ``AccelerationConfigs`` are ``None`` (recipes don't publish these today; extensible —
         populate when recipes do). ``IsDefault`` is an additive convenience the recipe uniquely
         provides (it marks one config with ``Profile == "Default"``); base responses carry no such
@@ -1155,15 +1346,19 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # Nested dicts are copied so a caller mutating a returned config cannot corrupt the raw
         # recipe config (or the stored selection, which get_deployment_config normalizes).
         return {
-            # Configs are mostly unnamed (only "Default" has a Profile); fall back to the instance
-            # type. This occupies the base API's config-name slot for readability, but it is NOT a
-            # guaranteed-unique identifier — selection is by instance type (multiple configs may
-            # share an instance type; the setter rejects such ambiguity). Do not treat this as a
-            # stable ID.
-            "DeploymentConfigName": profile or instance_type,
+            # Configs are mostly unnamed (only "Default" has a Profile); fall back to the config's
+            # OWN primary instance type (see _hosting_config_name). The name is stable: it never
+            # tracks the instance a config is listed/materialized for, so the same config has the
+            # same name in every listing and can be selected by it (config_name=...). It is not
+            # guaranteed unique — two unnamed configs with the same primary instance share a name;
+            # the setter rejects such ambiguity.
+            "DeploymentConfigName": ModelBuilder._hosting_config_name(cfg),
             "DeploymentArgs": {
                 "ImageUri": cfg.get("EcrAddress"),
                 "InstanceType": instance_type,
+                ModelBuilder._DEPLOYMENT_CONFIG_OFFERED_INSTANCE_TYPES_KEY: sorted(
+                    ModelBuilder._raw_config_offered_instances(cfg)
+                ),
                 "Environment": dict(cfg.get("Environment") or {}),
                 "ComputeResourceRequirements": dict(cfg.get("ComputeResourceRequirements") or {}),
                 # Keys the base DeploymentArgs carries that recipe configs don't populate — present
@@ -1191,21 +1386,14 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         should be materialized for the requested instance. For the common per-instance bundle this
         is a no-op (the config's instance already equals the request). For a config that offered
         the instance only via ``SupportedInstanceTypes`` (default differs), this rewrites the
-        nested ``InstanceType`` and, for an unnamed config (whose name defaulted to its instance
-        type), the ``DeploymentConfigName`` too — so the caller sees the config it asked for.
+        nested ``InstanceType`` only. The ``DeploymentConfigName`` is left untouched — an unnamed
+        config stays named by its own primary instance type (see :meth:`_hosting_config_name`), so
+        its name never collides with another config that is named by the requested instance.
         """
         if norm["DeploymentArgs"].get("InstanceType") == instance_type:
             return norm
         materialized = copy.deepcopy(norm)
-        old_instance = materialized["DeploymentArgs"].get("InstanceType")
         materialized["DeploymentArgs"]["InstanceType"] = instance_type
-        # The unnamed-config identifier is its instance type; keep it in sync. A real profile name
-        # (e.g. "Default") is left untouched.
-        if (
-            not materialized.get("IsDefault")
-            and materialized["DeploymentConfigName"] == old_instance
-        ):
-            materialized["DeploymentConfigName"] = instance_type
         return materialized
 
     def _select_recipe_hosting_config(self, hosting_configs: list) -> dict:
@@ -1357,6 +1545,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 # endpoint matches the applied image/env/compute even if the caller reassigned
                 # instance_type after selecting.
                 if self.instance_type not in self._raw_config_offered_instances(config):
+                    logger.warning(
+                        "Instance type %s is not offered by the deployment config "
+                        "selected with set_deployment_config(); using %s.",
+                        self.instance_type,
+                        self._raw_config_instance_type(config),
+                    )
                     self.instance_type = self._raw_config_instance_type(config)
             elif not self._user_provided_instance_type:
                 # Infer instance type from JumpStart metadata if not provided by user
@@ -2899,21 +3093,22 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             self._upload_code(deploy_key_prefix, repack=getattr(self, "is_repack", lambda: False)())
             deploy_env.update(self._script_mode_env_vars())
 
-        # Determine model data URL: prioritize repacked > s3_upload_path > s3_model_data_url
-        model_data_url = (
-            getattr(self, "repacked_model_data", None)
-            or getattr(self, "s3_upload_path", None)
-            or getattr(self, "s3_model_data_url", None)
-        )
-
         return container_def(
             self.image_uri,
-            model_data_url,
+            self._model_data_for_package(),
             deploy_env,
             image_config=getattr(self, "image_config", None),
             accept_eula=getattr(self, "accept_eula", None),
             additional_model_data_sources=getattr(self, "additional_model_data_sources", None),
             model_reference_arn=getattr(self, "model_reference_arn", None),
+        )
+
+    def _model_data_for_package(self):
+        """Return the model data to package: repacked, else uploaded, else ``s3_model_data_url``."""
+        return (
+            getattr(self, "repacked_model_data", None)
+            or getattr(self, "s3_upload_path", None)
+            or getattr(self, "s3_model_data_url", None)
         )
 
     def _handle_tf_repack(self, deploy_key_prefix, instance_type, serverless_inference_config):
@@ -3921,6 +4116,132 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         return desc
 
+    def _instance_pool_variant(
+        self, instance_type: str, overrides: Dict[str, Optional[str]]
+    ) -> Dict[str, Any]:
+        """Return the ``ProductionVariant`` arguments that give a variant its instance pools.
+
+        They replace ``instance_type``, which a variant with instance pools must not set.
+        """
+        variant = {"instance_pools": _instance_pools(instance_type, overrides)}
+        if self._variant_provision_timeout is not None:
+            variant["variant_instance_provision_timeout_in_seconds"] = (
+                self._variant_provision_timeout
+            )
+        return variant
+
+    def _create_instance_pool_models(
+        self,
+        base_model_name: str,
+        primary_container: Tuple[Optional[str], Dict[str, str]],
+        fallback_containers: Dict[str, Tuple[Optional[str], Dict[str, str]]],
+        tags: Optional[Tags] = None,
+    ) -> Dict[str, Optional[str]]:
+        """Create a model for each fallback instance type that the variant's model cannot serve.
+
+        ``base_model_name`` is the model on the variant, built with ``primary_container``, the
+        ``(image, environment)`` of the deployment's instance type's hosting configuration.
+        ``fallback_containers`` maps each fallback instance type, in priority order, to the
+        ``(image, environment)`` of its own hosting configuration. A fallback whose container
+        (:func:`_fallback_container`) is the base model's gets no model. For each other one, this
+        creates a model with the base model's container, image and environment replaced, its
+        execution role, VPC configuration and network isolation, and ``tags``, named after the
+        base model with the instance type's marker (``-g5-12xlarge``) and a unique suffix, and
+        records it on ``instance_pool_model_names`` as soon as it exists.
+
+        Returns:
+            Dict[str, Optional[str]]: Each fallback instance type, in priority order, mapped to
+                its model's name, or None for the base model.
+        """
+        from sagemaker.core.utils.utils import Unassigned
+
+        def is_set(value):
+            return value is not None and not isinstance(value, Unassigned)
+
+        base = Model.get(model_name=base_model_name, region=self.region)
+        containers = list(base.containers) if is_set(base.containers) else []
+        if is_set(base.primary_container):
+            base_container, as_primary = base.primary_container, True
+        elif len(containers) == 1:
+            base_container, as_primary = containers[0], False
+        else:
+            raise ValueError(
+                f"Model '{base_model_name}' has {len(containers)} containers; instance pools "
+                "need a model with one container."
+            )
+        base_image = base_container.image if is_set(base_container.image) else None
+        base_env = dict(base_container.environment) if is_set(base_container.environment) else {}
+        model_kwargs = {}
+        for name in ("execution_role_arn", "vpc_config", "enable_network_isolation"):
+            value = getattr(base, name, None)
+            if is_set(value):
+                model_kwargs[name] = value
+        tags = _normalize_tags(tags)
+        if tags:
+            model_kwargs["tags"] = tags
+
+        overrides = {}
+        for instance_type, (fallback_image, fallback_env) in fallback_containers.items():
+            image, env = _fallback_container(
+                base_image, base_env, *primary_container, fallback_image, fallback_env
+            )
+            if image == base_image and env == base_env:
+                overrides[instance_type] = None
+                continue
+            container = base_container.model_copy(update={"image": image, "environment": env})
+            model = Model.create(
+                model_name=_unique_marked_name(
+                    base_model_name, _instance_type_marker(instance_type)
+                ),
+                **({"primary_container": container} if as_primary else {"containers": [container]}),
+                region=self.region,
+                **model_kwargs,
+            )
+            self.instance_pool_model_names[instance_type] = model.model_name
+            logger.info(
+                "Created model '%s' to serve instance pool %s", model.model_name, instance_type
+            )
+            overrides[instance_type] = model.model_name
+        return overrides
+
+    def _jumpstart_init_kwargs(self, instance_type: str):
+        """Return JumpStart's model init kwargs for ``instance_type``, as build reads them."""
+        from sagemaker.core.jumpstart.factory.utils import get_init_kwargs
+
+        init_kwargs_params = dict(
+            model_id=self.model,
+            model_version=getattr(self, "model_version", None) or "*",
+            region=self.region,
+            instance_type=instance_type,
+            sagemaker_session=self.sagemaker_session,
+            tolerate_vulnerable_model=getattr(self, "tolerate_vulnerable_model", None),
+            tolerate_deprecated_model=getattr(self, "tolerate_deprecated_model", None),
+            config_name=getattr(self, "config_name", None),
+        )
+        # As _build_for_jumpstart does for a model in a private hub.
+        hub_arn = getattr(self, "hub_arn", None)
+        if hub_arn:
+            init_kwargs_params["hub_arn"] = hub_arn
+            hub_content_name = getattr(self, "hub_content_name", None)
+            if hub_content_name:
+                init_kwargs_params["model_id"] = hub_content_name
+        return get_init_kwargs(**init_kwargs_params)
+
+    def _resolve_jumpstart_fallbacks(self, instance_type: str):
+        """Resolve a JumpStart model's hosting on each fallback instance type, creating nothing.
+
+        Returns:
+            Tuple: ``(primary_container, fallback_containers)``, the ``(image, environment)``
+                arguments of :meth:`_create_instance_pool_models`, for the variant's
+                ``instance_type`` and each fallback.
+        """
+        primary = self._jumpstart_init_kwargs(instance_type)
+        fallback_containers = {}
+        for fallback in self._fallback_instance_types:
+            init_kwargs = self._jumpstart_init_kwargs(fallback)
+            fallback_containers[fallback] = (init_kwargs.image_uri, init_kwargs.env or {})
+        return (primary.image_uri, primary.env or {}), fallback_containers
+
     def _deploy_core_endpoint(self, **kwargs):
         # Extract and update self parameters
         initial_instance_count = kwargs.get(
@@ -3995,6 +4316,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             self._deserializer = deserializer
 
         data_capture_config = kwargs.get("data_capture_config", None)
+        tracing_config = kwargs.get("tracing_config", None)
         volume_size = kwargs.get("volume_size", getattr(self, "volume_size", None))
         inference_recommendation_id = kwargs.get("inference_recommendation_id", None)
         explainer_config = kwargs.get("explainer_config", None)
@@ -4158,7 +4480,16 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 else:
                     managed_instance_scaling_config["MinInstanceCount"] = initial_instance_count
 
-            if not self.sagemaker_session.endpoint_in_service_or_not(self.endpoint_name):
+            if self.sagemaker_session.endpoint_in_service_or_not(self.endpoint_name):
+                if tracing_config is not None:
+                    logger.warning(
+                        "tracing_config applies only to a new endpoint's configuration; "
+                        "endpoint '%s' already exists, so its tracing stays as it is.",
+                        self.endpoint_name,
+                    )
+            else:
+                from sagemaker.core.utils.utils import serialize
+
                 production_variant = session_helper.production_variant(
                     instance_type=instance_type,
                     initial_instance_count=initial_instance_count,
@@ -4178,6 +4509,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     vpc_config=self.vpc_config,
                     enable_network_isolation=self._enable_network_isolation,
                     role=self.role_arn,
+                    tracing_config_dict=(
+                        serialize(tracing_config) if tracing_config is not None else None
+                    ),
                     live_logging=False,  # TODO: enable when IC supports this
                     wait=False,
                 )
@@ -4243,6 +4577,23 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             serverless_inference_config_dict = (
                 serverless_inference_config._to_request_dict() if is_serverless else None
             )
+            pool_kwargs = {}
+            if (
+                self._fallback_instance_types
+                and not update_endpoint
+                and not is_serverless
+                and isinstance(self.model, str)
+                and self._is_jumpstart_model_id()
+            ):
+                # The variant serves self.model_name; each fallback that needs another container
+                # gets a copy of it.
+                overrides = self._create_instance_pool_models(
+                    self.model_name, *self._resolve_jumpstart_fallbacks(instance_type), tags=tags
+                )
+                pool_kwargs = dict(
+                    instance_pools=_instance_pools(instance_type, overrides, as_dicts=True),
+                    variant_instance_provision_timeout=self._variant_provision_timeout,
+                )
             production_variant = session_helper.production_variant(
                 self.model_name,
                 instance_type,
@@ -4254,6 +4605,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 container_startup_health_check_timeout=container_startup_health_check_timeout,
                 routing_config=routing_config,
                 inference_ami_version=inference_ami_version,
+                **pool_kwargs,
             )
             if endpoint_name:
                 self.endpoint_name = endpoint_name
@@ -4264,6 +4616,10 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             data_capture_config_dict = None
             if data_capture_config is not None:
                 data_capture_config_dict = data_capture_config._to_request_dict()
+
+            from sagemaker.core.utils.utils import serialize
+
+            tracing_config_dict = serialize(tracing_config) if tracing_config is not None else None
 
             async_inference_config_dict = None
             if is_async:
@@ -4286,6 +4642,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 explainer_config_dict = explainer_config._to_request_dict()
 
             if update_endpoint:
+                if tracing_config is not None:
+                    logger.warning(
+                        "tracing_config applies only to a new endpoint's configuration; "
+                        "update_endpoint keeps endpoint '%s' tracing as it is.",
+                        self.endpoint_name,
+                    )
                 endpoint_config_name = self.sagemaker_session.create_endpoint_config(
                     name=self.model_name,
                     model_name=self.model_name,
@@ -4315,6 +4677,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     data_capture_config_dict=data_capture_config_dict,
                     explainer_config_dict=explainer_config_dict,
                     async_inference_config_dict=async_inference_config_dict,
+                    tracing_config_dict=tracing_config_dict,
                     live_logging=endpoint_logging,
                 )
                 self._wait_for_endpoint(endpoint=self.endpoint_name, show_progress=True, wait=wait)
@@ -5066,10 +5429,15 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         """Select the deployment config to apply to the model.
 
         One API for both model types. For base/JumpStart models, ``config_name`` chooses a named
-        deployment config (with ``instance_type``). For fine-tuned models, the configs are largely
-        unnamed, so selection is by ``instance_type`` — pass the ``InstanceType`` of a config from
-        :meth:`list_deployment_configs`. The whole matching config (container image, environment,
-        and compute requirements) is applied at build/deploy time.
+        deployment config (with ``instance_type``); both are required. For fine-tuned models,
+        select by ``instance_type``, ``config_name``, or both — pass the ``DeploymentConfigName``
+        and/or an instance from ``DeploymentArgs.SupportedInstanceTypes`` of a config from
+        :meth:`list_deployment_configs`. An unnamed config's name is its own primary instance type.
+        With ``config_name`` alone, the config is served on its own instance type. If more than one
+        published config matches, this raises and asks for both ``config_name`` and
+        ``instance_type``. The whole matching config (container image, environment, and compute
+        requirements) is applied at build/deploy time. For fine-tuned models, select before
+        :meth:`build`: calling this on an already-built model raises.
 
         Image override: a caller-provided ``image_uri`` on the builder takes precedence over the
         selected config's ``ImageUri`` — the config's environment and compute requirements still
@@ -5077,38 +5445,71 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         fields. Leave ``image_uri`` unset to apply the published config's image verbatim.
         """
         if self._is_model_customization():
-            if not instance_type:
+            if getattr(self, "built_model", None) is not None:
+                # build() has already applied a config's image and environment to the model.
                 raise ValueError(
-                    "Select a deployment config by instance_type for this model "
-                    "(see list_deployment_configs())."
+                    "Call set_deployment_config() before build(): this model is already built."
                 )
-            # Resolve the recipe's raw configs ONCE and match on instance type. Store a deep copy
-            # of the matched RAW config so the exact selection (image/env/compute) is applied at
-            # build time — independent of later hub-document changes or caller mutation of any
-            # returned config. get_deployment_config() normalizes this raw config for output.
+            if not config_name and not instance_type:
+                raise ValueError(
+                    "Pass instance_type or config_name to select one of this model's deployment "
+                    "configs (see list_deployment_configs())."
+                )
+            # Resolve the recipe's raw configs ONCE and match on config name and/or instance type.
+            # Store a deep copy of the matched RAW config so the exact selection (image/env/compute)
+            # is applied at build time — independent of later hub-document changes or caller
+            # mutation of any returned config. get_deployment_config() normalizes this raw config
+            # for output.
             raw_configs = self._resolve_recipe_hosting_configs()
-            # Match on the config's full offered set (its instance plus any SupportedInstanceTypes),
-            # so a config is selectable by any instance it offers, not only its default.
-            matches = [
-                c for c in raw_configs if instance_type in self._raw_config_offered_instances(c)
-            ]
-            if not matches:
-                available = sorted(
-                    {inst for c in raw_configs for inst in self._raw_config_offered_instances(c)}
-                )
-                raise ValueError(
-                    f"No deployment config published for instance type '{instance_type}'. "
-                    f"Available instance types: {available}"
-                )
+            matches = raw_configs
+            if config_name:
+                matches = [c for c in matches if self._hosting_config_name(c) == config_name]
+                if not matches:
+                    names = sorted({self._hosting_config_name(c) for c in raw_configs} - {None})
+                    raise ValueError(
+                        f"No deployment config named '{config_name}' is published for this "
+                        f"model. Available config names: {names}"
+                    )
+            if instance_type:
+                # Match on the config's full offered set (its instance plus any
+                # SupportedInstanceTypes), so a config is selectable by any instance it offers, not
+                # only its default.
+                candidates = matches
+                matches = [
+                    c for c in candidates if instance_type in self._raw_config_offered_instances(c)
+                ]
+                if not matches:
+                    available = sorted(
+                        {inst for c in candidates for inst in self._raw_config_offered_instances(c)}
+                    )
+                    scope = f" in deployment config '{config_name}'" if config_name else ""
+                    raise ValueError(
+                        f"No deployment config published for instance type '{instance_type}'"
+                        f"{scope}. Available instance types: {available}"
+                    )
             if len(matches) > 1:
-                raise ValueError(
-                    f"Instance type '{instance_type}' matches {len(matches)} deployment configs; "
-                    "selection by instance type is ambiguous for this model."
+                remedy = (
+                    "They share that config name and instance type, so neither can be selected."
+                    if config_name and instance_type
+                    else "Pass both config_name and instance_type to select one."
                 )
-            self._selected_hosting_config = copy.deepcopy(matches[0])
-            self.instance_type = instance_type
-            self._user_provided_instance_type = True
-            logger.info("Selected deployment config for instance type %s.", instance_type)
+                raise ValueError(
+                    f"{len(matches)} deployment configs match: "
+                    f"{[self._hosting_config_name(c) for c in matches]}. {remedy} "
+                    "The selection is ambiguous."
+                )
+            selected = copy.deepcopy(matches[0])
+            # With config_name alone, the config is served on its own (primary) instance type.
+            instance_type = instance_type or self._raw_config_instance_type(selected)
+            self._selected_hosting_config = selected
+            if instance_type:
+                self.instance_type = instance_type
+                self._user_provided_instance_type = True
+            logger.info(
+                "Selected deployment config '%s' for instance type %s.",
+                self._hosting_config_name(selected),
+                self.instance_type,
+            )
             return
 
         if not isinstance(self.model, str):
@@ -5241,7 +5642,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         provided, only configs offering that instance type are returned — the supported way to
         narrow the alternatives before selecting. A config "offers" an instance if that instance is
         its published/default instance OR appears in the config's supported-instance metadata; a
-        matched config is materialized for the requested instance in the returned data.
+        matched config is materialized for the requested instance in the returned data (its
+        ``DeploymentArgs.InstanceType``). For fine-tuned models, ``DeploymentArgs`` also carries
+        ``SupportedInstanceTypes`` (sorted): every instance type the config offers, the set the
+        filter and :meth:`set_deployment_config` match on. A fine-tuned config's
+        ``DeploymentConfigName`` is its ``Profile`` (e.g. ``Default``), else its own primary
+        instance type — stable regardless of the ``instance_type`` filter.
         """
         if self._is_model_customization():
             configs = []
@@ -5629,6 +6035,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         advanced_optimization: bool = True,
         framework: Optional[Union[str, "InferenceFramework"]] = None,
         model_package_group: Optional[str] = None,
+        adapters: Optional[Dict[str, str]] = None,
         tags: Optional[Tags] = None,
         job_name: Optional[str] = None,
         workload_config_name: Optional[str] = None,
@@ -5663,6 +6070,10 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             framework: An ``InferenceFramework`` member (``LMI``, ``VLLM``) or
                 the equivalent string.
             model_package_group: Optional model package group identifier.
+            adapters: LoRA adapters to size with the base model, as
+                {adapter_id: model package ARN or s3:// prefix of the PEFT
+                artifacts}. Up to 10. Each adapter_id becomes the inference
+                component name when the recommendation is deployed.
             tags: Optional resource tags.
             job_name: Optional job name. Auto-generated if omitted.
             workload_config_name: Optional name for the auto-created
@@ -5721,6 +6132,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             advanced_optimization=advanced_optimization,
             framework=framework,
             model_package_group=model_package_group,
+            adapters=adapters,
             tags=tags,
             name=job_name,
             workload_config_name=workload_config_name,
@@ -5828,6 +6240,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         tags: Optional[List[Dict[str, str]]],
         wait: bool,
         auto_approve: bool = False,
+        tracing_config: Optional[Any] = None,
     ) -> Endpoint:
         """Deploy a row from ``self._recommendation_job`` to a live endpoint.
 
@@ -5836,6 +6249,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         The package must be Approved before deploy (``CreateModel`` requires
         it); pass ``auto_approve=True`` to approve it in place instead of
         raising. Model + EndpointConfig + Endpoint are created from the package.
+        Rows with ``adapter_details`` deploy as one base inference component
+        plus one component per adapter; see ``_deploy_recommendation_adapters``.
 
         Row selection: ``recommendation_spec_name`` wins over
         ``recommendation_index`` when both are given.
@@ -5928,6 +6343,17 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 "Recommendation has no ModelPackageArn; cannot deploy. "
                 f"Raw recommendation: {rec}"
             )
+        adapter_details = getattr(rec, "adapter_details", None)
+        min_memory_mb = (
+            getattr(deployment_config, "min_cpu_memory_required_in_mb", None)
+            if deployment_config
+            else None
+        )
+        if adapter_details and not min_memory_mb:
+            raise ValueError(
+                "Recommendation has adapters but no MinCpuMemoryRequiredInMb, so its base "
+                f"inference component cannot be sized. Raw recommendation: {rec}"
+            )
         inference_specification_name = (
             getattr(model_details, "inference_specification_name", None) if model_details else None
         )
@@ -5975,10 +6401,14 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # weights and any draft model as AdditionalModelDataSources on the
         # package; the hosting stack resolves those channels itself, so no
         # client-side collapsing is needed.
-        container_def_kwargs = {"model_package_name": model_package_arn}
-        if inference_specification_name:
-            container_def_kwargs["inference_specification_name"] = inference_specification_name
-        primary_container = _ContainerDefinition(**container_def_kwargs)
+        if adapter_details:
+            # Inference components reject a model that names an inference specification.
+            primary_container = self._recommendation_component_container(deployment_config)
+        else:
+            container_def_kwargs = {"model_package_name": model_package_arn}
+            if inference_specification_name:
+                container_def_kwargs["inference_specification_name"] = inference_specification_name
+            primary_container = _ContainerDefinition(**container_def_kwargs)
 
         Model.create(
             model_name=resolved_model_name,
@@ -6006,14 +6436,44 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         if initial_instance_count and initial_instance_count > 1:
             resolved_instance_count = initial_instance_count
 
+        resolved_instance_type = instance_type or rec_instance_type
+        inference_ami_version = _cuda_13_inference_ami(
+            getattr(deployment_config, "image_uri", None) if deployment_config else None,
+            resolved_instance_type,
+        )
+
+        if adapter_details:
+            return self._deploy_recommendation_adapters(
+                adapters=adapter_details.s3_uris,
+                model_name=resolved_model_name,
+                endpoint_config_name=resolved_endpoint_config_name,
+                endpoint_name=resolved_endpoint_name,
+                role=role,
+                instance_type=resolved_instance_type,
+                instance_count=resolved_instance_count,
+                copy_count=rec_copy_count or 1,
+                min_memory_mb=min_memory_mb,
+                inference_ami_version=inference_ami_version,
+                tracing_config=tracing_config,
+                tags=tags,
+                wait=wait,
+                session=boto_session,
+            )
+
         variant_kwargs: Dict[str, Any] = {
             "variant_name": "AllTraffic",
             "model_name": resolved_model_name,
-            "instance_type": instance_type or rec_instance_type,
+            "instance_type": resolved_instance_type,
             "initial_instance_count": resolved_instance_count,
+            "model_data_download_timeout_in_seconds": _RECOMMENDATION_STARTUP_TIMEOUT_SECONDS,
+            "container_startup_health_check_timeout_in_seconds": (
+                _RECOMMENDATION_STARTUP_TIMEOUT_SECONDS
+            ),
         }
+        if inference_ami_version:
+            variant_kwargs["inference_ami_version"] = inference_ami_version
         if rec_copy_count and rec_copy_count > 1:
-            variant_kwargs["inference_ami_version"] = "al2-ami-sagemaker-inference-gpu-2"
+            variant_kwargs.setdefault("inference_ami_version", "al2-ami-sagemaker-inference-gpu-2")
             variant_kwargs["routing_config"] = _ProductionVariantRoutingConfig(
                 routing_strategy="LEAST_OUTSTANDING_REQUESTS"
             )
@@ -6024,6 +6484,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             production_variants=[production_variant],
             tags=tags,
             session=boto_session,
+            **({"tracing_config": tracing_config} if tracing_config is not None else {}),
         )
 
         endpoint = Endpoint.create(
@@ -6034,6 +6495,134 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         )
         if wait:
             endpoint.wait_for_status(target_status="InService")
+        return endpoint
+
+    @staticmethod
+    def _recommendation_component_container(deployment_config: Any) -> ContainerDefinition:
+        """Base model container for a multi-adapter recommendation.
+
+        The recommendation's image runs on the ``base_model`` channel mounted at
+        ``/opt/ml/model``, so environment values that point at that channel's
+        mount are repointed there.
+        """
+        from sagemaker.core.shapes import ModelDataSource, S3ModelDataSource
+
+        channels = {c.channel_name: c.uri for c in (getattr(deployment_config, "s3", None) or [])}
+        if "base_model" not in channels:
+            raise ValueError(
+                "Recommendation has adapters but no base_model S3 channel, so its base "
+                "inference component cannot be built."
+            )
+        channel_mount = "/opt/ml/additional-model-data-sources/base_model"
+        environment = {
+            key: (
+                "/opt/ml/model" + value[len(channel_mount) :]
+                if value == channel_mount or value.startswith(channel_mount + "/")
+                else value
+            )
+            for key, value in (deployment_config.environment_variables or {}).items()
+        }
+        return ContainerDefinition(
+            image=deployment_config.image_uri,
+            model_data_source=ModelDataSource(
+                s3_data_source=S3ModelDataSource(
+                    s3_uri=channels["base_model"], s3_data_type="S3Prefix", compression_type="None"
+                )
+            ),
+            environment=environment,
+        )
+
+    def _deploy_recommendation_adapters(
+        self,
+        *,
+        adapters: List[Any],
+        model_name: str,
+        endpoint_config_name: str,
+        endpoint_name: str,
+        role: str,
+        instance_type: str,
+        instance_count: int,
+        copy_count: int,
+        min_memory_mb: int,
+        inference_ami_version: Optional[str],
+        tracing_config: Optional[Any],
+        tags: Optional[List[Dict[str, str]]],
+        wait: bool,
+        session: Optional[Any],
+    ) -> Endpoint:
+        """Deploy a multi-adapter recommendation as inference components.
+
+        The base model becomes one inference component, then each LoRA adapter
+        becomes a component named by its adapter id.
+        """
+        EndpointConfig.create(
+            endpoint_config_name=endpoint_config_name,
+            production_variants=[
+                ProductionVariant(
+                    variant_name="AllTraffic",
+                    instance_type=instance_type,
+                    initial_instance_count=instance_count,
+                    inference_ami_version=inference_ami_version,
+                )
+            ],
+            execution_role_arn=role,
+            tags=tags,
+            session=session,
+            **({"tracing_config": tracing_config} if tracing_config is not None else {}),
+        )
+        endpoint = Endpoint.create(
+            endpoint_name=endpoint_name,
+            endpoint_config_name=endpoint_config_name,
+            tags=tags,
+            session=session,
+        )
+        endpoint.wait_for_status("InService")
+
+        accelerators = self._infer_accelerator_count_from_instance_type(instance_type)
+        base_ic_name = f"{endpoint_name}-base"
+        InferenceComponent.create(
+            inference_component_name=base_ic_name,
+            endpoint_name=endpoint_name,
+            variant_name="AllTraffic",
+            specification=InferenceComponentSpecification(
+                model_name=model_name,
+                startup_parameters=InferenceComponentStartupParameters(
+                    model_data_download_timeout_in_seconds=_RECOMMENDATION_STARTUP_TIMEOUT_SECONDS,
+                    container_startup_health_check_timeout_in_seconds=(
+                        _RECOMMENDATION_STARTUP_TIMEOUT_SECONDS
+                    ),
+                ),
+                compute_resource_requirements=InferenceComponentComputeResourceRequirements(
+                    min_memory_required_in_mb=min_memory_mb,
+                    number_of_accelerator_devices_required=(
+                        max(1, accelerators // copy_count) if accelerators else None
+                    ),
+                ),
+            ),
+            runtime_config=InferenceComponentRuntimeConfig(copy_count=copy_count),
+            tags=tags,
+            session=session,
+        )
+        InferenceComponent.get(
+            inference_component_name=base_ic_name, session=session
+        ).wait_for_status("InService")
+
+        for adapter in adapters:
+            InferenceComponent.create(
+                inference_component_name=adapter.adapter_id,
+                endpoint_name=endpoint_name,
+                specification=InferenceComponentSpecification(
+                    base_inference_component_name=base_ic_name,
+                    container=InferenceComponentContainerSpecification(artifact_url=adapter.s3_uri),
+                ),
+                tags=tags,
+                session=session,
+            )
+        if wait:
+            for adapter in adapters:
+                InferenceComponent.get(
+                    inference_component_name=adapter.adapter_id, session=session
+                ).wait_for_status("InService")
         return endpoint
 
     @_telemetry_emitter(
@@ -6159,6 +6748,77 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             endpoint_config_name (str, optional): Recommendation deploy only. Name for the created
                 EndpointConfig; auto-generated if omitted. Ignored when deploying a normally-built
                 model.
+            tracing_config (sagemaker.core.shapes.TracingConfig, optional): Trace capture
+                configuration for the endpoint, passed through ``**kwargs``. Applies to a
+                deployment that creates a new endpoint configuration: model customization
+                (fine-tuned) deployments, and model-based deployments of other models such as
+                JumpStart models. Set ``enable_tracing`` and ``initial_sampling_percentage``.
+                Enabled tracing captures inputs and outputs for sampled requests. To archive
+                large payloads in S3, set ``large_payload_delivery_s3_uri``. The optional
+                ``kms_key_id`` encrypts those payloads and requires an S3 destination.
+                (Default: None).
+            tags (Optional[Tags]): Tags passed through ``**kwargs``. For model customization
+                (fine-tuned) deployments, they are merged with any tags already supplied via
+                :meth:`add_tags` and applied to every resource the deployment creates: the
+                endpoint configuration and endpoint when a new endpoint is created, and each
+                inference component it creates. An existing endpoint or base inference
+                component that is reused is not tagged. Accepts a ``{key: value}`` dict, or a
+                list of ``{"Key": ..., "Value": ...}`` dicts, ``{"key": ..., "value": ...}``
+                dicts or ``sagemaker.core.shapes.Tag`` objects. (Default: None).
+            endpoint_type (sagemaker.core.enums.EndpointType, optional): Passed through
+                ``**kwargs``. For a model customization (fine-tuned) deployment,
+                ``EndpointType.MODEL_BASED`` serves the model on a production variant of a new
+                endpoint, with no inference components. A LoRA model is served, here and with
+                ``shadow``, from a new model of its merged weights at
+                :meth:`get_merged_weights_s3_uri`; if that prefix is empty, the deployment raises
+                ``ValueError`` before it creates anything. (Default: inference components).
+            shadow (bool, optional): Passed through ``**kwargs``. For a model customization
+                deployment or a JumpStart model, deploy the model as the shadow variant of the
+                existing model-based endpoint ``endpoint_name``, next to its one production
+                variant (replacing any current shadow), so it receives a copy of production
+                traffic. A JumpStart model's shadow variant serves the Model that build()
+                created, on ``instance_type`` and ``initial_instance_count``. ``tracing_config``
+                defaults to the endpoint's current one. The production variant keeps its current
+                instance count and weight, and an endpoint's deployment configuration (rollout
+                policy and auto-rollback alarms) applies to the update. Afterwards,
+                ``shadow_endpoint_config_name`` and ``previous_endpoint_config_name`` on this
+                ModelBuilder name the new endpoint configuration and the one it replaced, and
+                ``merged_model_name`` names the model created from a LoRA model's merged weights,
+                also for ``EndpointType.MODEL_BASED`` (each None for other deployments). The new
+                endpoint configuration and model get names that are unique to the deployment, at
+                most 63 characters and containing ``-shadow`` and ``-merged``, so read them from
+                these attributes rather than deriving them. SageMaker
+                rolls a failed update back to the previous configuration, which raises a
+                ``RuntimeError`` when ``wait`` is True; with ``wait=False``, check that the
+                endpoint's ``endpoint_config_name`` is ``shadow_endpoint_config_name`` once it is
+                ``InService``. :meth:`remove_shadow` undoes it. An endpoint that
+                :meth:`shadow_ineligibility_reason` refuses raises ``ValueError`` before anything
+                is created. Nova models, restricted model packages and other models raise
+                ``ValueError`` before anything is created. (Default: False).
+            shadow_variant_name (str, optional): Passed through ``**kwargs``. Name of the
+                shadow variant. (Default: ``shadow-<timestamp>``).
+            fallback_instance_types (List[str], optional): Passed through ``**kwargs``. Instance
+                types that SageMaker falls back to, in this order, when it lacks capacity for the
+                deployment's instance type: the variant gets instance pools, with the
+                deployment's instance type at priority 1 and each fallback at the next priority
+                (a variant has at most 5 instance pools). Each fallback is served with the hosting
+                configuration published for it (JumpStart's for that instance type, the recipe
+                hosting config that offers it, or Nova's). Where that configuration's image or
+                environment differs from the model on the variant, a model is created for the
+                fallback, named after the variant's model with a marker such as ``-g5-12xlarge``
+                and a unique suffix, and that pool's ``ModelNameOverride`` names it. Afterwards,
+                ``instance_pool_model_names`` on this ModelBuilder maps each fallback instance type
+                that got its own model to that model's name (``{}`` when none did) so that you can
+                delete them; they are not deleted if the endpoint fails. Applies only to a
+                deployment that creates a new single-model endpoint: a JumpStart model
+                (:meth:`from_jumpstart_config`), a fine-tuned model with
+                ``endpoint_type=EndpointType.MODEL_BASED``, and a Nova model; other deployments
+                ignore it. (Default: None).
+            variant_instance_provision_timeout_in_seconds (int, optional): Passed through
+                ``**kwargs``. Total time, from 300 to 3600 seconds, that SageMaker spends
+                provisioning the variant's instances across its instance pools. Applies only with
+                ``fallback_instance_types``, to the same deployments; other deployments ignore it.
+                (Default: None, SageMaker's default).
         Returns:
             Union[Endpoint, LocalEndpoint, Transformer]: A ``sagemaker.core.resources.Endpoint``
                 resource representing the deployed endpoint, a ``LocalEndpoint`` for local mode,
@@ -6183,6 +6843,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 "Please create a new ModelBuilder instance for additional deployments."
             )
         self._deployed = True
+        self.instance_pool_model_names = {}
 
         # Recommendation-mode deploy: when a recommendation job is attached
         # (from a prior generate_deployment_recommendations call, or because the
@@ -6231,12 +6892,20 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 instance_type=instance_type,
                 initial_instance_count=initial_instance_count,
                 tags=kwargs.get("tags"),
+                tracing_config=kwargs.get("tracing_config"),
                 wait=wait,
                 auto_approve=auto_approve,
             )
 
         if not hasattr(self, "built_model") and not hasattr(self, "_deployables"):
             raise ValueError("Model needs to be built before deploying")
+
+        # Popped here so that they reach only the deployments that support instance pools, which
+        # read them from these attributes; other deployments ignore them.
+        self._fallback_instance_types = list(kwargs.pop("fallback_instance_types", None) or [])
+        self._variant_provision_timeout = kwargs.pop(
+            "variant_instance_provision_timeout_in_seconds", None
+        )
 
         if instance_type:
             self.instance_type = instance_type
@@ -6311,6 +6980,22 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 wait=wait,
                 container_timeout_in_seconds=container_timeout_in_seconds,
                 inference_config=inference_config_param,
+                **kwargs,
+            )
+
+        # A JumpStart model's shadow variant serves the Model that build() created. Any other
+        # model would get a new endpoint instead, so it raises before deploy() creates anything.
+        if kwargs.get("shadow"):
+            if self.mode != Mode.SAGEMAKER_ENDPOINT or not self._jumpstart_model_id():
+                raise ValueError(
+                    "shadow=True is supported only for model customization (fine-tuned) models "
+                    "and JumpStart models in Mode.SAGEMAKER_ENDPOINT. Deploy without shadow=True "
+                    "to serve the model on a new endpoint."
+                )
+            return self._deploy_built_model_as_shadow(
+                endpoint_name=endpoint_name,
+                initial_instance_count=initial_instance_count or 1,
+                wait=wait,
                 **kwargs,
             )
 
@@ -6471,6 +7156,19 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         """
         from sagemaker.core.resources import Tag as CoreTag
 
+        tags = kwargs.get("tags")
+        if tags:
+            # add_tags() matches existing tags on "Key", so merge in that form.
+            if isinstance(self._tags, list):
+                self._tags = _normalize_tags(self._tags, "Key", "Value")
+            self.add_tags(_normalize_tags(tags, "Key", "Value"))
+        tags = _normalize_tags(self._tags)
+        tags_kwargs = {"tags": tags} if tags else {}
+        shadow = bool(kwargs.get("shadow"))
+        self.shadow_endpoint_config_name = None
+        self.previous_endpoint_config_name = None
+        self.merged_model_name = None
+
         # An inference_config of ResourceRequirements requests an inference
         # component deployment; otherwise the model is placed directly on the
         # production variant.
@@ -6483,10 +7181,17 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # image, escrow artifacts, and env.
         is_nova = self._is_nova_model()
         if is_nova and not is_ic_deploy:
+            if shadow:
+                raise ValueError(
+                    "Nova models cannot be deployed as a shadow variant. Deploy without "
+                    "shadow=True to serve the model on a new endpoint."
+                )
             return self._deploy_nova_model(
                 endpoint_name=endpoint_name,
                 initial_instance_count=initial_instance_count,
                 wait=kwargs.get("wait", True),
+                tags=tags,
+                tracing_config=kwargs.get("tracing_config"),
             )
 
         # The model package may be absent (e.g. a Nova CPTTrainer or raw-S3
@@ -6499,6 +7204,11 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         from sagemaker.serve.utils.model_package_utils import is_restricted_model_package
 
         if not is_ic_deploy and is_restricted_model_package(model_package):
+            if shadow:
+                raise ValueError(
+                    "Restricted model packages cannot be deployed as a shadow variant. Deploy "
+                    "without shadow=True to serve the model on a new endpoint."
+                )
             if not endpoint_name:
                 endpoint_name = f"endpoint-{uuid.uuid4().hex[:8]}"
             EndpointConfig.create(
@@ -6511,13 +7221,32 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                         initial_instance_count=initial_instance_count or 1,
                     )
                 ],
+                **tags_kwargs,
+                **(
+                    {"tracing_config": kwargs["tracing_config"]}
+                    if kwargs.get("tracing_config") is not None
+                    else {}
+                ),
             )
             endpoint = Endpoint.create(
-                endpoint_name=endpoint_name, endpoint_config_name=endpoint_name
+                endpoint_name=endpoint_name, endpoint_config_name=endpoint_name, **tags_kwargs
             )
             if kwargs.get("wait", True):
                 endpoint.wait_for_status("InService")
             return endpoint
+
+        # A model-based endpoint hosts the fine-tuned model on a production variant, with no
+        # inference components; shadow=True adds it as the shadow variant of an existing one.
+        if kwargs.get("endpoint_type") == EndpointType.MODEL_BASED or shadow:
+            return self._deploy_model_customization_model_based(
+                endpoint_name=endpoint_name,
+                initial_instance_count=initial_instance_count or 1,
+                tracing_config=kwargs.get("tracing_config"),
+                shadow=shadow,
+                shadow_variant_name=kwargs.get("shadow_variant_name"),
+                tags=tags,
+                wait=kwargs.get("wait", True),
+            )
 
         # Package-backed Nova models with explicit requirements continue through
         # the single-IC path without generic LoRA or recipe preparation.
@@ -6583,21 +7312,57 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             or self._enable_network_isolation
         )
 
+        tracing_config = kwargs.get("tracing_config")
+
         # Check if endpoint exists
         is_existing_endpoint = self._does_endpoint_exist(endpoint_name)
 
+        # Instance pools are an endpoint-config property, so they can only be set when this
+        # deployment creates the endpoint. When fallbacks are requested against an existing
+        # endpoint, the variant already exists and cannot be re-pooled, so the base IC must
+        # stay a single-spec component on that variant rather than a pooled per-type one.
+        use_instance_pools = bool(self._fallback_instance_types) and not is_existing_endpoint
+        if use_instance_pools:
+            self._validate_fallback_gpu_counts()
+            if peft_type == "LORA":
+                self._validate_pooled_base_ic_containers()
+        elif self._fallback_instance_types and is_existing_endpoint:
+            logger.warning(
+                "fallback_instance_types is ignored for endpoint '%s' because it already exists; "
+                "instance pools are set only when this deployment creates the endpoint.",
+                endpoint_name,
+            )
+
         if not is_existing_endpoint:
+            endpoint_config_kwargs = dict(tags_kwargs)
+            if tracing_config is not None:
+                endpoint_config_kwargs["tracing_config"] = tracing_config
+            # An inference-component endpoint hosts no model on its variant, so when
+            # fallback instance types are requested the pools carry no
+            # ModelNameOverride (each pool entry's override is None). The pools give
+            # the endpoint priority-ordered ICE fallback across instance types; the
+            # per-instance-type container and compute live on the base IC's
+            # Specifications (built below), not on a variant model.
+            variant_kwargs = dict(
+                instance_type=self.instance_type,
+                initial_instance_count=initial_instance_count or 1,
+            )
+            if use_instance_pools:
+                variant_kwargs = dict(
+                    initial_instance_count=initial_instance_count or 1,
+                    **self._instance_pool_variant(
+                        self.instance_type,
+                        {ft: None for ft in self._fallback_instance_types},
+                    ),
+                )
             EndpointConfig.create(
                 endpoint_config_name=endpoint_name,
                 production_variants=[
-                    ProductionVariant(
-                        variant_name=endpoint_name,
-                        instance_type=self.instance_type,
-                        initial_instance_count=initial_instance_count or 1,
-                    )
+                    ProductionVariant(variant_name=endpoint_name, **variant_kwargs)
                 ],
                 execution_role_arn=self.role_arn,
                 enable_network_isolation=enable_network_isolation,
+                **endpoint_config_kwargs,
             )
             logger.info("Endpoint core call starting")
             # Apply tags accumulated via add_tags (e.g. the model-source reuse
@@ -6615,6 +7380,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             )
             endpoint.wait_for_status("InService")
         else:
+            if tracing_config is not None:
+                logger.warning(
+                    "tracing_config applies only to a new endpoint's configuration. "
+                    "Endpoint '%s' already exists and keeps its own tracing configuration.",
+                    endpoint_name,
+                )
             endpoint = Endpoint.get(endpoint_name=endpoint_name)
 
         if peft_type == "LORA":
@@ -6636,19 +7407,31 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 # Deploy base model IC
                 base_ic_name = f"{endpoint_name}-inference-component"
 
-                base_ic_spec = InferenceComponentSpecification(
-                    model_name=self.built_model.model_name,
-                    compute_resource_requirements=compute_requirements,
-                )
-
-                InferenceComponent.create(
+                base_ic_kwargs = dict(
                     inference_component_name=base_ic_name,
                     endpoint_name=endpoint_name,
                     variant_name=endpoint_name,
-                    specification=base_ic_spec,
                     runtime_config=InferenceComponentRuntimeConfig(copy_count=copy_count),
-                    tags=[{"key": "Base", "value": base_model_recipe_name}],
+                    tags=_merge_tags([{"key": "Base", "value": base_model_recipe_name}], tags),
                 )
+                if use_instance_pools:
+                    # One specification per instance type (primary + fallbacks, in
+                    # pool priority order). Each pins its instance_type (required by
+                    # the plural Specifications form), the built model and that type's
+                    # compute. The adapter IC below
+                    # inherits placement from this base IC, so the per-instance-type
+                    # specs live here, not on the adapter. This matches the variant's
+                    # pools, which are only built on a new endpoint.
+                    base_ic_kwargs["specifications"] = self._base_ic_specifications(
+                        compute_requirements
+                    )
+                else:
+                    base_ic_kwargs["specification"] = InferenceComponentSpecification(
+                        model_name=self.built_model.model_name,
+                        compute_resource_requirements=compute_requirements,
+                    )
+
+                InferenceComponent.create(**base_ic_kwargs)
                 logger.info("Created base model InferenceComponent: '%s'", base_ic_name)
 
                 # Wait for base IC to be InService before creating adapter
@@ -6672,6 +7455,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 inference_component_name=adapter_ic_name,
                 endpoint_name=endpoint_name,
                 specification=adapter_ic_spec,
+                **tags_kwargs,
             )
             logger.info("Created adapter InferenceComponent: '%s'", adapter_ic_name)
 
@@ -6691,6 +7475,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 variant_name=endpoint_name,
                 specification=ic_spec,
                 runtime_config=InferenceComponentRuntimeConfig(copy_count=copy_count),
+                **tags_kwargs,
             )
 
         # Create lineage tracking for new endpoints. Lineage is keyed off the
@@ -6757,6 +7542,955 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 return peft
         return None
 
+    def _lora_adapter_s3_uri(self, model_package: Optional[ModelPackage]) -> Optional[str]:
+        """Return the S3 prefix of a LoRA fine-tuned model's adapter, read from its source.
+
+        build() serves this adapter on an inference component, and the merged weights sit next
+        to it. ``model_package`` is the source's model package (:meth:`_fetch_model_package`).
+        Returns None for a source whose adapter location is not known, such as a trainer other
+        than ModelTrainer.
+        """
+        if isinstance(self.model, TrainingJob):
+            return f"{self.model.model_artifacts.s3_model_artifacts}/checkpoints/hf/"
+        if isinstance(self.model, ModelTrainer):
+            return (
+                f"{self.model._latest_training_job.model_artifacts.s3_model_artifacts}"
+                "/checkpoints/hf/"
+            )
+        if isinstance(self.model, (AgentRFTJob, ModelPackage)):
+            s3_uri = model_package.inference_specification.containers[
+                0
+            ].model_data_source.s3_data_source.s3_uri
+            if isinstance(self.model, AgentRFTJob):
+                return s3_uri.rstrip("/") + "/checkpoints/hf/"
+            return s3_uri.rstrip("/") + "/model/checkpoints/hf/"
+        return None
+
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.get_merged_weights_s3_uri"
+    )
+    def get_merged_weights_s3_uri(self) -> Optional[str]:
+        """Return the S3 prefix of the merged weights that a single-model deployment serves.
+
+        A LoRA fine-tuned model is built to serve its adapter on the base model, on inference
+        components. A single-model deployment (``deploy(endpoint_type=EndpointType.MODEL_BASED)``)
+        or a shadow deployment (``deploy(shadow=True)``) instead serves the merged weights that the
+        training job writes next to the adapter, under ``checkpoints/hf_merged/`` in place of
+        ``checkpoints/hf/``. This returns that prefix without reading S3; use
+        :meth:`merged_weights_exist` to check that it holds the weights.
+
+        It works before build(), to plan a deployment: it reads the source model and, through
+        DescribeModelPackage, its model package, and creates nothing. After build() it returns the
+        same prefix, from the adapter location build() records.
+
+        Returns:
+            Optional[str]: The merged weights' S3 prefix for a LoRA fine-tuned model. None when a
+                single-model deployment needs no merged weights: the built model already serves
+                full or merged weights (a full fine-tune, or a model package whose container has
+                ``IsCheckpoint`` false), the model is a Nova model or a restricted model package,
+                or it is not a fine-tuned model.
+
+        Raises:
+            ValueError: If the adapter location of a LoRA model is not known: its source is not a
+                training job, ModelTrainer, AgentRFTJob or model package.
+        """
+        return self._merged_weights_s3_uri()
+
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.merged_weights_exist"
+    )
+    def merged_weights_exist(self) -> Optional[bool]:
+        """Return whether the merged weights that a single-model deployment serves are in S3.
+
+        The check lists the prefix that :meth:`get_merged_weights_s3_uri` returns (S3
+        ``ListObjectsV2`` with ``MaxKeys=1``) with this ModelBuilder's session, so it needs
+        ``s3:ListBucket`` on the bucket. It is separate from :meth:`get_merged_weights_s3_uri` so
+        that reading the location needs no S3 access. Like that method, it works before build().
+
+        Returns:
+            Optional[bool]: True if the prefix holds at least one object, False if it holds none,
+                and None when no merged weights are needed (:meth:`get_merged_weights_s3_uri`
+                returns None).
+
+        Raises:
+            ValueError: As :meth:`get_merged_weights_s3_uri`.
+            botocore.exceptions.ClientError: If S3 refuses the listing.
+        """
+        merged_s3_uri = self._merged_weights_s3_uri()
+        if merged_s3_uri is None:
+            return None
+        return self._s3_prefix_has_objects(merged_s3_uri)
+
+    def _merged_weights_s3_uri(self) -> Optional[str]:
+        """Return :meth:`get_merged_weights_s3_uri`'s result without emitting telemetry."""
+        if not self._is_model_customization() or self._fetch_peft() != "LORA":
+            return None
+        from sagemaker.serve.utils.model_package_utils import is_restricted_model_package
+
+        model_package = self._fetch_model_package()
+        if self._is_nova_model() or is_restricted_model_package(model_package):
+            return None
+        if getattr(self, "built_model", None) is not None:
+            # The adapter build() serves, which it read with _lora_adapter_s3_uri().
+            adapter_s3_uri = getattr(self, "_adapter_s3_uri", None)
+        else:
+            adapter_s3_uri = self._lora_adapter_s3_uri(model_package)
+        if "/checkpoints/hf/" not in (adapter_s3_uri or ""):
+            raise ValueError(
+                "Cannot locate the merged weights for this LoRA model: no adapter path under "
+                "checkpoints/hf/ is known for it."
+            )
+        return adapter_s3_uri.replace("/checkpoints/hf/", "/checkpoints/hf_merged/")
+
+    def _s3_prefix_has_objects(self, s3_uri: str) -> bool:
+        """Return whether the S3 prefix ``s3_uri`` holds at least one object."""
+        from urllib.parse import urlparse
+
+        parsed = urlparse(s3_uri)
+        response = self.sagemaker_session.boto_session.client("s3").list_objects_v2(
+            Bucket=parsed.netloc, Prefix=parsed.path.lstrip("/"), MaxKeys=1
+        )
+        return response.get("KeyCount", 0) > 0
+
+    def _base_ic_specifications(
+        self,
+        primary_compute: InferenceComponentComputeResourceRequirements,
+    ) -> List[InferenceComponentSpecification]:
+        """Build one base-IC specification per instance type for a pooled multi-adapter deploy.
+
+        Returns a specification for each instance type in ``[primary] + fallbacks``, in pool
+        priority order. Each pins its ``instance_type`` (required by the plural ``Specifications``
+        form), the built model, and that instance type's compute. A specification names either a
+        model or a container, never both (``CreateInferenceComponent`` rejects the pair), so the
+        serving image and environment come from the built model on every instance type;
+        :meth:`_validate_pooled_base_ic_containers` refuses, before anything is created, a pool
+        whose hosting configs would need a different image or environment. The hosting config
+        that sizes each fallback's compute is resolved as in
+        :meth:`_recipe_fallback_containers`: the applied
+        (build-selected) hosting config serves the primary and any instance type it offers; an
+        instance type offered by exactly one other config is served by that config; one offered by
+        no config falls back to the applied (Default) config with a warning; and one offered by
+        more than one config raises ``ValueError`` because its container is ambiguous.
+        """
+        hosting_configs = self._resolve_recipe_hosting_configs()
+        applied = self._select_recipe_hosting_config(hosting_configs)
+
+        def config_for(instance_type: str) -> Dict[str, Any]:
+            if instance_type in self._raw_config_offered_instances(applied):
+                return applied
+            offering = [
+                cfg
+                for cfg in hosting_configs
+                if instance_type in self._raw_config_offered_instances(cfg)
+            ]
+            if not offering:
+                published = sorted(
+                    set().union(
+                        *(self._raw_config_offered_instances(cfg) for cfg in hosting_configs)
+                    )
+                )
+                logger.warning(
+                    "Fallback instance type %s does not match any published hosting config for "
+                    "this recipe; falling back to the applied (Default) hosting config's container "
+                    "image and environment. Published instance types: %s",
+                    instance_type,
+                    published,
+                )
+                return applied
+            if len(offering) > 1:
+                raise ValueError(
+                    f"Fallback instance type '{instance_type}' matches "
+                    f"{len(offering)} published hosting configs for this recipe "
+                    f"({[self._hosting_config_name(cfg) for cfg in offering]}), so its container "
+                    "image and environment are ambiguous."
+                )
+            return offering[0]
+
+        specifications = []
+        for index, instance_type in enumerate([self.instance_type, *self._fallback_instance_types]):
+            if index == 0:
+                # The primary instance type is sized by the build-selected config directly,
+                # matching _recipe_fallback_containers; routing it through config_for would emit
+                # a spurious "no published config" warning when the primary resolved to Default.
+                compute = primary_compute
+            else:
+                config = config_for(instance_type)
+                compute = self._resolve_compute_requirements_from_config(
+                    instance_type=instance_type, config=config
+                )
+            specifications.append(
+                InferenceComponentSpecification(
+                    instance_type=instance_type,
+                    # Model only, no container: CreateInferenceComponent rejects a specification
+                    # that sets both ("may specify either a Model Name or a Container
+                    # Specification"). The built model carries the applied hosting config's image
+                    # and environment, which _validate_pooled_base_ic_containers has confirmed
+                    # every instance type in the pool shares.
+                    model_name=self.built_model.model_name,
+                    compute_resource_requirements=compute,
+                )
+            )
+        return specifications
+
+    def _validate_pooled_base_ic_containers(self) -> None:
+        """Refuse a pooled LoRA deploy whose instance types need different serving containers.
+
+        A pooled base inference component's specifications name the built model, which carries
+        the applied hosting config's image and environment, and a specification cannot also set
+        a container. So every fallback must resolve (as in :meth:`_recipe_fallback_containers`)
+        to the same image and environment as the primary. Raises ``ValueError`` naming the first
+        fallback that does not, before the endpoint or any inference component is created.
+        """
+        primary_container, fallback_containers = self._recipe_fallback_containers()
+        primary_image, primary_environment = primary_container
+        for fallback in self._fallback_instance_types:
+            image, environment = fallback_containers[fallback]
+            differs = []
+            if image != primary_image:
+                differs.append("image")
+            if environment != primary_environment:
+                differs.append("environment")
+            if differs:
+                raise ValueError(
+                    f"Fallback instance type '{fallback}' is served by a hosting config with a "
+                    f"different container {' and '.join(differs)} than the primary instance "
+                    f"type '{self.instance_type}'. A pooled base inference component serves the "
+                    "built model's container on every instance type in the pool, so each "
+                    "fallback must use the same container image and environment as the primary."
+                )
+
+    def _validate_fallback_gpu_counts(self) -> None:
+        """Validate the fallback instance types for a pooled deployment.
+
+        A pooled base inference component serves every instance type in the pool with the same
+        tensor-parallel degree, so each fallback must have the same accelerator (GPU) count as the
+        primary instance type. When the primary is a CPU instance, each fallback must likewise be
+        a CPU instance (matching zero accelerators). Raises ``ValueError`` on the first mismatch.
+
+        The fallback list must also be distinct from the primary and free of duplicates: the
+        variant builds one pool per entry and the base IC one specification per entry, so a repeat
+        (including the primary itself) would create two pools / two specifications for the same
+        instance type, which the service rejects. Raises ``ValueError`` up front instead.
+
+        Each instance type's accelerator count is resolved once (one ``ec2:describe_instance_types``
+        per type). ``_infer_accelerator_count_from_instance_type`` returns a positive count for a
+        GPU instance and ``None`` for a CPU instance or an unresolved lookup, so the GPU/CPU class
+        is ``count is not None and count > 0`` (the same rule as ``_is_gpu_instance``). A GPU-vs-CPU
+        class mismatch raises; two GPU instances with different counts raise; two CPU instances
+        (both ``None``) match. A genuine lookup failure is indistinguishable from a CPU instance,
+        so a mismatch that EC2 could not resolve is left for the service to reject.
+        """
+        if self.instance_type in self._fallback_instance_types:
+            raise ValueError(
+                f"Primary instance type '{self.instance_type}' must not also appear in "
+                "fallback_instance_types; the primary is always the first pool entry."
+            )
+        seen = set()
+        duplicates = set()
+        for ft in self._fallback_instance_types:
+            if ft in seen:
+                duplicates.add(ft)
+            seen.add(ft)
+        if duplicates:
+            raise ValueError(
+                f"fallback_instance_types has duplicate entries {sorted(duplicates)}; each "
+                "instance type maps to one pool and one inference-component specification."
+            )
+
+        primary_count = self._infer_accelerator_count_from_instance_type(self.instance_type)
+        primary_is_gpu = primary_count is not None and primary_count > 0
+        for fallback in self._fallback_instance_types:
+            fallback_count = self._infer_accelerator_count_from_instance_type(fallback)
+            fallback_is_gpu = fallback_count is not None and fallback_count > 0
+            if primary_is_gpu != fallback_is_gpu:
+                raise ValueError(
+                    f"Fallback instance type '{fallback}' is "
+                    f"{'a GPU' if fallback_is_gpu else 'a CPU'} instance but the primary instance "
+                    f"type '{self.instance_type}' is {'a GPU' if primary_is_gpu else 'a CPU'} "
+                    "instance; a pooled base inference component needs a matching accelerator "
+                    "count across the pool."
+                )
+            if primary_is_gpu and fallback_count != primary_count:
+                raise ValueError(
+                    f"Fallback instance type '{fallback}' has {fallback_count} accelerators but "
+                    f"the primary instance type '{self.instance_type}' has {primary_count}; a "
+                    "pooled base inference component needs a matching accelerator count across "
+                    "the pool."
+                )
+
+    def _recipe_fallback_containers(self):
+        """Resolve a fine-tuned model's recipe hosting on each fallback instance type.
+
+        The deployment's instance type is served with the hosting config that build applied
+        (:meth:`_select_recipe_hosting_config`). A fallback is served with that config if it
+        offers the fallback, else with the one config that does. A fallback offered by no config
+        falls back to the applied (Default) config, mirroring the primary instance-type path; a
+        fallback offered by several configs is ambiguous and raises ``ValueError``. This creates
+        nothing.
+
+        Returns:
+            Tuple: ``(primary_container, fallback_containers)``, the ``(image, environment)``
+                arguments of :meth:`_create_instance_pool_models`.
+        """
+        hosting_configs = self._resolve_recipe_hosting_configs()
+        applied = self._select_recipe_hosting_config(hosting_configs)
+        fallback_containers = {}
+        for fallback in self._fallback_instance_types:
+            if fallback in self._raw_config_offered_instances(applied):
+                config = applied
+            else:
+                offering = [
+                    cfg
+                    for cfg in hosting_configs
+                    if fallback in self._raw_config_offered_instances(cfg)
+                ]
+                if not offering:
+                    # Mirror _select_recipe_hosting_config's constructor-instance_type path: an
+                    # instance type not published by any hosting config is served with the applied
+                    # (Default-resolved) config's container image and environment rather than
+                    # refused. This lets a caller add a capacity-rich borrowed instance to the
+                    # fallback list for ICE resilience; the caller is responsible for the instance
+                    # being compatible with the Default config's compute (e.g. matching GPU count),
+                    # exactly as it already is on the primary path.
+                    published = sorted(
+                        set().union(
+                            *(self._raw_config_offered_instances(cfg) for cfg in hosting_configs)
+                        )
+                    )
+                    logger.warning(
+                        "Fallback instance type %s does not match any published hosting config "
+                        "for this recipe; falling back to the applied (Default) hosting config's "
+                        "container image and environment. Published instance types: %s",
+                        fallback,
+                        published,
+                    )
+                    config = applied
+                elif len(offering) > 1:
+                    raise ValueError(
+                        f"Fallback instance type '{fallback}' matches "
+                        f"{len(offering)} published hosting configs for this recipe "
+                        f"({[self._hosting_config_name(cfg) for cfg in offering]}), so its "
+                        "container image and environment are ambiguous."
+                    )
+                else:
+                    config = offering[0]
+            fallback_containers[fallback] = (
+                config.get("EcrAddress"),
+                dict(config.get("Environment") or {}),
+            )
+        primary_container = (applied.get("EcrAddress"), dict(applied.get("Environment") or {}))
+        return primary_container, fallback_containers
+
+    def _create_model_based_model(self, tags: Optional[List[Dict[str, Any]]] = None) -> str:
+        """Return the name of a model that serves the fine-tuned weights on a production variant.
+
+        A full fine-tune's built model already points at its weights. A LoRA build points at the
+        base model and keeps the adapter for an inference component, so this creates a model from
+        the merged weights at :meth:`get_merged_weights_s3_uri`, with the same hosting image and
+        environment, and records its name on ``merged_model_name``. The name is unique, so builds
+        whose model names share a prefix do not collide: the built model's name, shortened, then
+        ``-merged-<epoch seconds>-<4 hex digits>``, at most 63 characters. It first checks that
+        the merged weights exist, and raises ``ValueError`` before creating anything if they do
+        not.
+        """
+        merged_s3_uri = self._merged_weights_s3_uri()
+        if merged_s3_uri is None:
+            return self.built_model.model_name
+        if not self._s3_prefix_has_objects(merged_s3_uri):
+            raise ValueError(
+                f"No merged weights at {merged_s3_uri}: a single-model or shadow deployment of "
+                "this LoRA model needs them. Deploy to a Multi-Adapter endpoint instead."
+            )
+        model = Model.create(
+            model_name=_unique_marked_name(self.built_model.model_name, "-merged"),
+            execution_role_arn=self.role_arn,
+            primary_container=ContainerDefinition(
+                image=self.image_uri,
+                environment=self.env_vars,
+                model_data_source={
+                    "s3_data_source": {
+                        "s3_uri": merged_s3_uri,
+                        "s3_data_type": "S3Prefix",
+                        "compression_type": "None",
+                    }
+                },
+            ),
+            **({"tags": tags} if tags else {}),
+        )
+        self.merged_model_name = model.model_name
+        logger.info("Created model '%s' from merged weights %s", model.model_name, merged_s3_uri)
+        return model.model_name
+
+    def _deploy_model_customization_model_based(
+        self,
+        endpoint_name: str,
+        initial_instance_count: int = 1,
+        tracing_config: Optional[Any] = None,
+        shadow: bool = False,
+        shadow_variant_name: Optional[str] = None,
+        tags: Optional[List[Dict[str, Any]]] = None,
+        wait: bool = True,
+    ) -> Endpoint:
+        """Deploy a fine-tuned model on a production variant, with no inference components.
+
+        Without ``shadow``, this creates a new endpoint whose ``AllTraffic`` variant serves the
+        model; an existing endpoint of that name is an error. With ``shadow``, the endpoint must
+        be one that :meth:`shadow_ineligibility_reason` accepts: a new endpoint configuration
+        keeps its production variant and the current configuration's settings, adds this model
+        as its shadow variant (in place of any current one), and the endpoint is updated to it,
+        so the shadow receives a copy of production traffic. The update keeps the production
+        variant's current instance count and weight, and the endpoint's last deployment
+        configuration, if it has one, applies to the update. The new configuration's name is
+        unique: the endpoint name, shortened, then ``-shadow-<epoch seconds>-<4 hex digits>``, at
+        most 63 characters. The new and previous configuration names are recorded on
+        ``shadow_endpoint_config_name`` and ``previous_endpoint_config_name``. With ``wait``, an
+        update that SageMaker rolls back raises ``RuntimeError``; without it, the caller must
+        check that the endpoint serves ``shadow_endpoint_config_name`` once it is ``InService``.
+        ``tracing_config`` is set on the new endpoint configuration; for a shadow it defaults to
+        the current configuration's, so tracing covers both variants. Without ``shadow``,
+        ``deploy(fallback_instance_types=...)`` gives the variant instance pools, each fallback
+        served with the recipe hosting config that offers it (:meth:`_recipe_fallback_containers`)
+        by a copy of the variant's model where that config's container differs
+        (:meth:`_create_instance_pool_models`); a shadow ignores them.
+        """
+        from sagemaker.core.shapes import ProductionVariant
+
+        tags_kwargs = {"tags": tags} if tags else {}
+        variant = dict(
+            instance_type=self.instance_type, initial_instance_count=initial_instance_count
+        )
+
+        if not shadow:
+            if not endpoint_name:
+                endpoint_name = f"endpoint-{uuid.uuid4().hex[:8]}"
+            if self._does_endpoint_exist(endpoint_name):
+                raise ValueError(
+                    f"Endpoint '{endpoint_name}' already exists. Pass shadow=True to deploy this "
+                    "model as its shadow variant, or choose a new endpoint name."
+                )
+            # Fallbacks are resolved before _create_model_based_model, which may create a model.
+            pool_containers = (
+                self._recipe_fallback_containers() if self._fallback_instance_types else None
+            )
+            model_name = self._create_model_based_model(tags)
+            if pool_containers:
+                overrides = self._create_instance_pool_models(model_name, *pool_containers, tags)
+                variant = dict(
+                    initial_instance_count=initial_instance_count,
+                    **self._instance_pool_variant(self.instance_type, overrides),
+                )
+            EndpointConfig.create(
+                endpoint_config_name=endpoint_name,
+                production_variants=[
+                    ProductionVariant(variant_name="AllTraffic", model_name=model_name, **variant)
+                ],
+                **tags_kwargs,
+                **({"tracing_config": tracing_config} if tracing_config is not None else {}),
+            )
+            endpoint = Endpoint.create(
+                endpoint_name=endpoint_name, endpoint_config_name=endpoint_name, **tags_kwargs
+            )
+            if wait:
+                endpoint.wait_for_status("InService")
+            return endpoint
+
+        # The checks run before _create_model_based_model, which may create a model.
+        return self._add_shadow_variant(
+            endpoint_name=endpoint_name,
+            get_model_name=lambda: self._create_model_based_model(tags),
+            variant=variant,
+            shadow_variant_name=shadow_variant_name,
+            tracing_config=tracing_config,
+            tags=tags,
+            wait=wait,
+        )
+
+    def _add_shadow_variant(
+        self,
+        endpoint_name: str,
+        get_model_name: Callable[[], str],
+        variant: Dict[str, Any],
+        shadow_variant_name: Optional[str] = None,
+        tracing_config: Optional[Any] = None,
+        tags: Optional[List[Dict[str, Any]]] = None,
+        wait: bool = True,
+    ) -> Endpoint:
+        """Update an endpoint to a new configuration that adds a model as its shadow variant.
+
+        This is the shadow deployment of :meth:`_deploy_model_customization_model_based`, for any
+        model: the endpoint must be one that :meth:`shadow_ineligibility_reason` accepts and
+        ``shadow_variant_name`` must not name one of its variants, or it raises ``ValueError``
+        before anything is created. Only then does it call ``get_model_name``, which returns the
+        name of the model that the shadow variant serves and may create that model. ``variant``
+        holds the shadow variant's ``ProductionVariant`` fields other than its variant and model
+        names. ``tags`` are applied to the new endpoint configuration.
+        """
+        from sagemaker.core.utils.exceptions import FailedStatusError
+        from sagemaker.core.utils.utils import Unassigned
+
+        def is_set(value):
+            return value is not None and not isinstance(value, Unassigned)
+
+        tags_kwargs = {"tags": tags} if tags else {}
+        reason = ModelBuilder._shadow_ineligibility_reason(endpoint_name, self.sagemaker_session)
+        if reason:
+            raise ValueError(f"Endpoint '{endpoint_name}' cannot take a shadow variant: {reason}.")
+        endpoint = Endpoint.get(endpoint_name=endpoint_name)
+        previous_config_name = endpoint.endpoint_config_name
+        current = EndpointConfig.get(endpoint_config_name=previous_config_name)
+        production = list(current.production_variants or [])
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        shadow_variant_name = shadow_variant_name or f"shadow-{stamp}"
+        existing = production + list(getattr(current, "shadow_production_variants", None) or [])
+        if shadow_variant_name in [v.variant_name for v in existing]:
+            raise ValueError(
+                f"Endpoint '{endpoint_name}' already has a variant named '{shadow_variant_name}'. "
+                "Choose a new shadow_variant_name: the update keeps an existing variant's "
+                "instance count and weight, so the shadow would not get its own."
+            )
+        config_kwargs = dict(tags_kwargs)
+        for name in (
+            "data_capture_config",
+            "kms_key_id",
+            "vpc_config",
+            "enable_network_isolation",
+            "metrics_config",
+            "execution_role_arn",
+        ):
+            value = getattr(current, name, None)
+            if is_set(value):
+                config_kwargs[name] = value
+        if tracing_config is None:
+            tracing_config = getattr(current, "tracing_config", None)
+        if is_set(tracing_config):
+            config_kwargs["tracing_config"] = tracing_config
+        config_name = _unique_marked_name(endpoint_name, "-shadow")
+        EndpointConfig.create(
+            endpoint_config_name=config_name,
+            production_variants=production,
+            shadow_production_variants=[
+                ProductionVariant(
+                    variant_name=shadow_variant_name,
+                    model_name=get_model_name(),
+                    **variant,
+                )
+            ],
+            **config_kwargs,
+        )
+        self.shadow_endpoint_config_name = config_name
+        self.previous_endpoint_config_name = previous_config_name
+        logger.info(
+            "Updating endpoint '%s' from %s to %s with a shadow variant",
+            endpoint_name,
+            previous_config_name,
+            config_name,
+        )
+        endpoint.endpoint_config_name = config_name
+        # The shadow variant is new to the endpoint, so it has nothing to retain and starts at its
+        # configured initial instance count.
+        endpoint.update(
+            **self._shadow_update_flags(getattr(endpoint, "last_deployment_config", None))
+        )
+        if not wait:
+            return endpoint
+
+        try:
+            endpoint.wait_for_status("InService")
+        except FailedStatusError as e:
+            raise RuntimeError(
+                f"Endpoint '{endpoint_name}' failed while updating from endpoint config "
+                f"'{previous_config_name}' to shadow endpoint config '{config_name}'; production "
+                f"may be affected. {e}"
+            ) from e
+        endpoint.refresh()
+        if endpoint.endpoint_config_name != config_name:
+            reason = getattr(endpoint, "failure_reason", None)
+            raise RuntimeError(
+                f"Endpoint '{endpoint_name}' did not move to shadow endpoint config "
+                f"'{config_name}': it still serves '{endpoint.endpoint_config_name}', so "
+                "production is unaffected and the shadow variant is not deployed."
+                + (f" Failure reason: {reason}" if is_set(reason) else "")
+            )
+        return endpoint
+
+    def _deploy_built_model_as_shadow(
+        self, endpoint_name: str, initial_instance_count: int = 1, wait: bool = True, **kwargs
+    ) -> Endpoint:
+        """Deploy the Model that build() created as the shadow variant of an endpoint.
+
+        :meth:`_add_shadow_variant` does the deployment. The shadow variant serves
+        ``built_model`` on ``instance_type`` and ``initial_instance_count``, with the volume size,
+        timeouts and inference AMI that :meth:`_deploy_core_endpoint` gives the production
+        variant of a new endpoint. :meth:`deploy` sends only JumpStart models here. Tags are
+        merged as for a model customization deployment and applied to the new endpoint
+        configuration.
+        """
+        if getattr(self, "built_model", None) is None:
+            raise ValueError("Must call build() before deploy()")
+        tags = kwargs.get("tags")
+        if tags:
+            # add_tags() matches existing tags on "Key", so merge in that form.
+            if isinstance(self._tags, list):
+                self._tags = _normalize_tags(self._tags, "Key", "Value")
+            self.add_tags(_normalize_tags(tags, "Key", "Value"))
+        tags = _normalize_tags(self._tags)
+        self.shadow_endpoint_config_name = None
+        self.previous_endpoint_config_name = None
+        self.merged_model_name = None
+        variant = dict(
+            instance_type=self.instance_type,
+            initial_instance_count=initial_instance_count,
+            volume_size_in_gb=kwargs.get("volume_size", getattr(self, "volume_size", None)),
+            model_data_download_timeout_in_seconds=kwargs.get(
+                "model_data_download_timeout", getattr(self, "model_data_download_timeout", None)
+            ),
+            container_startup_health_check_timeout_in_seconds=kwargs.get(
+                "container_startup_health_check_timeout",
+                getattr(self, "container_startup_health_check_timeout", None),
+            ),
+            inference_ami_version=self._resolve_inference_ami_version(
+                instance_type=self.instance_type,
+                inference_ami_version=kwargs.get(
+                    "inference_ami_version", getattr(self, "inference_ami_version", None)
+                ),
+            ),
+        )
+        return self._add_shadow_variant(
+            endpoint_name=endpoint_name,
+            get_model_name=lambda: self.built_model.model_name,
+            variant={name: value for name, value in variant.items() if value is not None},
+            shadow_variant_name=kwargs.get("shadow_variant_name"),
+            tracing_config=kwargs.get("tracing_config"),
+            tags=tags,
+            wait=wait,
+        )
+
+    @staticmethod
+    def _shadow_update_flags(last_deployment_config: Any) -> Dict[str, bool]:
+        """Return the flags of an endpoint update that adds or removes a shadow variant.
+
+        Retaining variant properties keeps the production variant at its current (possibly
+        autoscaled) instance count and weight, not its endpoint configuration's initial values.
+        An endpoint that was given a deployment configuration (a canary or linear rollout,
+        auto-rollback alarms), which ``DescribeEndpoint`` reports as ``LastDeploymentConfig``,
+        keeps it for the update; otherwise SageMaker would not apply it. The keys are
+        ``Endpoint.update`` arguments.
+        """
+        from sagemaker.core.utils.utils import Unassigned
+
+        flags = {"retain_all_variant_properties": True}
+        if last_deployment_config is not None and not isinstance(
+            last_deployment_config, Unassigned
+        ):
+            flags["retain_deployment_config"] = True
+        return flags
+
+    @staticmethod
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.shadow_ineligibility_reason"
+    )
+    def shadow_ineligibility_reason(
+        endpoint_name: str, sagemaker_session: Optional[Session] = None
+    ) -> Optional[str]:
+        """Return why ``deploy(shadow=True)`` cannot add a shadow variant to an endpoint, or None.
+
+        ``deploy(shadow=True)`` makes this check itself before it creates anything, and refuses
+        an endpoint for exactly these reasons, checked in this order:
+
+        - ``"not InService (<status>)"``: SageMaker updates only an ``InService`` endpoint.
+        - ``"has inference components"``: it is not a single-model endpoint, so there is no
+          production model for a shadow to mirror.
+        - ``"has <n> production variants"`` and ``"its production variant has no ModelName"``:
+          the shadow mirrors exactly one production model, so the endpoint needs one production
+          variant that names its model.
+        - ``"serverless"``, ``"asynchronous inference"`` and ``"has an explainer"``: serverless,
+          asynchronous inference and explainer endpoints cannot take a shadow variant.
+
+        An existing shadow variant is not a reason: ``deploy(shadow=True)`` replaces it.
+
+        It reads the endpoint (DescribeEndpoint), its current endpoint configuration
+        (DescribeEndpointConfig) and, if a production variant names no model, its inference
+        components (ListInferenceComponents). It changes nothing.
+
+        Args:
+            endpoint_name (str): The endpoint to check.
+            sagemaker_session (Session, optional): The session to call SageMaker with.
+                (Default: a new ``Session()``).
+
+        Returns:
+            Optional[str]: None if the endpoint can take a shadow variant, else the reason.
+        """
+        return ModelBuilder._shadow_ineligibility_reason(endpoint_name, sagemaker_session)
+
+    @staticmethod
+    def _shadow_ineligibility_reason(
+        endpoint_name: str, sagemaker_session: Optional[Session] = None
+    ) -> Optional[str]:
+        """Return :meth:`shadow_ineligibility_reason`'s result without emitting telemetry."""
+        client = (sagemaker_session or Session()).sagemaker_client
+        described = client.describe_endpoint(EndpointName=endpoint_name)
+        status = described.get("EndpointStatus")
+        if status != "InService":
+            return f"not InService ({status})"
+        config = client.describe_endpoint_config(
+            EndpointConfigName=described.get("EndpointConfigName")
+        )
+        production = config.get("ProductionVariants") or []
+        if any(not variant.get("ModelName") for variant in production):
+            components = client.list_inference_components(
+                EndpointNameEquals=endpoint_name, MaxResults=1
+            )
+            if components.get("InferenceComponents"):
+                return "has inference components"
+        if len(production) != 1:
+            return f"has {len(production)} production variants"
+        if not production[0].get("ModelName"):
+            return "its production variant has no ModelName"
+        if production[0].get("ServerlessConfig"):
+            return "serverless"
+        if config.get("AsyncInferenceConfig"):
+            return "asynchronous inference"
+        if config.get("ExplainerConfig"):
+            return "has an explainer"
+        return None
+
+    @staticmethod
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.list_shadow_eligibility"
+    )
+    def list_shadow_eligibility(
+        sagemaker_session: Optional[Session] = None,
+    ) -> List[Tuple[str, str]]:
+        """List the account's endpoints, each with whether ``deploy(shadow=True)`` can use it.
+
+        It pages ListEndpoints and checks each endpoint with :meth:`shadow_ineligibility_reason`
+        on its own. It does not use ``Endpoint.get_all()``, which describes every endpoint while
+        it lists them, so that one endpoint deleted or throttled mid-listing would end the whole
+        listing. Here such an endpoint is reported as ``not checked``, and the others are still
+        checked. A failed ListEndpoints call still raises.
+
+        It is read-only: ListEndpoints, and the Describe and List calls of
+        :meth:`shadow_ineligibility_reason` for each endpoint, all with one session.
+
+        Args:
+            sagemaker_session (Session, optional): The session to call SageMaker with.
+                (Default: a new ``Session()``).
+
+        Returns:
+            List[Tuple[str, str]]: ``(endpoint_name, status)`` for each endpoint, in
+            ListEndpoints order, where ``status`` is one of:
+
+            - ``"eligible"``: the endpoint can take a shadow variant.
+            - ``"not eligible: <reason>"``: the reason :meth:`shadow_ineligibility_reason`
+              gives.
+            - ``"not checked: <code>"``: reading the endpoint raised a ``ClientError`` with this
+              error code, for example because it was deleted while the listing ran, the call was
+              throttled, or the endpoint configuration it uses was deleted.
+
+        Raises:
+            botocore.exceptions.ClientError: If ListEndpoints fails.
+        """
+        sagemaker_session = sagemaker_session or Session()
+        paginator = sagemaker_session.sagemaker_client.get_paginator("list_endpoints")
+        eligibility = []
+        for page in paginator.paginate():
+            for summary in page.get("Endpoints") or []:
+                endpoint_name = summary["EndpointName"]
+                try:
+                    reason = ModelBuilder._shadow_ineligibility_reason(
+                        endpoint_name, sagemaker_session
+                    )
+                except ClientError as e:
+                    code = e.response.get("Error", {}).get("Code")
+                    eligibility.append((endpoint_name, f"not checked: {code}"))
+                    continue
+                eligibility.append(
+                    (endpoint_name, f"not eligible: {reason}" if reason else "eligible")
+                )
+        return eligibility
+
+    @staticmethod
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.remove_shadow"
+    )
+    def remove_shadow(
+        endpoint_name: str,
+        shadow_endpoint_config_name: str,
+        previous_endpoint_config_name: str,
+        sagemaker_session: Optional[Session] = None,
+        wait: bool = False,
+    ) -> None:
+        """Undo ``deploy(shadow=True)``: return the endpoint to its configuration before it.
+
+        It needs no ModelBuilder, only the names that the shadow deployment recorded on
+        ``shadow_endpoint_config_name`` and ``previous_endpoint_config_name``. It updates the
+        endpoint only while it is ``InService`` on ``shadow_endpoint_config_name`` with a shadow
+        variant, and only if ``previous_endpoint_config_name`` still exists; otherwise it raises
+        ``ValueError`` and changes nothing.
+
+        The update retains all variant properties, so the production variant keeps its current
+        (possibly autoscaled) instance count and weight rather than the previous configuration's
+        initial values. An endpoint that has a deployment configuration (a canary or linear
+        rollout, auto-rollback alarms) keeps it for the update, so its rollout guardrails apply.
+        If the previous configuration has shadow variants (the shadow deployment replaced one),
+        the update brings them back.
+
+        It deletes nothing: delete the shadow endpoint configuration and the models the shadow
+        deployment created (such as ``merged_model_name``) once the endpoint no longer uses them.
+
+        Args:
+            endpoint_name (str): The endpoint that serves the shadow variant.
+            shadow_endpoint_config_name (str): The endpoint configuration with the shadow
+                variant, which the endpoint must currently serve.
+            previous_endpoint_config_name (str): The endpoint configuration to return to.
+            sagemaker_session (Session, optional): The session to call SageMaker with.
+                (Default: a new ``Session()``).
+            wait (bool): Wait for the update to finish. (Default: False: return once SageMaker
+                accepts the update, and check on it with :meth:`shadow_removal_status`).
+
+        Raises:
+            ValueError: If the endpoint is not ``InService`` on ``shadow_endpoint_config_name``
+                with a shadow variant, or ``previous_endpoint_config_name`` does not exist.
+            RuntimeError: With ``wait``, if the endpoint does not end ``InService`` on
+                ``previous_endpoint_config_name`` with exactly that configuration's shadow
+                variants, usually none (SageMaker rolled the update back): if
+                :meth:`shadow_removal_status` reports ``failed``.
+        """
+        from sagemaker.core.utils.utils import snake_to_pascal
+
+        sagemaker_session = sagemaker_session or Session()
+        client = sagemaker_session.sagemaker_client
+        described = client.describe_endpoint(EndpointName=endpoint_name)
+        status = described.get("EndpointStatus")
+        current = described.get("EndpointConfigName")
+        shadows = described.get("ShadowProductionVariants") or []
+        if status != "InService" or current != shadow_endpoint_config_name or not shadows:
+            raise ValueError(
+                f"Endpoint '{endpoint_name}' is {status} on endpoint config '{current}' with "
+                f"{len(shadows)} shadow variant(s), not InService on shadow endpoint config "
+                f"'{shadow_endpoint_config_name}' with a shadow variant. Another shadow deployment "
+                "or a promotion may have changed the endpoint. Nothing was changed."
+            )
+        try:
+            previous = client.describe_endpoint_config(
+                EndpointConfigName=previous_endpoint_config_name
+            )
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ValidationException":
+                raise
+            raise ValueError(
+                f"Previous endpoint config '{previous_endpoint_config_name}' of endpoint "
+                f"'{endpoint_name}' does not exist, so the endpoint cannot return to it. Nothing "
+                "was changed."
+            ) from e
+
+        # The shadow variants that the endpoint serves again once it is back on the previous config.
+        expected_shadows = ModelBuilder._shadow_variant_names(previous)
+        flags = ModelBuilder._shadow_update_flags(described.get("LastDeploymentConfig"))
+        logger.info(
+            "Updating endpoint '%s' from shadow endpoint config %s back to %s",
+            endpoint_name,
+            shadow_endpoint_config_name,
+            previous_endpoint_config_name,
+        )
+        client.update_endpoint(
+            EndpointName=endpoint_name,
+            EndpointConfigName=previous_endpoint_config_name,
+            **{snake_to_pascal(name): value for name, value in flags.items()},
+        )
+        if not wait:
+            return
+
+        def settled():
+            removal = ModelBuilder._shadow_removal_status(
+                endpoint_name, previous_endpoint_config_name, sagemaker_session
+            )
+            return None if removal[0] == "in_progress" else removal
+
+        state, detail = _wait_until(settled, poll=30)
+        if state != "complete":
+            raise RuntimeError(
+                f"Endpoint '{endpoint_name}' did not return to endpoint config "
+                f"'{previous_endpoint_config_name}' with its shadow variants "
+                f"({', '.join(expected_shadows) or 'none'}): it is {detail}"
+                + ("" if detail.endswith(".") else ".")
+            )
+
+    @staticmethod
+    def _shadow_variant_names(description: Dict[str, Any]) -> List[str]:
+        """Return the sorted shadow variant names of a DescribeEndpoint(Config) response."""
+        return sorted(
+            variant.get("VariantName")
+            for variant in description.get("ShadowProductionVariants") or []
+        )
+
+    @staticmethod
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.shadow_removal_status"
+    )
+    def shadow_removal_status(
+        endpoint_name: str,
+        previous_endpoint_config_name: str,
+        sagemaker_session: Optional[Session] = None,
+    ) -> Tuple[str, str]:
+        """Return how far a :meth:`remove_shadow` update of an endpoint has got.
+
+        After ``remove_shadow(wait=False)``, call this until it is no longer ``in_progress``, and
+        delete the shadow endpoint configuration and its models only once it is ``complete``.
+        ``remove_shadow(wait=True)`` waits on this same check.
+
+        It reads the endpoint (DescribeEndpoint) and, once the endpoint is ``InService`` on
+        ``previous_endpoint_config_name``, that configuration's shadow variants
+        (DescribeEndpointConfig). It changes nothing.
+
+        Args:
+            endpoint_name (str): The endpoint that ``remove_shadow`` updated.
+            previous_endpoint_config_name (str): The endpoint configuration it returns to.
+            sagemaker_session (Session, optional): The session to call SageMaker with.
+                (Default: a new ``Session()``).
+
+        Returns:
+            Tuple[str, str]: ``(state, detail)``, one of:
+
+            - ``("complete", "InService on '<config>' with shadow variants (<names>)")``: the
+              endpoint is ``InService`` on ``previous_endpoint_config_name`` with exactly that
+              configuration's shadow variants, so the removal is done.
+            - ``("in_progress", "<EndpointStatus>")``: the endpoint is ``Creating``,
+              ``Updating``, ``SystemUpdating`` or ``RollingBack``.
+            - ``("failed", "<EndpointStatus> on '<config>' with shadow variants (<names>)")``,
+              followed by ``". Failure reason: <reason>"`` when the endpoint reports one: anything
+              else, such as an update that SageMaker rolled back to the shadow configuration.
+
+            ``<names>`` are the endpoint's shadow variant names, comma-separated, or ``none``.
+        """
+        return ModelBuilder._shadow_removal_status(
+            endpoint_name, previous_endpoint_config_name, sagemaker_session
+        )
+
+    @staticmethod
+    def _shadow_removal_status(
+        endpoint_name: str,
+        previous_endpoint_config_name: str,
+        sagemaker_session: Optional[Session] = None,
+    ) -> Tuple[str, str]:
+        """Return :meth:`shadow_removal_status`'s result without emitting telemetry."""
+        client = (sagemaker_session or Session()).sagemaker_client
+        described = client.describe_endpoint(EndpointName=endpoint_name)
+        status = described.get("EndpointStatus")
+        if status in ("Creating", "Updating", "SystemUpdating", "RollingBack"):
+            return "in_progress", status
+        current = described.get("EndpointConfigName")
+        shadows = ModelBuilder._shadow_variant_names(described)
+        detail = f"{status} on '{current}' with shadow variants ({', '.join(shadows) or 'none'})"
+        if status == "InService" and current == previous_endpoint_config_name:
+            previous = client.describe_endpoint_config(
+                EndpointConfigName=previous_endpoint_config_name
+            )
+            if shadows == ModelBuilder._shadow_variant_names(previous):
+                return "complete", detail
+        reason = described.get("FailureReason")
+        return "failed", detail + (f". Failure reason: {reason}" if reason else "")
+
     def _does_endpoint_exist(self, endpoint_name: str) -> bool:
         """Check if an endpoint exists with the given name."""
         try:
@@ -6800,6 +8534,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         endpoint_name: str,
         initial_instance_count: int = 1,
         wait: bool = True,
+        tags: Optional[List[Dict[str, Any]]] = None,
+        tracing_config: Optional[Any] = None,
     ) -> Endpoint:
         """Deploy a Nova model directly to an endpoint without inference components.
 
@@ -6807,9 +8543,36 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         - ModelName is embedded in the ProductionVariant
         - No InferenceComponents are created
         - EnableNetworkIsolation is set on the Model (during build)
+
+        ``tags`` (``{"key": ..., "value": ...}`` dicts) are applied to the endpoint configuration
+        and added to the endpoint's JumpStart tags. ``tracing_config`` (a
+        ``sagemaker.core.shapes.TracingConfig``) is set on the endpoint configuration.
+        ``deploy(fallback_instance_types=...)`` gives the variant instance pools, each fallback
+        served with its Nova hosting config by a copy of the built model where that config's
+        container differs (:meth:`_create_instance_pool_models`).
         """
         if not endpoint_name:
             endpoint_name = f"endpoint-{uuid.uuid4().hex[:8]}"
+
+        variant = dict(instance_type=self.instance_type)
+        if self._fallback_instance_types:
+            # Each lookup raises for an instance type Nova does not support, before any model is
+            # created.
+            primary = self._get_nova_hosting_config(instance_type=self.instance_type)
+            fallback_configs = {
+                fallback: self._get_nova_hosting_config(instance_type=fallback)
+                for fallback in self._fallback_instance_types
+            }
+            overrides = self._create_instance_pool_models(
+                self.built_model.model_name,
+                (primary["image_uri"], primary["env_vars"]),
+                {
+                    fallback: (config["image_uri"], config["env_vars"])
+                    for fallback, config in fallback_configs.items()
+                },
+                tags,
+            )
+            variant = self._instance_pool_variant(self.instance_type, overrides)
 
         EndpointConfig.create(
             endpoint_config_name=endpoint_name,
@@ -6817,38 +8580,40 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 ProductionVariant(
                     variant_name="AllTraffic",
                     model_name=self.built_model.model_name,
-                    instance_type=self.instance_type,
                     initial_instance_count=initial_instance_count,
+                    **variant,
                 )
             ],
+            **({"tags": tags} if tags else {}),
+            **({"tracing_config": tracing_config} if tracing_config is not None else {}),
         )
 
         # The jumpstart-model-id tag always applies (resolved from the model
         # package or the trainer's base_model_name). The recipe-name tag is only
         # available when a model package is present.
-        tags = [
+        jumpstart_tags = [
             {"key": "sagemaker-sdk:jumpstart-model-id", "value": self._base_model_name()},
         ]
         model_package = self._fetch_model_package()
         if model_package is not None:
             base_model = model_package.inference_specification.containers[0].base_model
             if base_model is not None and base_model.recipe_name:
-                tags.append({"key": "sagemaker-sdk:recipe-name", "value": base_model.recipe_name})
+                jumpstart_tags.append({"key": "sagemaker-sdk:recipe-name", "value": base_model.recipe_name})
 
         # Merge tags accumulated via add_tags (e.g. the model-source reuse tag).
         # Those are stored in {"Key": ..., "Value": ...} form, so normalize to the
         # {"key": ..., "value": ...} form Endpoint.create expects and de-duplicate.
-        existing_keys = {tag["key"] for tag in tags}
+        existing_keys = {tag["key"] for tag in jumpstart_tags}
         for tag in format_tags(getattr(self, "_tags", None) or []):
             key = tag["Key"]
             if key not in existing_keys:
-                tags.append({"key": key, "value": tag["Value"]})
+                jumpstart_tags.append({"key": key, "value": tag["Value"]})
                 existing_keys.add(key)
 
         endpoint = Endpoint.create(
             endpoint_name=endpoint_name,
             endpoint_config_name=endpoint_name,
-            tags=tags,
+            tags=_merge_tags(jumpstart_tags, tags or []),
         )
 
         if wait:
@@ -6901,6 +8666,41 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             **kwargs,
         )
 
+    def _base_model_container_def(self, base_model: CoreBaseModel) -> Dict[str, Any]:
+        """Build a model package container for uncompressed weights of ``base_model``."""
+        container = {"BaseModel": serialize(base_model), "IsCheckpoint": False}
+        model_data = self._model_data_for_package()
+        if model_data is None:
+            return container
+        if not isinstance(model_data, dict):
+            if (
+                isinstance(model_data, Properties)
+                and model_data.path == "ModelArtifacts.S3ModelArtifacts"
+            ):
+                # The service writes S3ModelArtifacts without a trailing "/".
+                model_data = Join(on="", values=[model_data, "/"])
+            elif not is_pipeline_variable(model_data) and not model_data.endswith("/"):
+                model_data += "/"
+            model_data = {
+                "S3DataSource": {
+                    "S3Uri": model_data,
+                    "S3DataType": "S3Prefix",
+                    "CompressionType": "None",
+                }
+            }
+        return {"ModelDataSource": model_data, **container}
+
+    @staticmethod
+    def _training_job_arn_of(model_data) -> Optional[Properties]:
+        """Return the ``TrainingJobArn`` property of the step whose output is ``model_data``."""
+        if not isinstance(model_data, Properties) or model_data.path != (
+            "ModelArtifacts.S3ModelArtifacts"
+        ):
+            return None
+        step_properties = getattr(get_step(model_data), "properties", None)
+        training_job_arn = getattr(step_properties, "TrainingJobArn", None)
+        return training_job_arn if isinstance(training_job_arn, Properties) else None
+
     @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="model_builder.register")
     @runnable_by_pipeline
     def register(
@@ -6930,6 +8730,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         model_life_cycle: Optional[ModelLifeCycle] = None,
         accept_eula: Optional[bool] = None,
         model_type: Optional[JumpStartModelType] = None,
+        tags: Optional[Tags] = None,
+        base_model: Optional[CoreBaseModel] = None,
+        model_package_registration_type: Optional[StrPipeVar] = None,
     ) -> Union[ModelPackage, ModelPackageGroup]:
         """Creates a model package for creating SageMaker models or listing on Marketplace.
 
@@ -6985,6 +8788,27 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             accept_eula (bool): For models that require a Model Access Config, specify True or
                 False to indicate whether model terms of use have been accepted (default: None).
             model_type (JumpStartModelType): Type of JumpStart model (default: None).
+            tags (Optional[Tags]): Tags applied to the created model package. Merged with any
+                tags already supplied via :meth:`add_tags` (default: None).
+            base_model (sagemaker.core.shapes.shapes.BaseModel): The hub model the weights
+                were fine-tuned from. When set, the package holds uncompressed weights for
+                that model's hosting instead of a serving image. The weights are the first of
+                the repacked model data, the uploaded model data and ``s3_model_data_url``
+                that is set, given as the S3 folder of the weights or a ``ModelDataSource``
+                dict; with none set, the package records only the base model. A trailing
+                ``/`` is added to a string and to a training step's
+                ``ModelArtifacts.S3ModelArtifacts``. Any other pipeline variable, including
+                another step property, is used as given, so its value must end with ``/``.
+                When the weights are a training step's
+                ``ModelArtifacts.S3ModelArtifacts`` and ``customer_metadata_properties`` has
+                no ``trainingJobArn``, that step's ``TrainingJobArn`` is added to it so the
+                package is linked to the training job in lineage. Requires
+                ``model_package_group_name`` or ``model_package_name``, and does not accept
+                ``nearest_model_name`` or ``data_input_configuration`` (default: None).
+            model_package_registration_type (str or PipelineVariable): "Logged" or
+                "Registered". Defaults to "Logged" when ``base_model`` is set; otherwise it
+                is left out of the request and the service registers the package as
+                "Registered" (default: None).
 
         Returns:
             A `sagemaker.model.ModelPackage` instance or pipeline step arguments
@@ -7004,13 +8828,61 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         if response_types is not None:
             self.response_types = response_types
 
+        if base_model is not None and isinstance(self.model, BaseTrainer):
+            # A serverful trainer's output is registered from the builder, so carry what the
+            # trainer knows: its model package group (when none is passed) and the technique.
+            if model_package_group_name is None and model_package_name is None:
+                trainer_group = getattr(self.model, "model_package_group", None)
+                model_package_group_name = (
+                    trainer_group
+                    if isinstance(trainer_group, str)
+                    else getattr(trainer_group, "model_package_group_name", None)
+                )
+            technique = getattr(self.model, "_customization_technique", None)
+            if isinstance(technique, str) and "technique" not in (
+                customer_metadata_properties or {}
+            ):
+                customer_metadata_properties = {
+                    **(customer_metadata_properties or {}),
+                    "technique": technique,
+                }
+
+        if base_model is not None:
+            if model_package_group_name is None and model_package_name is None:
+                raise ValueError(
+                    "register() with base_model needs a model_package_group_name or "
+                    "model_package_name."
+                )
+            ignored = [
+                name
+                for name, value in (
+                    ("nearest_model_name", nearest_model_name),
+                    ("data_input_configuration", data_input_configuration),
+                )
+                if value is not None
+            ]
+            if ignored:
+                raise ValueError(f"register() with base_model does not accept {ignored}.")
+
         if model_package_group_name is None and model_package_name is None:
             # If model package group and model package name is not set
             # then register to auto-generated model package group
             model_package_group_name = base_name_from_image(
                 self.image_uri, default_base_name=ModelPackage.__name__
             )
-        if (
+        if base_model is not None:
+            container_def = self._base_model_container_def(base_model)
+            if model_package_registration_type is None:
+                model_package_registration_type = "Logged"
+            training_job_arn = self._training_job_arn_of(self._model_data_for_package())
+            if training_job_arn is not None and "trainingJobArn" not in (
+                customer_metadata_properties or {}
+            ):
+                customer_metadata_properties = {
+                    **(customer_metadata_properties or {}),
+                    "trainingJobArn": training_job_arn,
+                }
+        elif (
             model_package_group_name is not None
             and model_type is not JumpStartModelType.PROPRIETARY
         ):
@@ -7049,6 +8921,10 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # Ensure container_def_list is always a list
         container_def_list = container_def if isinstance(container_def, list) else [container_def]
 
+        if tags:
+            self.add_tags(tags)
+        tags = format_tags(self._tags)
+
         model_pkg_args = get_model_package_args(
             getattr(self, "content_types", None),
             getattr(self, "response_types", None),
@@ -7061,6 +8937,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             marketplace_cert=marketplace_cert,
             approval_status=approval_status,
             description=description,
+            tags=tags,
             container_def_list=container_def_list,
             drift_check_baselines=drift_check_baselines,
             customer_metadata_properties=customer_metadata_properties,
@@ -7072,6 +8949,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             source_uri=source_uri,
             model_card=model_card,
             model_life_cycle=model_life_cycle,
+            model_package_registration_type=model_package_registration_type,
         )
 
         model_package_response = create_model_package_from_containers(

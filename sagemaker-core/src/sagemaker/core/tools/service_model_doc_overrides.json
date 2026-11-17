@@ -1,0 +1,67 @@
+{
+  "_comment": "Documentation overrides applied by splice_service_model.py to the entries it adds, keyed by section, entry and (for shape members) member name. The source model's text is written for the service's own engineers; these are the caller-facing versions that become the generated docstrings. Keep enum values spelled exactly as the model defines them.",
+  "operations": {
+    "CreateModelMonitorConfig": {
+      "documentation": "<p>Creates a model monitor configuration. Tags provided here are applied on creation. The call is synchronous; a retry with the same <code>ClientToken</code> returns the original result.</p>"
+    },
+    "DeleteModelMonitorConfig": {
+      "documentation": "<p>Deletes a model monitor configuration by name or ARN. Deletion is asynchronous: the configuration moves to the <code>Deleting</code> status and is removed once teardown completes.</p>"
+    },
+    "GetModelMonitorConfig": {
+      "documentation": "<p>Returns a model monitor configuration by name or ARN.</p>"
+    },
+    "UpdateModelMonitorConfig": {
+      "documentation": "<p>Updates a model monitor configuration. Omitted fields keep their current values. A concurrent modification fails with <code>ConflictException</code>. The call is synchronous; a retry with the same <code>ClientToken</code> returns the original result.</p>"
+    }
+  },
+  "shapes": {
+    "EvalCriteriaConfig": {
+      "documentation": "<p>An evaluation criteria applied to the sampled requests: the Hub <code>EvaluationCriteria</code> content to score with, and the sampling that applies to every evaluator in it.</p>"
+    },
+    "EvaluationConfig": {
+      "documentation": "<p>The evaluation settings of the configuration. Currently, only <code>EvalCriteria</code> is supported.</p>"
+    },
+    "GetModelMonitorConfigResponse": {
+      "members": {
+        "StatusReason": {
+          "documentation": "<p>Why the configuration is in the <code>Failed</code> or <code>DeleteFailed</code> status.</p>"
+        },
+        "Version": {
+          "documentation": "<p>The version of the configuration, incremented on each update, so evaluation results can be attributed to the version that produced them.</p>"
+        }
+      }
+    },
+    "ModelMonitorClientToken": {
+      "documentation": "<p>A unique, case-sensitive identifier that makes the request idempotent. Printable ASCII, 1 to 64 characters.</p>"
+    },
+    "ModelMonitorConfigStatus": {
+      "documentation": "<p>The lifecycle status of a model monitor configuration.</p>"
+    },
+    "ModelMonitorTargetName": {
+      "documentation": "<p>The name of the monitored target: the endpoint name or the Bedrock model ID, according to <code>TargetType</code>.</p>"
+    },
+    "ModelMonitorTargetType": {
+      "documentation": "<p>The kind of target a configuration monitors: <code>SageMakerEndpoint</code> for a configuration whose <code>MonitoringSource</code> is a SageMaker endpoint, <code>BedrockModel</code> for one whose source is a Bedrock model.</p>"
+    },
+    "MonitoringSource": {
+      "documentation": "<p>The source of the monitored requests. Exactly one member is set.</p>"
+    },
+    "UpdateModelMonitorConfigRequest": {
+      "members": {
+        "Enabled": {
+          "documentation": "<p>Pauses or resumes the configuration. <code>true</code> resumes it: the status becomes <code>Active</code> and the schedule fires on its cadence. <code>false</code> pauses it: the status becomes <code>Inactive</code> and the schedule is kept but does not fire. Omit to leave enablement unchanged. Only a configuration in the <code>Active</code> or <code>Inactive</code> status can be toggled; otherwise the call fails with <code>ConflictException</code>.</p>"
+        }
+      }
+    },
+    "UpdateModelMonitorConfigResponse": {
+      "members": {
+        "Status": {
+          "documentation": "<p>The status of the configuration after this update: <code>Active</code> when enabled, <code>Inactive</code> when paused.</p>"
+        },
+        "Version": {
+          "documentation": "<p>The version of the configuration after this update.</p>"
+        }
+      }
+    }
+  }
+}

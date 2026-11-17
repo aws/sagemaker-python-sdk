@@ -150,6 +150,37 @@ class AIRHub:
         # Derived AI Registry hub: create on demand if missing.
         cls._ensure_hub_name_initialized()
 
+        # Caller-supplied hub: create on demand if missing, using the supplied
+        # name for both HubName and HubDisplayName.
+        if hub_name is not None:
+            try:
+                client.describe_hub(HubName=hub_name)
+            except client.exceptions.ResourceNotFound:
+                try:
+                    logger.info(
+                        "Hub '%s' does not exist; creating it on demand.", hub_name
+                    )
+                    client.create_hub(
+                        HubName=hub_name,
+                        HubDisplayName=hub_name,
+                        HubDescription="AI Registry Hub"
+                    )
+                except Exception as e:
+                    raise RuntimeError(
+                        f"Failed to create hub '{hub_name}'. Ensure you have the "
+                        f"necessary IAM permissions (sagemaker:CreateHub, sagemaker:DescribeHub). "
+                        f"Error: {str(e)}"
+                    )
+            except Exception as e:
+                raise RuntimeError(
+                    f"Failed to look up hub '{hub_name}'. Ensure you have the "
+                    f"necessary IAM permissions (sagemaker:DescribeHub). Error: {str(e)}"
+                )
+            return
+
+        # Derived AI Registry hub: create on demand if missing.
+        cls._ensure_hub_name_initialized()
+
         try:
             client.describe_hub(HubName=cls.hubName)
         except client.exceptions.ResourceNotFound:

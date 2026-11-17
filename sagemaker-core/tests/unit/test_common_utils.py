@@ -1204,6 +1204,20 @@ class TestFormatTags:
         assert len(result) == 2
         assert {"Key": "key1", "Value": "value1"} in result
 
+    def test_format_tags_single_tag_dict(self):
+        """A dict holding exactly one tag, in either casing, is one tag, not a name->value map."""
+        from sagemaker.core.common_utils import format_tags
+
+        expected = [{"Key": "team", "Value": "ml"}]
+        assert format_tags({"key": "team", "value": "ml"}) == expected
+        assert format_tags({"Key": "team", "Value": "ml"}) == expected
+
+    def test_format_tags_mapping_with_other_keys_stays_a_mapping(self):
+        """Only the exact key/value key set is read as one tag."""
+        from sagemaker.core.common_utils import format_tags
+
+        assert format_tags({"key": "team"}) == [{"Key": "key", "Value": "team"}]
+
     def test_format_tags_list(self):
         """Test formatting list tags."""
         from sagemaker.core.common_utils import format_tags
@@ -1211,6 +1225,39 @@ class TestFormatTags:
         tags = [{"Key": "key1", "Value": "value1"}]
         result = format_tags(tags)
         assert result == tags
+
+    def test_format_tags_lowercase_list(self):
+        """Lowercase key/value dicts, the form trainers accept, become Key/Value."""
+        from sagemaker.core.common_utils import format_tags
+
+        tags = [{"key": "sagemaker:project-id", "value": "p-123"}]
+        assert format_tags(tags) == [{"Key": "sagemaker:project-id", "Value": "p-123"}]
+
+    def test_format_tags_tag_shapes(self):
+        """Tag shapes become Key/Value dicts."""
+        from sagemaker.core.common_utils import format_tags
+        from sagemaker.core.shapes import Tag
+
+        assert format_tags([Tag(key="team", value="ml")]) == [{"Key": "team", "Value": "ml"}]
+
+    def test_format_tags_mixed_list(self):
+        """Every element of a mixed list ends up in Key/Value form."""
+        from sagemaker.core.common_utils import format_tags
+
+        tags = [{"Key": "a", "Value": "1"}, {"key": "b", "value": "2"}]
+        assert format_tags(tags) == [{"Key": "a", "Value": "1"}, {"Key": "b", "Value": "2"}]
+
+    def test_format_tags_list_already_formatted_is_returned_as_is(self):
+        """A list already in Key/Value form is the same object, so callers that extend it still do."""
+        from sagemaker.core.common_utils import format_tags
+
+        tags = [{"Key": "key1", "Value": "value1"}]
+        assert format_tags(tags) is tags
+
+    def test_format_tags_none(self):
+        from sagemaker.core.common_utils import format_tags
+
+        assert format_tags(None) is None
 
 
 class TestCustomExtractallTarfile:
@@ -1598,6 +1645,21 @@ class TestTagExists:
         tag = {"Key": "key1", "Value": "value1"}
         assert tag_exists(tag, None) is False
 
+    def test_tag_exists_matches_across_tag_forms(self):
+        """A lowercase dict or Tag shape matches the same key in any other form."""
+        from sagemaker.core.common_utils import tag_exists
+        from sagemaker.core.shapes import Tag
+
+        forms = [
+            {"Key": "key1", "Value": "value1"},
+            {"key": "key1", "value": "value1"},
+            Tag(key="key1", value="value1"),
+        ]
+        for tag in forms:
+            for curr in forms:
+                assert tag_exists(tag, [{"Key": "key2", "Value": "v"}, curr]) is True
+            assert tag_exists(tag, [{"key": "key2", "value": "v"}]) is False
+
 
 class TestValidateNewTags:
     """Test _validate_new_tags function."""
@@ -1627,6 +1689,22 @@ class TestValidateNewTags:
         new_tags = [{"Key": "key1", "Value": "value1"}]
         result = _validate_new_tags(new_tags, None)
         assert result == new_tags
+
+    def test_validate_new_tags_lowercase_against_key_value(self):
+        """Lowercase new tags merge into {"Key", "Value"} current tags without duplicating a key."""
+        from sagemaker.core.common_utils import _validate_new_tags
+
+        new_tags = [{"key": "key1", "value": "new"}, {"key": "key2", "value": "value2"}]
+        curr_tags = [{"Key": "key1", "Value": "old"}]
+        result = _validate_new_tags(new_tags, curr_tags)
+        assert result == [{"Key": "key1", "Value": "old"}, {"key": "key2", "value": "value2"}]
+
+    def test_validate_new_tags_against_themselves(self):
+        """Tags validated against the same list (deploy() does this) are kept once."""
+        from sagemaker.core.common_utils import _validate_new_tags
+
+        tags = [{"key": "key1", "value": "value1"}]
+        assert _validate_new_tags(tags, tags) == [{"key": "key1", "value": "value1"}]
 
 
 class TestRemoveTagWithKey:
@@ -1664,6 +1742,13 @@ class TestRemoveTagWithKey:
         tags = [{"Key": "key1", "Value": "value1"}]
         result = remove_tag_with_key("key1", tags)
         assert result is None
+
+    def test_remove_tag_with_key_lowercase(self):
+        """Removes a lowercase tag and keeps the others."""
+        from sagemaker.core.common_utils import remove_tag_with_key
+
+        tags = [{"key": "key1", "value": "value1"}, {"Key": "key2", "Value": "value2"}]
+        assert remove_tag_with_key("key1", tags) == {"Key": "key2", "Value": "value2"}
 
 
 class TestGetDomainForRegion:

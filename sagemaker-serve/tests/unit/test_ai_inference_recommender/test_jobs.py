@@ -285,6 +285,7 @@ class TestRecommendationsView:
             "instances",
             "copies/inst",
             "container",
+            "adapters",
             "req/s",
             "lat_p99",
         ):

@@ -15,6 +15,7 @@
 from __future__ import absolute_import
 
 import abc
+import re
 
 from enum import Enum
 from typing import Dict, List, Set, Union, Optional, Any, TYPE_CHECKING
@@ -29,6 +30,7 @@ from sagemaker.core.workflow.pipeline_context import _JobStepArguments
 from sagemaker.core.workflow.properties import (
     PropertyFile,
     Properties,
+    _PropertiesJsonDocument,
 )
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.workflow.functions import Join, JsonGet
@@ -73,6 +75,7 @@ class StepTypeEnum(Enum):
     HUB_CONTENT = "HubContent"
     FOR_EACH = "ForEach"
     ATHENA = "Athena"
+    BEDROCK_ADVANCED_PROMPT_OPTIMIZATION = "BedrockAdvancedPromptOptimization"
 
 
 class Step(Entity):
@@ -811,6 +814,10 @@ class TuningStep(ConfigurableRetryStep):
         )
 
 
+# "-<epoch seconds>-<6 hex>", the per-call suffix GenAIEvaluator appends to its base name.
+_MINTED_JOB_SUFFIX = r"-\d{10}-[0-9a-f]{6}"
+
+
 class JobStep(ConfigurableRetryStep):
     """`JobStep` for SageMaker Pipelines Workflows.
 
@@ -819,9 +826,11 @@ class JobStep(ConfigurableRetryStep):
     category: `JobCategory` names the category and all of its parameters travel
     inside the `JobConfigDocument` envelope member, a serialized JSON string.
     `properties.JobConfigDocument` is therefore a string, not a modeled structure,
-    but a property reference may descend into it: for example
-    ``step.properties.JobConfigDocument.OutputModelPackageArn`` resolves as a
-    String, with the backend parsing the JSON lazily at execution time.
+    but a property reference may descend into it by attribute or index: for example
+    ``step.properties.JobConfigDocument.DatasetArn`` or
+    ``step.properties.JobConfigDocument.OutputDatasetArns[0]`` resolves as a
+    String, with the backend parsing the JSON lazily at execution time. Only
+    PascalCase names are treated as JSON keys, and the path is not checked here.
 
     When the captured request carries the job configuration as a dict, `arguments`
     scopes `OutputDataConfig.S3OutputPath` per execution and encodes the document
@@ -871,6 +880,12 @@ class JobStep(ConfigurableRetryStep):
 
         self.step_args = step_args
         self._properties = Properties(step_name=name, step=self, shape_name="DescribeJobResponse")
+        # The describe shape types JobConfigDocument as a string, so the walk above
+        # gives it no members. Replace it with a property that can descend into the
+        # JSON, e.g. ``properties.JobConfigDocument.DatasetArn``.
+        self._properties.__dict__["JobConfigDocument"] = _PropertiesJsonDocument(
+            step_name=name, path="JobConfigDocument", step=self
+        )
         self.cache_config = cache_config
 
     @property
@@ -903,23 +918,36 @@ class JobStep(ConfigurableRetryStep):
         if isinstance(document, dict):
             output_config = document.get("OutputDataConfig")
             if isinstance(output_config, dict) and isinstance(
-                output_config.get("S3OutputPath"), str
+                output_config.get("S3OutputPath"), (str, PipelineVariable)
             ):
                 # Nothing scopes CreateJob output server-side (training appends the
                 # job name; CreateJob appends nothing), so executions sharing a
                 # prefix silently read each other's results. The execution id, not
                 # the job name: JobName is regenerated below, and a sibling step can
                 # rebuild this path from ExecutionVariables without a property
-                # reference. The trailing empty value yields the trailing slash.
-                output_config["S3OutputPath"] = Join(
-                    on="/",
-                    values=[
-                        output_config["S3OutputPath"].rstrip("/"),
-                        ExecutionVariables.PIPELINE_EXECUTION_ID,
-                        "",
-                    ],
+                # reference.
+                output_config["S3OutputPath"] = _scope_output_path_to_execution(
+                    output_config["S3OutputPath"], ExecutionVariables.PIPELINE_EXECUTION_ID
                 )
             request_dict["JobConfigDocument"] = convert_job_config_document_to_string(document)
+
+        # A CreateJob producer (GenAIEvaluator) mints "<base>-<epoch>-<6 hex>" per call.
+        # Under use_custom_job_prefix the definition must hold the base only: a
+        # literal full name would collide on the next execution or a retry. Only a
+        # name the producer recorded as minted is stripped; a user-chosen name that
+        # happens to end in the same pattern is kept.
+        if (
+            _pipeline_config
+            and _pipeline_config.pipeline_definition_config.use_custom_job_prefix
+            and isinstance(request_dict.get("JobName"), str)
+        ):
+            base = getattr(producer, "_minted_job_name_base", None)
+            if (
+                isinstance(base, str)
+                and base
+                and re.fullmatch(re.escape(base) + _MINTED_JOB_SUFFIX, request_dict["JobName"])
+            ):
+                request_dict["JobName"] = base
 
         # Continue to pop job name if not explicitly opted-in via config
         request_dict = trim_request_dict(request_dict, "JobName", _pipeline_config)
@@ -938,3 +966,39 @@ class JobStep(ConfigurableRetryStep):
             request_dict.update(self.cache_config.config)
 
         return request_dict
+
+
+def _references(node, variable) -> bool:
+    """Whether ``variable`` appears in ``node`` or anywhere inside its ``Join`` values."""
+    if node == variable:
+        return True
+    if isinstance(node, Join):
+        return any(_references(value, variable) for value in node.values)
+    return False
+
+
+def _scope_output_path_to_execution(path, execution_id):
+    """Append ``<execution_id>/`` to a ``CreateJob`` output path.
+
+    A literal, or a ``Join`` ending in literal values, has its trailing slash
+    stripped first. Any other pipeline variable (a ``ParameterString``, a step
+    property) has no value until execution, so a trailing slash in its resolved
+    value survives as an empty key segment (``out//<id>/``).
+
+    A path that already references the execution id is returned unchanged: the
+    caller scoped it, and appending again would nest the id twice.
+    """
+    if _references(path, execution_id):
+        return path
+    if isinstance(path, str):
+        path = path.rstrip("/")
+    elif isinstance(path, Join):
+        # A trailing "" is the usual way to end a "/"-joined path with a slash.
+        values = list(path.values)
+        while len(values) > 1 and isinstance(values[-1], str) and not values[-1].rstrip("/"):
+            values.pop()
+        if values and isinstance(values[-1], str):
+            values[-1] = values[-1].rstrip("/")
+        path = Join(on=path.on, values=values)
+    # The trailing empty value yields the trailing slash.
+    return Join(on="/", values=[path, execution_id, ""])

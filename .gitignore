@@ -49,3 +49,6 @@ v3-examples/results/*
 
 # CSE security scanner artifacts (auto-added by cse init)
 .security-scan/
+
+# prompt-optimization scratch runners (not for commit)
+_apo_*

@@ -481,6 +481,25 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "AddCandidateRequest": {
+        "members": [
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "DisplayName", "shape": "LeaderboardCandidateDisplayName", "type": "string"},
+            {"name": "Labels", "shape": "LeaderboardLabelMap", "type": "map"},
+            {"name": "CandidateConfig", "shape": "LeaderboardCandidateConfig", "type": "structure"},
+            {
+                "name": "EvaluationResults",
+                "shape": "LeaderboardEvaluationResultList",
+                "type": "list",
+            },
+            {"name": "ClientToken", "shape": "LeaderboardClientToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "AddCandidateResponse": {
+        "members": [{"name": "CandidateId", "shape": "LeaderboardCandidateId", "type": "string"}],
+        "type": "structure",
+    },
     "AddClusterNodeSpecification": {
         "members": [
             {"name": "InstanceGroupName", "shape": "ClusterInstanceGroupName", "type": "string"},
@@ -1773,9 +1792,23 @@ SHAPE_DAG = {
         "members": [{"name": "Arn", "shape": "String1024", "type": "string"}],
         "type": "structure",
     },
+    "BedrockModelSource": {
+        "members": [
+            {"name": "ModelId", "shape": "BedrockModelSourceModelIdString", "type": "string"},
+            {"name": "RequestMetadata", "shape": "BedrockRequestMetadata", "type": "map"},
+        ],
+        "type": "structure",
+    },
     "BedrockProvisionedModelThroughputMetadata": {
         "members": [{"name": "Arn", "shape": "String1024", "type": "string"}],
         "type": "structure",
+    },
+    "BedrockRequestMetadata": {
+        "key_shape": "BedrockRequestMetadataKey",
+        "key_type": "string",
+        "type": "map",
+        "value_shape": "BedrockRequestMetadataValue",
+        "value_type": "string",
     },
     "BestObjectiveNotImproving": {
         "members": [
@@ -3707,6 +3740,7 @@ SHAPE_DAG = {
             {"name": "VpcConfig", "shape": "VpcConfig", "type": "structure"},
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
+            {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -4045,6 +4079,21 @@ SHAPE_DAG = {
         "members": [{"name": "LabelingJobArn", "shape": "LabelingJobArn", "type": "string"}],
         "type": "structure",
     },
+    "CreateLeaderboardRequest": {
+        "members": [
+            {"name": "Name", "shape": "LeaderboardName", "type": "string"},
+            {"name": "Type", "shape": "LeaderboardType", "type": "string"},
+            {"name": "Description", "shape": "LeaderboardDescription", "type": "string"},
+            {"name": "RequiredMetrics", "shape": "LeaderboardRequiredMetricList", "type": "list"},
+            {"name": "ClientToken", "shape": "LeaderboardClientToken", "type": "string"},
+            {"name": "Tags", "shape": "TagList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "CreateLeaderboardResponse": {
+        "members": [{"name": "Arn", "shape": "LeaderboardArn", "type": "string"}],
+        "type": "structure",
+    },
     "CreateMlflowAppRequest": {
         "members": [
             {"name": "Name", "shape": "MlflowAppName", "type": "string"},
@@ -4211,6 +4260,24 @@ SHAPE_DAG = {
             {"name": "Tags", "shape": "TagList", "type": "list"},
             {"name": "VpcConfig", "shape": "VpcConfig", "type": "structure"},
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
+        ],
+        "type": "structure",
+    },
+    "CreateModelMonitorConfigRequest": {
+        "members": [
+            {"name": "ModelMonitorConfigName", "shape": "ModelMonitorConfigName", "type": "string"},
+            {"name": "MonitoringSource", "shape": "MonitoringSource", "type": "structure"},
+            {"name": "EvaluationConfig", "shape": "EvaluationConfig", "type": "structure"},
+            {"name": "ScheduleConfig", "shape": "ModelMonitorScheduleConfig", "type": "structure"},
+            {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
+            {"name": "Tags", "shape": "TagList", "type": "list"},
+            {"name": "ClientToken", "shape": "ModelMonitorClientToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "CreateModelMonitorConfigResponse": {
+        "members": [
+            {"name": "ModelMonitorConfigArn", "shape": "ModelMonitorConfigArn", "type": "string"}
         ],
         "type": "structure",
     },
@@ -5314,6 +5381,14 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "DeleteCandidateRequest": {
+        "members": [
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "CandidateId", "shape": "LeaderboardCandidateId", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DeleteCandidateResponse": {"members": [], "type": "structure"},
     "DeleteClusterExtensionRequest": {
         "members": [
             {"name": "ClusterArn", "shape": "ClusterArn", "type": "string"},
@@ -5494,6 +5569,11 @@ SHAPE_DAG = {
         "type": "structure",
     },
     "DeleteJobResponse": {"members": [], "type": "structure"},
+    "DeleteLeaderboardRequest": {
+        "members": [{"name": "Arn", "shape": "LeaderboardArn", "type": "string"}],
+        "type": "structure",
+    },
+    "DeleteLeaderboardResponse": {"members": [], "type": "structure"},
     "DeleteMlflowAppRequest": {
         "members": [{"name": "Arn", "shape": "MlflowAppArn", "type": "string"}],
         "type": "structure",
@@ -5532,6 +5612,17 @@ SHAPE_DAG = {
         "members": [{"name": "ModelName", "shape": "ModelName", "type": "string"}],
         "type": "structure",
     },
+    "DeleteModelMonitorConfigRequest": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigNameOrArn",
+                "shape": "ModelMonitorConfigNameOrArn",
+                "type": "string",
+            }
+        ],
+        "type": "structure",
+    },
+    "DeleteModelMonitorConfigResponse": {"members": [], "type": "structure"},
     "DeleteModelPackageGroupInput": {
         "members": [{"name": "ModelPackageGroupName", "shape": "ArnOrName", "type": "string"}],
         "type": "structure",
@@ -6530,6 +6621,7 @@ SHAPE_DAG = {
             {"name": "VpcConfig", "shape": "VpcConfig", "type": "structure"},
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
+            {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -6562,6 +6654,7 @@ SHAPE_DAG = {
                 "type": "list",
             },
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
+            {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -8858,6 +8951,26 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "EvalCriteriaConfig": {
+        "members": [
+            {
+                "name": "EvalCriteriaArn",
+                "shape": "EvalCriteriaConfigEvalCriteriaArnString",
+                "type": "string",
+            },
+            {
+                "name": "EvalCriteriaVersion",
+                "shape": "EvalCriteriaConfigEvalCriteriaVersionString",
+                "type": "string",
+            },
+            {"name": "Sampling", "shape": "ModelMonitorSampling", "type": "structure"},
+        ],
+        "type": "structure",
+    },
+    "EvaluationConfig": {
+        "members": [{"name": "EvalCriteria", "shape": "EvalCriteriaConfig", "type": "structure"}],
+        "type": "structure",
+    },
     "EventDetails": {
         "members": [{"name": "EventMetadata", "shape": "EventMetadata", "type": "structure"}],
         "type": "structure",
@@ -9257,6 +9370,30 @@ SHAPE_DAG = {
         "members": [{"name": "AmazonBedrockRoleArn", "shape": "RoleArn", "type": "string"}],
         "type": "structure",
     },
+    "GetCandidateRequest": {
+        "members": [
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "CandidateId", "shape": "LeaderboardCandidateId", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GetCandidateResponse": {
+        "members": [
+            {"name": "CandidateId", "shape": "LeaderboardCandidateId", "type": "string"},
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "DisplayName", "shape": "LeaderboardCandidateDisplayName", "type": "string"},
+            {"name": "Labels", "shape": "LeaderboardLabelMap", "type": "map"},
+            {"name": "CandidateConfig", "shape": "LeaderboardCandidateConfig", "type": "structure"},
+            {
+                "name": "EvaluationResults",
+                "shape": "LeaderboardEvaluationResultList",
+                "type": "list",
+            },
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "GetDeviceFleetReportRequest": {
         "members": [{"name": "DeviceFleetName", "shape": "EntityName", "type": "string"}],
         "type": "structure",
@@ -9274,6 +9411,22 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "GetLeaderboardRequest": {
+        "members": [{"name": "Arn", "shape": "LeaderboardArn", "type": "string"}],
+        "type": "structure",
+    },
+    "GetLeaderboardResponse": {
+        "members": [
+            {"name": "Arn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "Name", "shape": "LeaderboardName", "type": "string"},
+            {"name": "Type", "shape": "LeaderboardType", "type": "string"},
+            {"name": "Description", "shape": "LeaderboardDescription", "type": "string"},
+            {"name": "RequiredMetrics", "shape": "LeaderboardRequiredMetricList", "type": "list"},
+            {"name": "Tags", "shape": "TagList", "type": "list"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "GetLineageGroupPolicyRequest": {
         "members": [
             {"name": "LineageGroupName", "shape": "LineageGroupNameOrArn", "type": "string"}
@@ -9284,6 +9437,80 @@ SHAPE_DAG = {
         "members": [
             {"name": "LineageGroupArn", "shape": "LineageGroupArn", "type": "string"},
             {"name": "ResourcePolicy", "shape": "ResourcePolicyString", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GetModelMonitorConfigRequest": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigNameOrArn",
+                "shape": "ModelMonitorConfigNameOrArn",
+                "type": "string",
+            }
+        ],
+        "type": "structure",
+    },
+    "GetModelMonitorConfigResponse": {
+        "members": [
+            {"name": "ModelMonitorConfigArn", "shape": "ModelMonitorConfigArn", "type": "string"},
+            {"name": "ModelMonitorConfigName", "shape": "ModelMonitorConfigName", "type": "string"},
+            {"name": "MonitoringSource", "shape": "MonitoringSource", "type": "structure"},
+            {"name": "EvaluationConfig", "shape": "EvaluationConfig", "type": "structure"},
+            {"name": "ScheduleConfig", "shape": "ModelMonitorScheduleConfig", "type": "structure"},
+            {"name": "Status", "shape": "ModelMonitorConfigStatus", "type": "string"},
+            {"name": "StatusReason", "shape": "ModelMonitorConfigStatusReason", "type": "string"},
+            {"name": "Version", "shape": "ModelMonitorConfigVersion", "type": "long"},
+            {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
+            {"name": "CreatedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "UpdatedAt", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "GetModelMonitorExecutionRequest": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigNameOrArn",
+                "shape": "ModelMonitorConfigNameOrArn",
+                "type": "string",
+            },
+            {"name": "ScheduledAt", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "GetModelMonitorExecutionResponse": {
+        "members": [
+            {"name": "ModelMonitorConfigArn", "shape": "ModelMonitorConfigArn", "type": "string"},
+            {"name": "ModelMonitorConfigName", "shape": "ModelMonitorConfigName", "type": "string"},
+            {"name": "ConfigVersion", "shape": "ModelMonitorConfigVersion", "type": "long"},
+            {"name": "ScheduledAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "StartedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "EndedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "Status", "shape": "ModelMonitorExecutionStatus", "type": "string"},
+            {
+                "name": "FailureReason",
+                "shape": "ModelMonitorExecutionFailureReason",
+                "type": "string",
+            },
+            {"name": "TracesRead", "shape": "ModelMonitorExecutionCount", "type": "long"},
+            {"name": "TracesSampled", "shape": "ModelMonitorExecutionCount", "type": "long"},
+            {"name": "ScorerCount", "shape": "ModelMonitorScorerCount", "type": "integer"},
+            {"name": "ScorerInvocationsRun", "shape": "ModelMonitorExecutionCount", "type": "long"},
+            {
+                "name": "ScorerInvocationsSucceeded",
+                "shape": "ModelMonitorExecutionCount",
+                "type": "long",
+            },
+            {
+                "name": "ScorerInvocationsFailed",
+                "shape": "ModelMonitorExecutionCount",
+                "type": "long",
+            },
+            {"name": "PerScorer", "shape": "ModelMonitorScorerStatList", "type": "list"},
+            {
+                "name": "EvalCriteriaVersion",
+                "shape": "ModelMonitorCriteriaVersion",
+                "type": "string",
+            },
         ],
         "type": "structure",
     },
@@ -11134,6 +11361,141 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "LeaderboardCandidateConfig": {
+        "members": [
+            {
+                "name": "CustomerModelConfig",
+                "shape": "LeaderboardCustomerModelConfig",
+                "type": "structure",
+            }
+        ],
+        "type": "structure",
+    },
+    "LeaderboardCandidateDimension": {
+        "members": [
+            {"name": "Key", "shape": "LeaderboardCandidateDimensionKey", "type": "string"},
+            {"name": "Value", "shape": "LeaderboardCandidateDimensionValue", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardCandidateDimensionList": {
+        "member_shape": "LeaderboardCandidateDimension",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "LeaderboardCandidateEvaluationResult": {
+        "members": [
+            {"name": "CriterionName", "shape": "LeaderboardCriterionName", "type": "string"},
+            {"name": "Metrics", "shape": "LeaderboardMetricMap", "type": "map"},
+            {"name": "SourceId", "shape": "LeaderboardSourceId", "type": "string"},
+            {"name": "RecordedAt", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardCandidateEvaluationResultList": {
+        "member_shape": "LeaderboardCandidateEvaluationResult",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "LeaderboardCandidateFilters": {
+        "members": [
+            {"name": "DatasetArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "EvalCriteriaArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardCandidateSummary": {
+        "members": [
+            {"name": "CandidateId", "shape": "LeaderboardCandidateId", "type": "string"},
+            {"name": "DisplayName", "shape": "LeaderboardCandidateDisplayName", "type": "string"},
+            {"name": "Labels", "shape": "LeaderboardLabelMap", "type": "map"},
+            {"name": "CandidateConfig", "shape": "LeaderboardCandidateConfig", "type": "structure"},
+            {
+                "name": "EvaluationResults",
+                "shape": "LeaderboardCandidateEvaluationResultList",
+                "type": "list",
+            },
+        ],
+        "type": "structure",
+    },
+    "LeaderboardCandidateSummaryList": {
+        "member_shape": "LeaderboardCandidateSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "LeaderboardCustomerModelConfig": {
+        "members": [
+            {"name": "ModelRef", "shape": "LeaderboardModelRef", "type": "string"},
+            {"name": "DatasetArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "EvalCriteriaArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "PromptTemplateArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "Dimensions", "shape": "LeaderboardCandidateDimensionList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardEvaluationResult": {
+        "members": [
+            {"name": "CriterionName", "shape": "LeaderboardCriterionName", "type": "string"},
+            {"name": "Metrics", "shape": "LeaderboardMetricMap", "type": "map"},
+            {"name": "Producer", "shape": "LeaderboardCandidateProducer", "type": "string"},
+            {"name": "SourceId", "shape": "LeaderboardSourceId", "type": "string"},
+            {"name": "SourceUrl", "shape": "LeaderboardSourceUrl", "type": "string"},
+            {"name": "References", "shape": "LeaderboardReferenceMap", "type": "map"},
+            {"name": "RecordedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "IngestedAt", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardEvaluationResultList": {
+        "member_shape": "LeaderboardEvaluationResult",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "LeaderboardLabelMap": {
+        "key_shape": "LeaderboardLabelKey",
+        "key_type": "string",
+        "type": "map",
+        "value_shape": "LeaderboardLabelValue",
+        "value_type": "string",
+    },
+    "LeaderboardMetricMap": {
+        "key_shape": "LeaderboardMetricName",
+        "key_type": "string",
+        "type": "map",
+        "value_shape": "LeaderboardMetricValue",
+        "value_type": "double",
+    },
+    "LeaderboardMetricNameList": {
+        "member_shape": "LeaderboardMetricName",
+        "member_type": "string",
+        "type": "list",
+    },
+    "LeaderboardReferenceMap": {
+        "key_shape": "LeaderboardReferenceKey",
+        "key_type": "string",
+        "type": "map",
+        "value_shape": "LeaderboardReferenceValue",
+        "value_type": "string",
+    },
+    "LeaderboardRequiredMetric": {
+        "members": [
+            {"name": "CriterionName", "shape": "LeaderboardCriterionName", "type": "string"},
+            {"name": "MetricNames", "shape": "LeaderboardMetricNameList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardRequiredMetricList": {
+        "member_shape": "LeaderboardRequiredMetric",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "LeaderboardSortMetric": {
+        "members": [
+            {"name": "CriterionName", "shape": "LeaderboardCriterionName", "type": "string"},
+            {"name": "MetricName", "shape": "LeaderboardMetricName", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "LifecycleConfigArns": {
         "member_shape": "StudioLifecycleConfigArn",
         "member_type": "string",
@@ -11413,6 +11775,26 @@ SHAPE_DAG = {
     "ListCandidatesForAutoMLJobResponse": {
         "members": [
             {"name": "Candidates", "shape": "AutoMLCandidates", "type": "list"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListCandidatesRequest": {
+        "members": [
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "Filters", "shape": "LeaderboardCandidateFilters", "type": "structure"},
+            {"name": "SortBy", "shape": "LeaderboardSortBy", "type": "string"},
+            {"name": "SortMetric", "shape": "LeaderboardSortMetric", "type": "structure"},
+            {"name": "SortOrder", "shape": "LeaderboardSortOrder", "type": "string"},
+            {"name": "MaxResults", "shape": "LeaderboardMaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListCandidatesResponse": {
+        "members": [
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "Items", "shape": "LeaderboardCandidateSummaryList", "type": "list"},
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",
@@ -12389,6 +12771,52 @@ SHAPE_DAG = {
     "ListModelMetadataResponse": {
         "members": [
             {"name": "ModelMetadataSummaries", "shape": "ModelMetadataSummaries", "type": "list"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListModelMonitorConfigsRequest": {
+        "members": [
+            {"name": "TargetType", "shape": "ModelMonitorTargetType", "type": "string"},
+            {"name": "TargetName", "shape": "ModelMonitorTargetName", "type": "string"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ListModelMonitorConfigsResponse": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigSummaries",
+                "shape": "ModelMonitorConfigSummaryList",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListModelMonitorExecutionsRequest": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigNameOrArn",
+                "shape": "ModelMonitorConfigNameOrArn",
+                "type": "string",
+            },
+            {"name": "StatusEquals", "shape": "ModelMonitorExecutionStatus", "type": "string"},
+            {"name": "ScheduledAfter", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "ScheduledBefore", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ListModelMonitorExecutionsResponse": {
+        "members": [
+            {
+                "name": "ModelMonitorExecutionSummaries",
+                "shape": "ModelMonitorExecutionSummaryList",
+                "type": "list",
+            },
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",
@@ -13803,6 +14231,87 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ModelMonitorConfigSummary": {
+        "members": [
+            {"name": "ModelMonitorConfigArn", "shape": "ModelMonitorConfigArn", "type": "string"},
+            {"name": "ModelMonitorConfigName", "shape": "ModelMonitorConfigName", "type": "string"},
+            {"name": "Status", "shape": "ModelMonitorConfigStatus", "type": "string"},
+            {"name": "Target", "shape": "ModelMonitorTarget", "type": "structure"},
+            {"name": "CreatedAt", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "ModelMonitorConfigSummaryList": {
+        "member_shape": "ModelMonitorConfigSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ModelMonitorExecutionSummary": {
+        "members": [
+            {"name": "ScheduledAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "Status", "shape": "ModelMonitorExecutionStatus", "type": "string"},
+            {"name": "StartedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "EndedAt", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "TracesSampled", "shape": "ModelMonitorExecutionCount", "type": "long"},
+        ],
+        "type": "structure",
+    },
+    "ModelMonitorExecutionSummaryList": {
+        "member_shape": "ModelMonitorExecutionSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ModelMonitorSampling": {
+        "members": [
+            {
+                "name": "SamplingPercentage",
+                "shape": "ModelMonitorSamplingPercentage",
+                "type": "double",
+            },
+            {"name": "MaxRecords", "shape": "ModelMonitorSamplingMaxRecords", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ModelMonitorScheduleConfig": {
+        "members": [
+            {
+                "name": "ScheduleExpression",
+                "shape": "ModelMonitorScheduleConfigScheduleExpressionString",
+                "type": "string",
+            }
+        ],
+        "type": "structure",
+    },
+    "ModelMonitorScorerStat": {
+        "members": [
+            {"name": "EvaluatorArn", "shape": "ModelMonitorEvaluatorArn", "type": "string"},
+            {"name": "ScorerInvocationsRun", "shape": "ModelMonitorExecutionCount", "type": "long"},
+            {
+                "name": "ScorerInvocationsSucceeded",
+                "shape": "ModelMonitorExecutionCount",
+                "type": "long",
+            },
+            {
+                "name": "ScorerInvocationsFailed",
+                "shape": "ModelMonitorExecutionCount",
+                "type": "long",
+            },
+            {"name": "FailureKind", "shape": "String", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ModelMonitorScorerStatList": {
+        "member_shape": "ModelMonitorScorerStat",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ModelMonitorTarget": {
+        "members": [
+            {"name": "TargetType", "shape": "ModelMonitorTargetType", "type": "string"},
+            {"name": "TargetName", "shape": "ModelMonitorTargetName", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "ModelNotReadyException": {
         "members": [{"name": "Message", "shape": "Message", "type": "string"}],
         "type": "structure",
@@ -14512,6 +15021,13 @@ SHAPE_DAG = {
         "member_shape": "MonitoringScheduleSummary",
         "member_type": "structure",
         "type": "list",
+    },
+    "MonitoringSource": {
+        "members": [
+            {"name": "SageMakerEndpoint", "shape": "SageMakerEndpointSource", "type": "structure"},
+            {"name": "BedrockModel", "shape": "BedrockModelSource", "type": "structure"},
+        ],
+        "type": "structure",
     },
     "MonitoringStatisticsResource": {
         "members": [{"name": "S3Uri", "shape": "S3Uri", "type": "string"}],
@@ -16506,6 +17022,10 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ResourceAlreadyExists": {
+        "members": [{"name": "Message", "shape": "FailureReason", "type": "string"}],
+        "type": "structure",
+    },
     "ResourceCatalog": {
         "members": [
             {"name": "ResourceCatalogArn", "shape": "ResourceCatalogArn", "type": "string"},
@@ -16748,6 +17268,21 @@ SHAPE_DAG = {
             {"name": "S3Uri", "shape": "S3Uri", "type": "string"},
             {"name": "KmsKeyId", "shape": "KmsKeyId", "type": "string"},
             {"name": "ResolvedOutputS3Uri", "shape": "S3Uri", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "SageMakerEndpointSource": {
+        "members": [
+            {
+                "name": "EndpointName",
+                "shape": "SageMakerEndpointSourceEndpointNameString",
+                "type": "string",
+            },
+            {
+                "name": "VariantName",
+                "shape": "SageMakerEndpointSourceVariantNameString",
+                "type": "string",
+            },
         ],
         "type": "structure",
     },
@@ -17760,6 +18295,15 @@ SHAPE_DAG = {
         "members": [
             {"name": "Value", "shape": "Long", "type": "long"},
             {"name": "Relation", "shape": "Relation", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "TracingConfig": {
+        "members": [
+            {"name": "EnableTracing", "shape": "EnableTracing", "type": "boolean"},
+            {"name": "InitialSamplingPercentage", "shape": "SamplingPercentage", "type": "integer"},
+            {"name": "LargePayloadDeliveryS3Uri", "shape": "DestinationS3Uri", "type": "string"},
+            {"name": "KmsKeyId", "shape": "KmsKeyId", "type": "string"},
         ],
         "type": "structure",
     },
@@ -19171,6 +19715,29 @@ SHAPE_DAG = {
     },
     "UpdateModelCardResponse": {
         "members": [{"name": "ModelCardArn", "shape": "ModelCardArn", "type": "string"}],
+        "type": "structure",
+    },
+    "UpdateModelMonitorConfigRequest": {
+        "members": [
+            {
+                "name": "ModelMonitorConfigNameOrArn",
+                "shape": "ModelMonitorConfigNameOrArn",
+                "type": "string",
+            },
+            {"name": "EvaluationConfig", "shape": "EvaluationConfig", "type": "structure"},
+            {"name": "ScheduleConfig", "shape": "ModelMonitorScheduleConfig", "type": "structure"},
+            {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
+            {"name": "Enabled", "shape": "Boolean", "type": "boolean"},
+            {"name": "ClientToken", "shape": "ModelMonitorClientToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "UpdateModelMonitorConfigResponse": {
+        "members": [
+            {"name": "ModelMonitorConfigArn", "shape": "ModelMonitorConfigArn", "type": "string"},
+            {"name": "Version", "shape": "ModelMonitorConfigVersion", "type": "long"},
+            {"name": "Status", "shape": "ModelMonitorConfigStatus", "type": "string"},
+        ],
         "type": "structure",
     },
     "UpdateModelPackageInput": {

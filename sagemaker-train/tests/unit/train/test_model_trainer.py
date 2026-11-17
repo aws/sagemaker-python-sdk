@@ -571,11 +571,14 @@ def test_train_local_returns_and_stores_result(mock_train, mock_check_for_studio
 
 
 @patch("sagemaker.train.model_trainer.TrainingJob")
-def test_train_managed_returns_none_and_no_local_result(mock_training_job, model_trainer):
-    """Remote training keeps returning None and sets no local result (issue #6556)."""
+def test_train_managed_returns_job_and_no_local_result(mock_training_job, model_trainer):
+    """Remote training returns the TrainingJob and sets no local result (issue #6556).
+
+    The return value itself is covered in test_latest_training_job.py.
+    """
     returned = model_trainer.train()
 
-    assert returned is None
+    assert returned is mock_training_job.create.return_value
     assert model_trainer.latest_local_training_result is None
 
 

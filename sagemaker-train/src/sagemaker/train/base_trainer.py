@@ -10,12 +10,13 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime as _datetime
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, Callable, List, Union, TYPE_CHECKING
 from urllib.parse import urlparse
 
 import boto3
 import yaml
 
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.training.configs import (
     Tag,
@@ -28,7 +29,12 @@ from sagemaker.core.training.configs import (
 )
 from sagemaker.core.shapes import shapes
 from sagemaker.core.shapes import S3DataSource
-from sagemaker.core.resources import TrainingJob
+from sagemaker.core.resources import TrainingJob, ModelPackage
+
+if TYPE_CHECKING:
+    from sagemaker.train.prompt_optimization.prompt_template import PromptTemplate
+    from sagemaker.ai_registry.dataset import DataSet
+from sagemaker.train.common import TrainingType, FineTuningOptions
 from sagemaker.train.common_utils.recipe_utils import (
     _is_nova_model,
     get_resolved_recipe_from_context,
@@ -41,6 +47,9 @@ from sagemaker.train.common_utils.finetune_utils import (
     get_hyperpod_training_image,
     get_hyperpod_recipe_path,
     get_recipe_s3_uri,
+    list_serverful_recipes as _list_serverful_recipes,
+    _get_fine_tuning_options_and_model_arn,
+    resolve_serverful_recipe,
     _validate_hyperparameter_values,
     _get_smhp_replicas_enum,
     _get_smhp_instance_type_enum,
@@ -61,12 +70,16 @@ from sagemaker.train.common_utils.cloudwatch_metrics import (
 from sagemaker.train.common_utils.log_streamer import LogStreamer, stream_log_loop
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.workflow.pipeline_context import PipelineSession
 from sagemaker.train.defaults import TrainDefaults
 from sagemaker.train.model_trainer import ModelTrainer
 from sagemaker.train.agent_rft_job import AgentRFTJob
 from sagemaker.train.utils import _get_unique_name
 
 logger = logging.getLogger(__name__)
+
+# CreateTrainingJob accepts at most this many ResourceConfig.InstancePreferences entries.
+_MAX_INSTANCE_PREFERENCES = 5
 
 
 class BaseTrainer(ABC):
@@ -120,7 +133,49 @@ class BaseTrainer(ABC):
     input_data_config: Optional[List[Union[Channel, InputData]]] = None
     environment: Optional[Dict[str, str]] = None
     training_image: Optional[str] = None
-    latest_training_job: Optional[TrainingJob] = None
+
+    @property
+    def latest_training_job(self) -> Optional[TrainingJob]:
+        """The ``TrainingJob`` created by the most recent ``train()`` call.
+
+        ``None`` until ``train()`` has submitted a job (a ``dry_run`` or a
+        ``PipelineSession`` capture submits nothing). The resource is bound to the
+        trainer's session and region, so ``refresh()``, ``wait()``, ``stop()`` and the
+        ``training_job_name`` / ``training_job_arn`` attributes work without a second
+        lookup. ``show_metrics()`` and ``stream_logs()`` read this same job.
+
+        Assign a ``TrainingJob`` to re-attach a trainer to a job it did not create::
+
+            trainer.latest_training_job = TrainingJob.get("my-job")
+
+        Returns:
+            Optional[TrainingJob]: The latest created training job, or ``None``.
+        """
+        return getattr(self, "_latest_training_job", None)
+
+    @latest_training_job.setter
+    def latest_training_job(self, training_job: Optional[TrainingJob]) -> None:
+        if training_job is not None and not isinstance(training_job, TrainingJob):
+            raise TypeError(
+                "latest_training_job must be a sagemaker.core.resources.TrainingJob or None, "
+                f"got {type(training_job).__name__}. Use TrainingJob.get(<name>) to attach "
+                "an existing job."
+            )
+        self._latest_training_job = training_job
+
+    def _record_submitted_job(
+        self,
+        training_job: TrainingJob,
+        on_submit: Optional[Callable[[TrainingJob], None]] = None,
+    ) -> None:
+        """Store the job the service accepted and hand it to ``on_submit`` before any wait.
+
+        A ``PipelineSession`` capture submits no job, so the handle is ``None`` and the
+        callback is skipped.
+        """
+        self._latest_training_job = training_job
+        if on_submit is not None and training_job is not None:
+            on_submit(training_job)
 
     @classmethod
     @_telemetry_emitter(
@@ -153,6 +208,423 @@ class BaseTrainer(ABC):
             recipe_type="FineTuning", technique=technique, session=session
         )
 
+    @classmethod
+    def list_serverful_recipes(
+        cls,
+        model: str,
+        training_type: Union[TrainingType, str] = TrainingType.LORA,
+        session=None,
+    ) -> List[Dict[str, Any]]:
+        """List the serverful SMTJ Hub recipes for ``model`` and this trainer's technique.
+
+        Read-only: nothing is launched. Use it to see which recipe a given instance type
+        will use, or to pick ``recipe_name``.
+
+        Args:
+            model: Hub model name, e.g. ``"deepseek-llm-r1-distill-qwen-1-5b"``.
+            training_type: ``TrainingType.LORA`` or ``TrainingType.FULL`` (or the strings).
+            session: Optional SageMaker session.
+
+        Returns:
+            One dict per recipe: ``name``, ``family`` (``"verl"`` or ``"llmft"``) and
+            ``supported_instance_types`` (the Hub list, or None). verl recipes run on any
+            instance type; LLMFT recipes only on their listed types.
+        """
+        sagemaker_session = TrainDefaults.get_sagemaker_session(sagemaker_session=session)
+        training_type_value = (
+            training_type.value if hasattr(training_type, "value") else training_type
+        )
+        return _list_serverful_recipes(
+            model_name=model,
+            customization_technique=cls._customization_technique,
+            training_type=training_type_value,
+            sagemaker_session=sagemaker_session,
+        )
+
+    @classmethod
+    def get_serverful_hyperparameters(
+        cls,
+        model: str,
+        recipe_name: Optional[str] = None,
+        training_type: Union[TrainingType, str] = TrainingType.LORA,
+        session=None,
+    ) -> "FineTuningOptions":
+        """Return the hyperparameters of the serverful (SMTJ) recipe, before any launch.
+
+        Read-only: no trainer, no job. The options are the ones a serverful trainer holds for
+        the same ``model``, ``recipe_name`` and ``training_type``: the recipe's defaults, types
+        and ``min``/``max``/``enum`` limits, and its sequence length. Without ``recipe_name``
+        the recipe is the one the trainer picks (the first Hub recipe for the model, technique
+        and training type); the instance never decides it.
+
+        Args:
+            model: Hub model name, e.g. ``"deepseek-llm-r1-distill-qwen-1-5b"``.
+            recipe_name: Hub recipe name, as listed by ``list_serverful_recipes``.
+            training_type: ``TrainingType.LORA`` or ``TrainingType.FULL`` (or the strings).
+            session: Optional SageMaker session.
+
+        Returns:
+            FineTuningOptions: read an option as an attribute (``options.max_epochs``), all
+            specs with ``options.to_spec_dict()``, the ceiling with ``options.sequence_length``.
+            Values set on it are checked against the recipe's limits, as on a trainer.
+
+        Raises:
+            ValueError: ``recipe_name`` is not a recipe for this model and technique.
+
+        Example:
+            >>> from sagemaker.train import SFTTrainer
+            >>> options = SFTTrainer.get_serverful_hyperparameters(
+            ...     "deepseek-llm-r1-distill-qwen-1-5b", recipe_name="verl-sft-...-lora"
+            ... )
+            >>> options.to_spec_dict()["max_epochs"]
+            {'default': 3, 'type': 'integer', 'min': 1, 'max': 10}
+        """
+        sagemaker_session = TrainDefaults.get_sagemaker_session(sagemaker_session=session)
+        training_type_value = (
+            training_type.value if hasattr(training_type, "value") else training_type
+        )
+        options, _, _ = _get_fine_tuning_options_and_model_arn(
+            model_name=model,
+            customization_technique=cls._customization_technique,
+            training_type=training_type_value,
+            sagemaker_session=sagemaker_session,
+            recipe_name=recipe_name,
+        )
+        return options
+
+    @classmethod
+    def from_prompt(
+        cls,
+        prompt: "PromptTemplate",
+        training_dataset: Union[str, "DataSet"],
+        *,
+        model: Optional[Union[str, ModelPackage]] = None,
+        output_path: Optional[str] = None,
+        role: Optional[str] = None,
+        instance_type: str = "ml.m5.xlarge",
+        instance_count: int = 1,
+        volume_size_in_gb: int = 30,
+        image_uri: Optional[str] = None,
+        wait: bool = True,
+        sagemaker_session: Optional[Session] = None,
+        **kwargs: Any,
+    ) -> "BaseTrainer":
+        """Build a fine-tuning trainer that trains under an APO-optimized prompt.
+
+        A fine-tuning trainer is dataset-driven, so the optimized ``prompt`` (an APO
+        winner ``PromptTemplate``) is baked into the training data: each row's input is
+        rewritten with the prompt and its target kept, and the trainer trains on the
+        rewritten dataset. The prompt's system part is written to a **separate** field
+        (OSS/``openai_chat``: a system-role message; Nova/``converse``: a top-level
+        ``system[]``), never folded into the user turn. Inherited by every fine-tuning
+        trainer (SFT, DPO, RLVR, RLAIF, MultiTurnRL); not supported for CPT (raw-text
+        pre-training has no per-row prompt).
+
+        The rewrite runs as a **SageMaker Processing job** so it scales and keeps the data
+        in the account: the job streams the dataset S3 -> transform -> S3 (never staging
+        the whole dataset on disk), so a small instance and volume handle any size. The
+        input must therefore be S3-backed (an ``s3://`` URI or a registry ``DataSet``,
+        matching what the trainer itself consumes); local paths and in-memory lists are
+        not accepted.
+
+        Args:
+            prompt: the optimized ``PromptTemplate`` to bake into the training data.
+            training_dataset: an ``s3://`` JSONL URI/prefix, or a registry ``DataSet``
+                (its ``source`` S3 URI is used).
+            model: the base model to fine-tune; defaults to ``prompt.target_model``.
+            output_path: ``s3://`` destination for the rewritten dataset; defaults to the
+                session default bucket under ``from_prompt/``.
+            role: IAM role for the Processing job; defaults to the trainer default role.
+            instance_type/instance_count/volume_size_in_gb: Processing compute. The job is
+                I/O-bound and streams, so a small instance suits any dataset; override for
+                multi-object parallelism.
+            image_uri: container for the job; defaults to the AWS-managed SageMaker
+                scikit-learn image resolved for the session region (any account can pull
+                it in-region). Override for a custom or VPC-only image.
+            wait: block until the transform job completes (default) before returning. With
+                ``wait=False`` the returned trainer points at an output dataset that does
+                not exist until the job finishes, so the caller must poll the job before
+                calling ``train()``.
+            sagemaker_session: session for S3/Processing; defaults to the trainer default.
+            **kwargs: forwarded to the concrete trainer's constructor.
+
+        Returns:
+            An instance of the concrete trainer (``cls``) pointed at the S3 output dataset.
+
+        Raises:
+            ValueError: if the trainer is CPT, the input is not S3/``DataSet``, or the
+                model cannot be resolved.
+        """
+        from .prompt_optimization.prompt_finetune import prompt_config
+
+        if getattr(cls, "_customization_technique", None) == "CPT":
+            raise ValueError(
+                "from_prompt is not supported for continued pre-training (CPT): CPT trains "
+                "on raw text and has no per-example prompt to optimize."
+            )
+
+        resolved_model = model or getattr(prompt, "target_model", None)
+        if not resolved_model:
+            raise ValueError(
+                "model is required: pass model=... or use a prompt that carries target_model."
+            )
+
+        input_uri = cls._resolve_input_s3_uri(training_dataset)
+        if output_path is not None and not str(output_path).startswith("s3://"):
+            raise ValueError(
+                "output_path must be an s3:// URI (the trainer consumes the rewritten "
+                "dataset from S3); got %r" % (output_path,)
+            )
+        session = sagemaker_session or TrainDefaults.get_sagemaker_session()
+        fmt = cls._resolve_output_format(resolved_model)
+        cfg = prompt_config(prompt, fmt)
+        output_uri = cls._run_transform_job(
+            input_uri=input_uri,
+            prompt_cfg=cfg,
+            output_path=output_path,
+            role=role,
+            instance_type=instance_type,
+            instance_count=instance_count,
+            volume_size_in_gb=volume_size_in_gb,
+            image_uri=image_uri,
+            wait=wait,
+            session=session,
+        )
+
+        return cls(model=resolved_model, training_dataset=output_uri, **kwargs)
+
+    @classmethod
+    def _resolve_output_format(cls, model: Any) -> str:
+        """Determine the dataset format from the model and the trainer's technique.
+
+        Matches the trainer's own data-channel rule (``_is_nova_model`` + the converse
+        exception for RLVR/RLAIF): a Nova model on SFT/DPO uses the Nova/converse format;
+        everything else (non-Nova, or Nova on RLVR/RLAIF) uses the OSS format. The caller
+        never specifies this -- it is derived the same way the trainer derives its own
+        data format, so the baked dataset always matches what the trainer expects.
+        """
+        from .prompt_optimization.prompt_finetune import NOVA, OSS
+
+        # A ModelPackage stringifies to an object repr (no "nova" substring), so resolve it
+        # to its base model id first; otherwise a Nova ModelPackage would misdetect as OSS.
+        if isinstance(model, str):
+            model_id = model
+        else:
+            from .common_utils.finetune_utils import _resolve_model_name
+
+            try:
+                model_id = _resolve_model_name(model)
+            except Exception:
+                model_id = str(model)
+
+        is_nova = _is_nova_model(model_id)
+        technique = getattr(cls, "_customization_technique", None)
+        use_nova = is_nova and technique not in ("RLVR", "RLAIF")
+        return NOVA if use_nova else OSS
+
+    @staticmethod
+    def _resolve_input_s3_uri(training_dataset: Union[str, "DataSet"]) -> str:
+        """Resolve the input to an ``s3://`` URI; reject local paths and in-memory lists.
+
+        A ``DataSet`` is reduced to its ``source`` S3 URI (a ``DataSet`` is a registry
+        pointer to S3 data), so both input types flow through one S3 path.
+        """
+        if isinstance(training_dataset, str):
+            if training_dataset.startswith("s3://"):
+                return training_dataset
+            raise ValueError(
+                "from_prompt requires an s3:// dataset URI or a DataSet (the trainer trains "
+                "on an S3 channel); local paths and in-memory lists are not supported."
+            )
+        source = getattr(training_dataset, "source", None)
+        if isinstance(training_dataset, (list, dict)) or not hasattr(training_dataset, "source"):
+            raise ValueError(
+                "from_prompt requires an s3:// dataset URI or a DataSet (the trainer trains "
+                "on an S3 channel); local paths and in-memory lists are not supported."
+            )
+        if isinstance(source, str) and source.startswith("s3://"):
+            return source
+        raise ValueError("DataSet has no usable 'source' S3 URI; refresh it or pass an s3:// path.")
+
+    @classmethod
+    def _run_transform_job(
+        cls,
+        *,
+        input_uri: str,
+        prompt_cfg: Dict[str, Any],
+        output_path: Optional[str],
+        role: Optional[str],
+        instance_type: str,
+        instance_count: int,
+        volume_size_in_gb: int,
+        image_uri: Optional[str],
+        wait: bool,
+        session: Session,
+        sm_client: Any = None,
+        s3_client: Any = None,
+    ) -> str:
+        """Dispatch the Processing job that bakes the prompt into the dataset in S3.
+
+        Streams the code + prompt-config to S3, submits a Processing job that runs
+        ``prompt_finetune_job`` (which streams the dataset S3 -> transform -> S3), and
+        returns the output S3 URI. ``sm_client``/``s3_client`` are injectable for testing.
+        """
+        import io
+        import json
+        import os
+        import shlex
+        import tarfile
+        import time
+        import uuid
+        from urllib.parse import urlparse
+
+        region = session.boto_region_name
+        s3 = s3_client or session.boto_session.client("s3")
+        sm = sm_client or session.boto_session.client("sagemaker")
+        job_role = role or TrainDefaults.get_role(sagemaker_session=session)
+
+        run_id = uuid.uuid4().hex[:12]
+        bucket = session.default_bucket()
+        staging = "from_prompt/%s" % run_id
+        output_uri = output_path or "s3://%s/%s/output" % (bucket, staging)
+
+        # Stage the prompt config and the package code the job imports.
+        s3.put_object(
+            Bucket=bucket,
+            Key="%s/prompt_config.json" % staging,
+            Body=json.dumps(prompt_cfg).encode(),
+        )
+        pkg_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt_optimization")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            # Empty package __init__s so importing the subpackage in the job does not run
+            # the full prompt_optimization __init__ (which pulls the whole skeleton that is
+            # not shipped to the container). Only the three transform modules are staged.
+            for pkg_init in (
+                "sagemaker/__init__.py",
+                "sagemaker/train/__init__.py",
+                "sagemaker/train/prompt_optimization/__init__.py",
+            ):
+                info = tarfile.TarInfo(pkg_init)
+                info.size = 0
+                tar.addfile(info, io.BytesIO(b""))
+            for module in ("prompt_template.py", "prompt_finetune.py", "prompt_finetune_job.py"):
+                tar.add(
+                    os.path.join(pkg_dir, module),
+                    arcname="sagemaker/train/prompt_optimization/" + module,
+                )
+        s3.put_object(Bucket=bucket, Key="%s/code/source.tar.gz" % staging, Body=buf.getvalue())
+
+        image = image_uri or cls._default_transform_image(region)
+        code_uri = "s3://%s/%s/code/" % (bucket, staging)
+        config_uri = "s3://%s/%s/prompt_config.json" % (bucket, staging)
+        # The full command is staged as run.sh (SageMaker caps each ContainerEntrypoint
+        # member at 256 chars, which the inline command + S3 URIs exceed).
+        run_sh = (
+            "#!/bin/bash\nset -euo pipefail\n"
+            "pip install -q -U boto3 botocore\n"
+            "mkdir -p /opt/ml/processing/pkg\n"
+            "tar -xzf /opt/ml/processing/code/source.tar.gz -C /opt/ml/processing/pkg\n"
+            "PYTHONPATH=/opt/ml/processing/pkg python3 -m "
+            "sagemaker.train.prompt_optimization.prompt_finetune_job "
+            "--input %s --output %s "
+            "--prompt-config /opt/ml/processing/config/prompt_config.json\n"
+        ) % (shlex.quote(input_uri), shlex.quote(output_uri))
+        s3.put_object(Bucket=bucket, Key="%s/code/run.sh" % staging, Body=run_sh.encode())
+
+        job_name = ("apo-from-prompt-%s" % run_id)[:63]
+        sm.create_processing_job(
+            ProcessingJobName=job_name,
+            RoleArn=job_role,
+            AppSpecification={
+                "ImageUri": image,
+                "ContainerEntrypoint": ["bash", "/opt/ml/processing/code/run.sh"],
+            },
+            ProcessingInputs=[
+                {
+                    "InputName": "code",
+                    "S3Input": {
+                        "S3Uri": code_uri,
+                        "LocalPath": "/opt/ml/processing/code",
+                        "S3DataType": "S3Prefix",
+                        "S3InputMode": "File",
+                    },
+                },
+                {
+                    "InputName": "config",
+                    "S3Input": {
+                        "S3Uri": config_uri,
+                        "LocalPath": "/opt/ml/processing/config",
+                        "S3DataType": "S3Prefix",
+                        "S3InputMode": "File",
+                    },
+                },
+            ],
+            ProcessingResources={
+                "ClusterConfig": {
+                    "InstanceCount": instance_count,
+                    "InstanceType": instance_type,
+                    "VolumeSizeInGB": volume_size_in_gb,
+                }
+            },
+            StoppingCondition={"MaxRuntimeInSeconds": 86400},
+            Environment={"AWS_DEFAULT_REGION": region or "us-west-2"},
+            Tags=[{"Key": "apo-from-prompt", "Value": "true"}],
+        )
+        logger.info("from_prompt: submitted Processing job %s", job_name)
+
+        if wait:
+            while True:
+                status = sm.describe_processing_job(ProcessingJobName=job_name)[
+                    "ProcessingJobStatus"
+                ]
+                if status in ("Completed", "Failed", "Stopped"):
+                    break
+                time.sleep(30)
+            if status != "Completed":
+                raise RuntimeError(
+                    "from_prompt transform job %s ended with status %s" % (job_name, status)
+                )
+        # Normalise a prefix output to the single object the job writes.
+        parsed = urlparse(output_uri)
+        if not parsed.path.endswith(".jsonl"):
+            return output_uri.rstrip("/") + "/from_prompt.jsonl"
+        return output_uri
+
+    # AWS-managed Scikit-learn DLC account per region. These images are AWS-owned and
+    # pullable cross-account by any customer in-region, so from_prompt needs no image from
+    # the caller. The container is only a Python runtime for the S3 -> transform -> S3
+    # script (it does not need sklearn); override with image_uri for a custom/VPC image.
+    _SKLEARN_DLC_ACCOUNTS = {
+        "us-east-1": "683313688378",
+        "us-east-2": "257758044811",
+        "us-west-1": "746614075791",
+        "us-west-2": "246618743249",
+        "eu-west-1": "141502667606",
+        "eu-central-1": "492215442770",
+        "ap-northeast-1": "354813040037",
+        "ap-southeast-1": "121021644041",
+        "ap-southeast-2": "783357654285",
+        "ap-south-1": "720646828776",
+    }
+    _SKLEARN_DLC_TAG = "sagemaker-scikit-learn:1.2-1"
+
+    @classmethod
+    def _default_transform_image(cls, region: str) -> str:
+        """Resolve the AWS-managed image for the transform job in ``region``.
+
+        Raises a clear error (listing known regions) when the region is not mapped, so the
+        caller can pass ``image_uri`` explicitly rather than hit an opaque pull failure.
+        """
+        account = cls._SKLEARN_DLC_ACCOUNTS.get(region)
+        if not account:
+            raise ValueError(
+                "from_prompt has no built-in transform image for region %r; pass image_uri=... "
+                "with an ECR image your account can pull. Known regions: %s"
+                % (region, sorted(cls._SKLEARN_DLC_ACCOUNTS))
+            )
+        return "%s.dkr.ecr.%s.amazonaws.com/%s" % (account, region, cls._SKLEARN_DLC_TAG)
+
     def __init__(
         self,
         sagemaker_session: Optional[Session] = None,
@@ -167,6 +639,10 @@ class BaseTrainer(ABC):
         base_model_name: Optional[str] = None,
         disable_output_compression: Optional[bool] = False,
         notifications: Optional[Dict[str, Any]] = None,
+        recipe_name: Optional[str] = None,
+        mlflow_run_id: Optional[str] = None,
+        mlflow_experiment_id: Optional[str] = None,
+        enforce_sequence_length: bool = False,
     ):
         self.sagemaker_session = sagemaker_session or TrainDefaults.get_sagemaker_session()
         self.role = role
@@ -184,13 +660,37 @@ class BaseTrainer(ABC):
         self.training_image = training_image
         self.base_model_name = base_model_name
         self.disable_output_compression = disable_output_compression
+        # Serverful (SMTJ) only: pin the Hub recipe by name, and link the job to an MLflow
+        # run created in advance in the app given as ``mlflow_resource_arn``.
+        self.recipe_name = recipe_name
+        self.mlflow_run_id = mlflow_run_id
+        self.mlflow_experiment_id = mlflow_experiment_id
+        # Serverful (SMTJ) only: when False (default) length options are not capped at the
+        # recipe's sequence length; set True to keep the recipe length as the ceiling.
+        self.enforce_sequence_length = enforce_sequence_length
         self.notification_rule_arn = None
         self.source_code = None
+        self._latest_training_job: Optional[TrainingJob] = None
 
         # Set up notifications if configured
         if notifications:
             self.notification_rule_arn = self._setup_notifications(notifications)
         self._checkpoint_s3_uri = None
+
+    def _apply_sequence_length_policy(self) -> None:
+        """Serverful compute does not cap length options at the recipe's sequence length.
+
+        Serverless keeps the ceiling. On serverful the caller picks the settings and an
+        instance that holds them, unless ``enforce_sequence_length=True`` asks to keep the
+        recipe length as the ceiling.
+        """
+        options = getattr(self, "hyperparameters", None)
+        if not hasattr(options, "set_sequence_length_enforcement"):
+            return
+        serverful = isinstance(getattr(self, "compute", None), TrainingJobCompute)
+        options.set_sequence_length_enforcement(
+            not serverful or bool(getattr(self, "enforce_sequence_length", False))
+        )
 
     def _apply_user_hyperparameters(self, user_hyperparameters: Optional[Dict[str, Any]]) -> None:
         """Apply constructor-supplied hyperparameters onto the resolved FineTuningOptions.
@@ -219,6 +719,9 @@ class BaseTrainer(ABC):
             AttributeError: If a supplied name is not a valid option for the recipe.
             ValueError: If a supplied value fails the recipe spec (type/range/enum).
         """
+        apply_policy = getattr(self, "_apply_sequence_length_policy", None)
+        if apply_policy is not None:
+            apply_policy()
         if not user_hyperparameters:
             return
         if not isinstance(getattr(getattr(self, "hyperparameters", None), "_specs", None), dict):
@@ -297,12 +800,14 @@ class BaseTrainer(ABC):
             )
             platform = "hyperpod" if is_hyperpod else "smtj"
 
+            recipe_name = None if is_hyperpod else getattr(self, "_smtj_recipe_name", None)
             recipe_entry, _ = _get_recipe_entry_and_override_spec(
                 model_name=self._model_name,
                 customization_technique=self._customization_technique,
                 training_type=self.training_type,
                 sagemaker_session=sagemaker_session,
                 platform=platform,
+                **({"recipe_name": recipe_name} if recipe_name else {}),
             )
 
             s3_client = sagemaker_session.boto_session.client("s3")
@@ -470,6 +975,9 @@ class BaseTrainer(ABC):
                 continue
             if allowed_keys is not None and k not in allowed_keys:
                 continue
+            # A pipeline variable the user set wins over the recipe value, as a literal does.
+            if isinstance(final_hyperparameters.get(k), PipelineVariable):
+                continue
             final_hyperparameters[k] = str(v) if not isinstance(v, str) else v
 
         return final_hyperparameters
@@ -518,17 +1026,17 @@ class BaseTrainer(ABC):
             ValueError: If no training job has been run yet, no logs/metrics
                 are found, or MLflow is not configured for OSS models.
         """
-        # Resolve the job reference. Prefer _latest_training_job (CreateTrainingJob),
+        # Resolve the job reference. Prefer latest_training_job (CreateTrainingJob),
         # fall back to _latest_job (generic CreateJob API used by MTRL).
-        resolved_job = getattr(self, "_latest_training_job", None)
+        resolved_job = self.latest_training_job
         if resolved_job is None:
             latest_job = getattr(self, "_latest_job", None)
             if latest_job is None:
                 raise ValueError(
                     "No training job found. Call .train() first, then call .show_metrics() "
-                    "to view training metrics. If training has already completed, set the "
-                    "job name directly via trainer._latest_training_job = '<job-name>' or "
-                    "trainer._latest_job = '<job-name>'."
+                    "to view training metrics. If training has already completed, attach "
+                    "the job with trainer.latest_training_job = TrainingJob.get('<job-name>') "
+                    "or trainer._latest_job = '<job-name>'."
                 )
             # For AgentRFTJob (MTRL), delegate to its own get_training_metrics()
             # which fetches metrics from MLflow via the Job API (not TrainingJob).
@@ -787,17 +1295,17 @@ class BaseTrainer(ABC):
         Raises:
             ValueError: If no training job has been run yet.
         """
-        # Resolve the job reference. Prefer _latest_training_job (CreateTrainingJob),
+        # Resolve the job reference. Prefer latest_training_job (CreateTrainingJob),
         # fall back to _latest_job (generic CreateJob API used by MTRL).
-        resolved_job = getattr(self, "_latest_training_job", None)
+        resolved_job = self.latest_training_job
         if resolved_job is None:
             latest_job = getattr(self, "_latest_job", None)
             if latest_job is None:
                 raise ValueError(
                     "No training job found. Call .train(wait=False) first, "
                     "then call .stream_logs() to stream logs in real-time. "
-                    "If training has already completed, set the job name directly via "
-                    "trainer._latest_training_job = '<job-name>' or "
+                    "If training has already completed, attach the job with "
+                    "trainer.latest_training_job = TrainingJob.get('<job-name>') or "
                     "trainer._latest_job = '<job-name>'."
                 )
             # For AgentRFTJob (MTRL), delegate to its own stream_logs which
@@ -920,24 +1428,37 @@ class BaseTrainer(ABC):
         For SMTJ compute, logs a warning instead since SMTJ may support counts
         not listed in the SMHP recipe depending on the model.
         """
+        return self._validate_instance_counts([instance_count], sagemaker_session, compute)
+
+    def _validate_instance_counts(self, instance_counts, sagemaker_session, compute):
+        """Validate every instance/node count in ``instance_counts`` (see above).
+
+        ``instance_preferences`` entries each carry their own count, so each distinct count is
+        checked once; an unset count (None) is skipped. The Hub enum is read once.
+        """
         smhp_replicas_enum = _get_smhp_replicas_enum(
             model_name=self._model_name,
             customization_technique=self._customization_technique,
             training_type=self.training_type,
             sagemaker_session=sagemaker_session,
         )
-        if smhp_replicas_enum and instance_count not in smhp_replicas_enum:
-            if isinstance(compute, HyperPodCompute):
-                raise ValueError(
-                    f"Node/Instance count '{instance_count}' is not supported. "
-                    f"Allowed values: {sorted(smhp_replicas_enum)}."
+        checked = []
+        for instance_count in instance_counts:
+            if instance_count is None or instance_count in checked:
+                continue
+            checked.append(instance_count)
+            if smhp_replicas_enum and instance_count not in smhp_replicas_enum:
+                if isinstance(compute, HyperPodCompute):
+                    raise ValueError(
+                        f"Node/Instance count '{instance_count}' is not supported. "
+                        f"Allowed values: {sorted(smhp_replicas_enum)}."
+                    )
+                logger.warning(
+                    f"Instance count '{instance_count}' is not in the recommended values "
+                    f"{sorted(smhp_replicas_enum)} from the model recipe. "
+                    f"This may or may not work depending on the model. "
+                    f"Proceeding anyway for SMTJ compute."
                 )
-            logger.warning(
-                f"Instance count '{instance_count}' is not in the recommended values "
-                f"{sorted(smhp_replicas_enum)} from the model recipe. "
-                f"This may or may not work depending on the model. "
-                f"Proceeding anyway for SMTJ compute."
-            )
         return smhp_replicas_enum
 
     def _validate_instance_type(self, instance_type, sagemaker_session):
@@ -964,8 +1485,14 @@ class BaseTrainer(ABC):
         logs: bool = True,
         wait_timeout: Optional[int] = None,
         dry_run: bool = False,
+        on_submit: Optional[Callable[[TrainingJob], None]] = None,
     ):
-        """Common training method that calls the specific implementation."""
+        """Common training method that calls the specific implementation.
+
+        ``on_submit`` is called once with the created ``TrainingJob`` as soon as the
+        service accepts the job and before any wait, so a caller can record the job
+        name or ARN of a long run without ``wait=False`` plus a second lookup.
+        """
 
     def _get_extra_smtj_hyperparameters(self) -> Dict[str, Any]:
         """Return extra hyperparameters to inject for SMTJ training.
@@ -978,6 +1505,46 @@ class BaseTrainer(ABC):
         """
         return {}
 
+    def _build_serverful_mlflow_hyperparameters(
+        self,
+        mlflow_tracking_uri: str,
+        mlflow_experiment_name: str,
+        mlflow_run_name: str,
+    ) -> Dict[str, str]:
+        """Return the ``SageMaker.Mlflow*`` hyperparameters that link a serverful job to MLflow.
+
+        Empty when no MLflow app is set. ``SageMaker.MlflowExperimentId`` and
+        ``SageMaker.MlflowRunId`` are added when the caller passes a run created in advance
+        (``mlflow_experiment_id`` and ``mlflow_run_id``, both required together).
+
+        Raises:
+            ValueError: a run id is given without an MLflow app, or only one of the run id
+                and the experiment id is given.
+        """
+        run_id = getattr(self, "mlflow_run_id", None)
+        experiment_id = getattr(self, "mlflow_experiment_id", None)
+        if (run_id or experiment_id) and not mlflow_tracking_uri:
+            raise ValueError(
+                "mlflow_run_id and mlflow_experiment_id need mlflow_resource_arn "
+                "(the MLflow app the run lives in)."
+            )
+        if bool(run_id) != bool(experiment_id):
+            raise ValueError(
+                "mlflow_run_id and mlflow_experiment_id must be given together: the run "
+                "belongs to an experiment, and the job links to both."
+            )
+        if not mlflow_tracking_uri:
+            return {}
+        hyperparameters = {
+            "SageMaker.MlflowResourceArn": mlflow_tracking_uri,
+            "SageMaker.MlflowExperimentName": mlflow_experiment_name,
+            "SageMaker.MlflowRunName": mlflow_run_name,
+        }
+        if run_id:
+            hyperparameters["SageMaker.MlflowExperimentId"] = str(experiment_id)
+            hyperparameters["SageMaker.MlflowRunId"] = str(run_id)
+        return hyperparameters
+
     def _train_serverful_smtj(
         self,
         training_dataset=None,
@@ -986,6 +1553,7 @@ class BaseTrainer(ABC):
         wait_timeout=None,
         poll=5,
         dry_run=False,
+        on_submit=None,
     ):
         """Execute training on serverful SageMaker Training Job (SMTJ) compute.
 
@@ -1005,12 +1573,63 @@ class BaseTrainer(ABC):
         compute = self.compute
         customization_technique = self._customization_technique
 
+        # Candidate instance types, in priority order: the ``instance_preferences`` entries,
+        # or the single ``instance_type``.
+        instance_preferences = getattr(compute, "instance_preferences", None)
+        if not isinstance(instance_preferences, (list, tuple)) or not instance_preferences:
+            instance_preferences = None
+        if instance_preferences and len(instance_preferences) > _MAX_INSTANCE_PREFERENCES:
+            raise ValueError(
+                f"instance_preferences accepts at most {_MAX_INSTANCE_PREFERENCES} entries, "
+                f"got {len(instance_preferences)}."
+            )
+        if instance_preferences:
+            candidate_instance_types = [p.instance_type for p in instance_preferences]
+            # Each entry carries its own count, or shares the job-level one (see
+            # ``validate_instance_preferences``). The first entry is the one the recipe is
+            # rendered from (``ModelTrainer.from_recipe``).
+            candidate_instance_counts = [
+                (
+                    p.instance_count
+                    if isinstance(getattr(p, "instance_count", None), int)
+                    else compute.instance_count
+                )
+                for p in instance_preferences
+            ]
+        else:
+            candidate_instance_types = [compute.instance_type]
+            candidate_instance_counts = [compute.instance_count]
+
+        # The recipe comes from the model and technique (or an explicit ``recipe_name``),
+        # never from the instance; the named instance(s) are then checked against it. The
+        # same recipe is used for the template, the override spec and the image below.
+        selected_recipe_name = None
+        recipe_family = None
+        if not _is_nova_model(self._model_name):
+            selected_recipe, recipe_family = resolve_serverful_recipe(
+                model_name=self._model_name,
+                customization_technique=customization_technique,
+                training_type=self.training_type,
+                sagemaker_session=sagemaker_session,
+                instance_types=candidate_instance_types,
+                recipe_name=getattr(self, "recipe_name", None),
+            )
+            selected_recipe_name = selected_recipe.get("Name")
+            self._smtj_recipe_name = selected_recipe_name
+            logger.info(
+                "Serverful recipe '%s' (%s) selected for %s",
+                selected_recipe_name,
+                recipe_family,
+                candidate_instance_types,
+            )
+
         # Resolve the recipe S3 URI from hub metadata
         recipe_s3_uri = get_recipe_s3_uri(
             model_name=self._model_name,
             customization_technique=customization_technique,
             training_type=self.training_type,
             sagemaker_session=sagemaker_session,
+            **({"recipe_name": selected_recipe_name} if selected_recipe_name else {}),
         )
 
         logger.debug(f"SMTJ recipe S3 URI: {recipe_s3_uri}")
@@ -1049,6 +1668,10 @@ class BaseTrainer(ABC):
         def _channel_mount_path(dataset_uri, channel_name):
             """Map an S3 dataset URI to the container path where its channel mounts."""
             mount_dir = "/opt/ml/input/data/" + channel_name
+            # A pipeline variable has no value until the run, and the recipe is
+            # rendered when the step is built, so only the channel directory is known.
+            if isinstance(dataset_uri, PipelineVariable):
+                return mount_dir
             basename = dataset_uri.rstrip("/").rsplit("/", 1)[-1]
             # A trailing object key with an extension is mounted as that file; an
             # S3 prefix (directory) is mounted as the channel directory itself.
@@ -1068,31 +1691,49 @@ class BaseTrainer(ABC):
             customization_technique=customization_technique,
             training_type=self.training_type,
             sagemaker_session=sagemaker_session,
+            **({"recipe_name": selected_recipe_name} if selected_recipe_name else {}),
         )
 
-        # Validates instance type using SMHP override spec as SMTJ override spec doesn't contain instance type
-        smhp_instance_type_enum = self._validate_instance_type(
-            compute.instance_type, sagemaker_session
-        )
-        if not smhp_instance_type_enum:
-            logger.warning(
-                f"SMHP recipe for {self._model_name}/{self._customization_technique} did not provide a "
-                f"valid instance_type enum. "
-                "Instance type validation will be skipped."
+        # The SMHP (HyperPod) override spec is the default recipe's: it has no ``recipe_name``
+        # and cannot describe a recipe pinned by name. So its instance-type and node-count
+        # enums apply only when the recipe was not pinned. A pinned recipe is checked against
+        # its own Hub ``SupportedInstanceTypes`` by ``resolve_serverful_recipe`` above.
+        recipe_pinned = bool(getattr(self, "recipe_name", None))
+
+        # Validates instance type using SMHP override spec as SMTJ override spec doesn't
+        # contain instance type. The enum belongs to the LLMFT recipe's SMHP spec, so the
+        # check applies when the chosen recipe is LLMFT; a verl recipe's Hub list is a
+        # tested set, not a limit (see _recipe_supports_instance).
+        smhp_instance_type_enum = None
+        if recipe_family != "verl" and not recipe_pinned:
+            for _instance_type in candidate_instance_types:
+                smhp_instance_type_enum = self._validate_instance_type(
+                    _instance_type, sagemaker_session
+                )
+            if not smhp_instance_type_enum:
+                logger.warning(
+                    f"SMHP recipe for {self._model_name}/{self._customization_technique} did not "
+                    f"provide a valid instance_type enum. "
+                    "Instance type validation will be skipped."
+                )
+
+        # Validate each instance count against allowed values from the SMHP recipe.
+        smhp_replicas_enum = None
+        if not recipe_pinned:
+            smhp_replicas_enum = self._validate_instance_counts(
+                candidate_instance_counts, sagemaker_session, compute
             )
-
-        # Validate instance count against allowed values from SMHP recipe.
-        smhp_replicas_enum = self._validate_instance_count(
-            compute.instance_count, sagemaker_session, compute
-        )
 
         if smhp_replicas_enum:
             override_spec.setdefault("replicas", {})["enum"] = smhp_replicas_enum
             if hasattr(self, "hyperparameters") and hasattr(self.hyperparameters, "_specs"):
                 self.hyperparameters._specs.setdefault("replicas", {})["enum"] = smhp_replicas_enum
                 if not hasattr(self.hyperparameters, "replicas"):
-                    object.__setattr__(self.hyperparameters, "replicas", compute.instance_count)
-        else:
+                    # The count of the entry the recipe is rendered from.
+                    object.__setattr__(
+                        self.hyperparameters, "replicas", candidate_instance_counts[0]
+                    )
+        elif not recipe_pinned:
             logger.warning(
                 f"SMHP recipe for {self._model_name}/{self._customization_technique} did not provide a "
                 f"valid replicas enum. "
@@ -1179,6 +1820,45 @@ class BaseTrainer(ABC):
             _set_spec_default(override_spec, "mlflow_tracking_uri", mlflow_tracking_uri)
             _set_spec_default(override_spec, "mlflow_experiment_name", mlflow_experiment_name)
             _set_spec_default(override_spec, "mlflow_run_name", mlflow_run_name)
+            # The recipe's mlflow.run_id placeholder: without it the trainer starts its own
+            # run instead of logging to the one the caller pre-created.
+            if getattr(self, "mlflow_run_id", None):
+                _set_spec_default(override_spec, "mlflow_run_id", str(self.mlflow_run_id))
+
+        if (
+            mlflow_tracking_uri
+            and not getattr(self, "mlflow_run_id", None)
+            and not _is_nova_model(self._model_name)
+        ):
+            logger.warning(
+                "mlflow_resource_arn is set without mlflow_run_id. The job carries the MLflow "
+                "app and the experiment and run names as hyperparameters, but the container logs "
+                "to the run its recipe names, not to %r, and nothing ties that run to this job. "
+                "Create a run in the app first and pass mlflow_experiment_id and mlflow_run_id "
+                "to link the job to it.",
+                mlflow_run_name,
+            )
+
+        if getattr(self, "mlflow_run_id", None) and isinstance(sagemaker_session, PipelineSession):
+            logger.warning(
+                "mlflow_run_id %s is written into the pipeline definition when the pipeline is "
+                "built, so every execution and retry of that pipeline logs to this one MLflow "
+                "run. Create a run per execution and rebuild the pipeline to give each its own.",
+                self.mlflow_run_id,
+            )
+
+        # Link the job to an MLflow run: serverful jobs reject CreateTrainingJob.MlflowConfig,
+        # so the link is the ``SageMaker.Mlflow*`` hyperparameters the container reads. The
+        # run is created by the caller beforehand; the SDK does not create it. Not for Nova:
+        # its recipes take their MLflow settings through the recipe placeholders above, and
+        # its jobs never carried these keys.
+        mlflow_job_hyperparameters = (
+            {}
+            if _is_nova_model(self._model_name)
+            else self._build_serverful_mlflow_hyperparameters(
+                mlflow_tracking_uri, mlflow_experiment_name, mlflow_run_name
+            )
+        )
 
         # Inject user-set hyperparameters into the recipe before rendering.
         # For LLMFT/SMTJ the recipe YAML is the source of truth: ModelTrainer.from_recipe
@@ -1221,8 +1901,33 @@ class BaseTrainer(ABC):
             if hp_value is not None and hp_value != "":
                 _set_spec_default(override_spec, hp_key, hp_value)
 
+        # Serverful compute renders the recipe when the step is built, before a pipeline
+        # variable has a value, and the recipe containers do not read HyperParameters.
+        pipeline_variable_keys = [
+            spec_key
+            for spec_key, spec in override_spec.items()
+            if isinstance(spec.get("default") if isinstance(spec, dict) else spec, PipelineVariable)
+        ]
+        if pipeline_variable_keys:
+            raise ValueError(
+                f"Hyperparameters {pipeline_variable_keys} are pipeline variables. Serverful "
+                "compute writes hyperparameters into the recipe when the pipeline is built, so "
+                "they must be literal values. Pass literal values and update the pipeline to "
+                "change them, or use serverless compute."
+            )
+
+        # Job-level ``SageMaker.*`` hyperparameters ride along to ModelTrainer.from_recipe,
+        # which keeps them while dropping the recipe-level ones.
+        final_hyperparameters = {**final_hyperparameters, **mlflow_job_hyperparameters}
+
         with open(recipe_local_path, "r") as f:
             recipe_content = f.read()
+        if getattr(self, "mlflow_run_id", None) and "{{mlflow_run_id}}" not in recipe_content:
+            logger.warning(
+                "The recipe template has no {{mlflow_run_id}} placeholder, so mlflow_run_id %s "
+                "does not reach the container, which then logs to a run of its own.",
+                self.mlflow_run_id,
+            )
         recipe_content = _render_recipe_placeholders(recipe_content, override_spec)
 
         # Inject model_source into the recipe as model_name_or_path for iterative
@@ -1258,6 +1963,7 @@ class BaseTrainer(ABC):
                 customization_technique=customization_technique,
                 training_type=self.training_type,
                 sagemaker_session=sagemaker_session,
+                **({"recipe_name": selected_recipe_name} if selected_recipe_name else {}),
             )
         if not training_image:
             raise ValueError(
@@ -1267,13 +1973,24 @@ class BaseTrainer(ABC):
             )
 
         # Build compute config for ModelTrainer
-        trainer_compute = TrainingJobCompute(
-            instance_type=compute.instance_type,
-            instance_count=compute.instance_count,
-            volume_size_in_gb=compute.volume_size_in_gb,
-            keep_alive_period_in_seconds=compute.keep_alive_period_in_seconds,
-            training_plan_arn=compute.training_plan_arn,
-        )
+        if instance_preferences:
+            # The ordered list goes to CreateTrainingJob as is (plan-backed entries first).
+            # ``instance_type`` is left unset: the two are mutually exclusive.
+            trainer_compute = TrainingJobCompute(
+                instance_preferences=list(instance_preferences),
+                instance_count=compute.instance_count,
+                volume_size_in_gb=compute.volume_size_in_gb,
+                keep_alive_period_in_seconds=compute.keep_alive_period_in_seconds,
+                training_plan_arn=compute.training_plan_arn,
+            )
+        else:
+            trainer_compute = TrainingJobCompute(
+                instance_type=compute.instance_type,
+                instance_count=compute.instance_count,
+                volume_size_in_gb=compute.volume_size_in_gb,
+                keep_alive_period_in_seconds=compute.keep_alive_period_in_seconds,
+                training_plan_arn=compute.training_plan_arn,
+            )
 
         # Build input data config (datasets resolved earlier for recipe injection)
         # Build input data config
@@ -1359,6 +2076,13 @@ class BaseTrainer(ABC):
             tags=self.tags,
         )
 
+        # In a PipelineSession, ModelTrainer.train returns its step arguments. Hand them
+        # back so the pipeline replays the inner call and captures its CreateTrainingJob
+        # request. This comes before data path validation: the path may be a pipeline
+        # parameter that doesn't exist yet.
+        if isinstance(sagemaker_session, PipelineSession):
+            return model_trainer.train(wait=False, logs=False)
+
         # Validate data paths exist before submission
         if resolved_training_dataset:
             validate_data_path_exists(
@@ -1373,14 +2097,12 @@ class BaseTrainer(ABC):
             logger.info("Dry-run validation passed. No job submitted.")
             return None
 
-        # Execute training
-        model_trainer.train(
-            wait=wait,
-            logs=wait,
-        )
-
-        # Store latest training job reference
-        self._latest_training_job = model_trainer._latest_training_job
+        # Execute training. The job is submitted first and waited on afterwards, so the
+        # callback sees it before the wait starts.
+        model_trainer.train(wait=False, logs=False)
+        self._record_submitted_job(model_trainer.latest_training_job, on_submit)
+        if wait and self._latest_training_job is not None:
+            self._latest_training_job.wait(logs=True)
 
         if wait:
             job_name = None
@@ -1496,12 +2218,18 @@ class BaseTrainer(ABC):
         wait_timeout=None,
         poll=5,
         dry_run=False,
+        on_submit=None,
     ):
         """Execute training on a SageMaker HyperPod cluster.
 
         Uses the HyperPod CLI to connect to the cluster and submit a training job
         using a recipe-based approach. Shared across trainers that support HyperPod
-        (SFT, DPO, RLVR).
+        (SFT, DPO, RLVR, CPT).
+
+        Returns:
+            TrainingJob: A handle named after the submitted HyperPod job, the same object
+            ``on_submit`` gets and ``latest_training_job`` holds, or ``None`` for a
+            ``dry_run``. Read ``training_job_name`` for the job name.
         """
 
         sagemaker_session = TrainDefaults.get_sagemaker_session(
@@ -1696,6 +2424,7 @@ class BaseTrainer(ABC):
         logger.info(f"HyperPod job submitted: {job_name}")
 
         training_job = TrainingJob(training_job_name=job_name)
+        self._record_submitted_job(training_job, on_submit)
         if wait:
             try:
                 checkpoint_path = self._resolve_checkpoint_from_manifest(
@@ -1709,6 +2438,5 @@ class BaseTrainer(ABC):
                     )
             except Exception as e:
                 logger.warning("Could not resolve checkpoint from manifest for %s: %s", job_name, e)
-        self._latest_training_job = training_job
 
-        return job_name
+        return training_job
