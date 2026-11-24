@@ -947,8 +947,9 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         )
     elif estimated_rows and 2 * estimated_rows > backend.MAX_LABELING_ROWS:
         warnings.append(
-            f"WARNING: --input is about {estimated_rows:,} rows by size, within 2x of the "
-            f"{backend.MAX_LABELING_ROWS:,}-row cap. The count is an estimate from the mean "
+            f"WARNING: --input is about {estimated_rows:,} rows by size, between "
+            f"{backend.MAX_LABELING_ROWS // 2:,} and the {backend.MAX_LABELING_ROWS:,}-row "
+            "cap. The count is an estimate from the mean "
             f"row length in the first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
             "the file can pass the cap if its later rows are shorter; the job then refuses "
             "it at load, before any model call (overview.md, Limits)."

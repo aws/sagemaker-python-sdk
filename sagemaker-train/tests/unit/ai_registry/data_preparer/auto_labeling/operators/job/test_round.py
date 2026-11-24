@@ -686,16 +686,19 @@ def test_one_mixed_file_is_never_offered_for_download(proj, monkeypatch):
     assert any("DOWNLOAD = True" in w for w in plan.warnings)
 
 
-def test_the_row_estimate_warns_over_the_cap_and_within_2x(proj, monkeypatch):
+def test_the_row_estimate_warns_over_the_cap_and_near_it(proj, monkeypatch):
     # finding #2: the estimate is size over the mean row length of the first 64 KB; a
-    # corpus within 2x of the cap is said to be near it, since later rows can be shorter.
+    # corpus between half the cap and the cap is said to be near it, since later rows can be shorter.
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import (
         inputs as inspect_input,
     )
 
     uri = "s3://b/corpus.jsonl"
     cap = LR.MAX_LABELING_ROWS
-    for rows, said in ((cap + 1, "refuses a larger file at load"), (cap // 2 + 1, "within 2x")):
+    for rows, said in (
+        (cap + 1, "refuses a larger file at load"),
+        (cap // 2 + 1, f"between {cap // 2:,} and the {cap:,}-row cap"),
+    ):
         monkeypatch.setattr(
             inspect_input,
             "read_first_row",
