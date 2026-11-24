@@ -16,12 +16,14 @@ Field names, proposed label and text fields, the task shape, and a row-count est
 from the object size.
 
 The corpus stays behind the API. :func:`inspect` reads one row of each input (one
-ranged ``GetObject`` of the first few KB for an ``s3://`` object or a DataSet ARN, the
-first line of a local file) and takes the object size from S3 metadata or the local
-file size. Nothing else of the corpus is read on the client; the labeling job counts
-the rows it loads and enforces its row cap. The seed is small and client-readable, but
-this step reads one row of it too: the field names and the label field are all it
-needs. Every read is announced as a client read of one row.
+ranged ``GetObject`` of the first 64 KB for an ``s3://`` object or a DataSet ARN, the
+first 64 KB of a local file) and takes the object size from S3 metadata or the local
+file size. The row-count estimate divides the size by the mean length of the complete
+lines in that window, counted by their newlines and never parsed; a file that fits in
+the window is counted exactly. Nothing else of the corpus is read on the client; the
+labeling job counts the rows it loads and enforces its row cap. The seed is small and
+client-readable, but this step reads one row of it too: the field names and the label
+field are all it needs. Every read is announced as a client read of one row.
 
 Use it before a labeling run to confirm the inputs are what the person thinks they
 are: which columns are text, which one holds the gold, what shape that gold has, and
@@ -35,7 +37,7 @@ import json
 import os
 import re
 import zlib
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from pydantic import Field
 
@@ -64,6 +66,7 @@ ANNOTATOR_FIELDS = (
     "completed_by",
 )
 # One ranged read is enough for a first row: a 64 KB window covers rows up to that size.
+# The row-count estimate measures every complete line in the same window.
 FIRST_ROW_WINDOW_BYTES = 64 * 1024
 # A string label this long is a summary, not a class (summarization), unless the
 # guidelines name it.
@@ -82,7 +85,10 @@ class InspectReport(OperatorResult):
     """What :func:`inspect` found.
 
     ``corpus`` and ``seed`` (each when given) carry ``uri``, ``fields``,
-    ``size_bytes``, ``first_row_bytes``, ``estimated_rows``, ``proposed_text_fields``,
+    ``size_bytes``, ``first_row_bytes``, ``row_bytes`` (the mean line length the
+    estimate divides by), ``rows_measured`` (the complete lines it was measured over),
+    ``estimated_rows``, ``estimate_exact`` (the whole file fit in the window, so
+    ``estimated_rows`` is its line count), ``proposed_text_fields``,
     ``has_id``, ``reserved_text_fields`` and, when ``text_fields`` was passed,
     ``unpassed_text_fields``; the seed adds ``proposed_label_field`` and
     ``task_shape``. ``proposed_text_fields`` is the one list to label from, and
@@ -130,17 +136,34 @@ def _s3_folder_object(uri, region):
     return f"s3://{bucket}/{hits[0]}"
 
 
-def read_first_row(
+class HeadRead(NamedTuple):
+    """What :func:`read_head` read from the start of one input."""
+
+    row: Dict[str, Any]
+    first_row_bytes: int
+    row_bytes: float
+    rows_measured: int
+    exact: bool
+    size_bytes: int
+    uri: str
+
+
+def read_head(
     path_or_uri: str,
     region: Optional[str] = None,
     window: int = FIRST_ROW_WINDOW_BYTES,
     resolve_arn: Optional[ArnResolver] = None,
-) -> Tuple[Dict[str, Any], int, int, str]:
-    """The first row of a JSON Lines input, its size, the object size and the resolved URI.
+) -> HeadRead:
+    """The first row of a JSON Lines input, and the line lengths its first ``window`` bytes show.
 
     Reads the first ``window`` bytes only (one ranged ``GetObject`` for S3); a ``.gz``
-    object is decompressed from that chunk, and its first-row size is scaled by the
-    chunk's compression ratio so ``size / first_row`` still estimates rows.
+    object is decompressed from that chunk. Only the first row is parsed. The other
+    complete lines in the window are measured by their newlines, never parsed or
+    returned, and give ``row_bytes``, the mean line length the row estimate divides by.
+    For a ``.gz`` object the lengths are scaled by the chunk's compression ratio, so
+    ``size / row_bytes`` still estimates rows. When the whole file fits in the window,
+    ``exact`` is true and ``row_bytes`` is chosen so ``size / row_bytes`` rounds to its
+    line count.
 
     Args:
         path_or_uri: A local path, an ``s3://`` URI (object or single-object folder), a
@@ -152,7 +175,7 @@ def read_first_row(
             default.
 
     Returns:
-        ``(first_row, first_row_bytes, size_bytes, resolved_uri)``.
+        A :class:`HeadRead`.
 
     Raises:
         DataPreparerOperatorError: No complete first row fits the window, the first line
@@ -182,8 +205,12 @@ def read_first_row(
         size = os.path.getsize(resolved)
         with open(resolved, "rb") as fh:
             data = fh.read(window)
+    gz = resolved.endswith(".gz")
+    # The whole object is in hand: a plain file shorter than the window, or a gzip
+    # object whose compressed bytes all fit (its decompressed lines are then complete).
+    whole = len(data) >= size
     ratio = 1.0
-    if resolved.endswith(".gz"):
+    if gz:
         # Decompress the first chunk only: a streaming decompressor yields the leading
         # bytes of a truncated member, which is all a first row needs.
         d = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -192,13 +219,13 @@ def read_first_row(
             data = d.decompress(data)
         except zlib.error as e:
             raise DataPreparerOperatorError(f"{resolved} is not a gzip stream: {e}") from None
-        # The object's size is compressed bytes: report the first row in compressed
-        # bytes too (the chunk's own ratio), so size / first row estimates rows.
+        # The object's size is compressed bytes: report line lengths in compressed
+        # bytes too (the chunk's own ratio), so size / row bytes estimates rows.
         if data and compressed:
             ratio = len(data) / compressed
     nl = data.find(b"\n")
     if nl == -1:
-        if len(data) >= window and not resolved.endswith(".gz"):
+        if len(data) >= window and not gz:
             raise DataPreparerOperatorError(
                 f"the first row of {resolved} is longer than {window:,} bytes"
             )
@@ -219,17 +246,69 @@ def read_first_row(
     if not isinstance(row, dict):
         raise DataPreparerOperatorError(f"the first line of {resolved} is not a JSON object")
     report_client_read("inspect_input.read_first_row", 1)
-    return row, max(1, round((len(line) + 1) / ratio)), size, resolved
+    first_row_bytes = max(1, round((len(line) + 1) / ratio))
+    rows, measured_bytes = _measure_lines(data, whole)
+    if whole and rows:
+        # Every line is counted, so make size / row_bytes come back to the count.
+        row_bytes = max(1, size / rows)
+    elif rows:
+        row_bytes = max(1, measured_bytes / rows / ratio)
+    else:
+        row_bytes = first_row_bytes
+    return HeadRead(
+        row=row,
+        first_row_bytes=first_row_bytes,
+        row_bytes=row_bytes,
+        rows_measured=rows or 1,
+        exact=bool(whole and rows),
+        size_bytes=size,
+        uri=resolved,
+    )
 
 
-def estimate_rows(size_bytes, first_row_bytes):
-    """``size / first-row size``, rounded; ``None`` when either is unknown.
+def _measure_lines(data: bytes, whole: bool) -> Tuple[int, int]:
+    """``(lines, bytes)`` over the non-blank lines of ``data``, newlines included.
 
-    A first estimate the labeling job's summary (``RowsLabeled``) makes exact.
+    Only complete lines count: the text after the last newline is a cut-off line unless
+    ``whole`` says the file ended there. Lines are counted by their newlines, not parsed.
     """
-    if not size_bytes or not first_row_bytes:
+    end = len(data) if whole else data.rfind(b"\n") + 1
+    rows = total = 0
+    for chunk in data[:end].split(b"\n"):
+        if chunk.strip():
+            rows += 1
+            total += len(chunk) + 1
+    return rows, total
+
+
+def read_first_row(
+    path_or_uri: str,
+    region: Optional[str] = None,
+    window: int = FIRST_ROW_WINDOW_BYTES,
+    resolve_arn: Optional[ArnResolver] = None,
+) -> Tuple[Dict[str, Any], float, int, str]:
+    """The first row of a JSON Lines input, the bytes per row, the object size and the URI.
+
+    :func:`read_head` with its result as ``(first_row, row_bytes, size_bytes,
+    resolved_uri)``: ``row_bytes`` is the mean line length of the window, so
+    ``estimate_rows(size_bytes, row_bytes)`` is the row estimate :func:`inspect` reports.
+
+    Raises:
+        DataPreparerOperatorError: As :func:`read_head`.
+    """
+    head = read_head(path_or_uri, region, window=window, resolve_arn=resolve_arn)
+    return head.row, head.row_bytes, head.size_bytes, head.uri
+
+
+def estimate_rows(size_bytes, row_bytes):
+    """``size / bytes per row``, rounded; ``None`` when either is unknown.
+
+    ``row_bytes`` is :func:`read_head`'s mean line length. A first estimate the labeling
+    job's summary (``RowsLabeled``) makes exact.
+    """
+    if not size_bytes or not row_bytes:
         return None
-    return max(1, round(size_bytes / first_row_bytes))
+    return max(1, round(size_bytes / row_bytes))
 
 
 def label_set_from_guidelines(text):
@@ -378,6 +457,18 @@ def _unpassed_warning(where, fields):
     )
 
 
+def _size_fields(head: HeadRead) -> Dict[str, Any]:
+    """The report's size keys for one input."""
+    return {
+        "size_bytes": head.size_bytes,
+        "first_row_bytes": head.first_row_bytes,
+        "row_bytes": round(head.row_bytes),
+        "rows_measured": head.rows_measured,
+        "estimated_rows": estimate_rows(head.size_bytes, head.row_bytes),
+        "estimate_exact": head.exact,
+    }
+
+
 def inspect(  # pylint: disable=too-many-positional-arguments
     corpus: Optional[str] = None,
     seed: Optional[str] = None,
@@ -422,14 +513,13 @@ def inspect(  # pylint: disable=too-many-positional-arguments
     result: Dict[str, Any] = {"warnings": []}
     corpus_fields = []
     if corpus:
-        row, rb, size, uri = read_first_row(corpus, region, resolve_arn=resolve_arn)
+        head = read_head(corpus, region, resolve_arn=resolve_arn)
+        row = head.row
         corpus_fields = list(row)
         result["corpus"] = {
-            "uri": uri,
+            "uri": head.uri,
             "fields": corpus_fields,
-            "size_bytes": size,
-            "first_row_bytes": rb,
-            "estimated_rows": estimate_rows(size, rb),
+            **_size_fields(head),
             "proposed_text_fields": propose_text_fields(row),
             "has_id": "id" in row,
         }
@@ -452,17 +542,16 @@ def inspect(  # pylint: disable=too-many-positional-arguments
                 "scored against the corpus's eighth row"
             )
     if seed:
-        row, rb, size, uri = read_first_row(seed, region, resolve_arn=resolve_arn)
+        head = read_head(seed, region, resolve_arn=resolve_arn)
+        row = head.row
         labels = label_set_from_guidelines(guidelines_text or "")
         label_field = propose_label_field(row, corpus_fields, labels)
         shape = task_shape(row.get(label_field)) if label_field else None
         text_fields = propose_text_fields(row, exclude={label_field} if label_field else ())
         result["seed"] = {
-            "uri": uri,
+            "uri": head.uri,
             "fields": list(row),
-            "size_bytes": size,
-            "first_row_bytes": rb,
-            "estimated_rows": estimate_rows(size, rb),
+            **_size_fields(head),
             "proposed_label_field": label_field,
             "task_shape": shape,
             "proposed_text_fields": text_fields,

@@ -921,7 +921,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
 
     # The first row of the input: field names and a size estimate (the only corpus read).
     try:
-        first_row, first_bytes, size_bytes, _resolved_input = inspect_input.read_first_row(
+        first_row, row_bytes, size_bytes, _resolved_input = inspect_input.read_first_row(
             input_ref, region
         )
     except (OSError, ValueError) as e:
@@ -935,14 +935,23 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             f"(fields: {', '.join(first_row)}); a row missing a text field fails the job "
             "before any model call"
         )
-    estimated_rows = inspect_input.estimate_rows(size_bytes, first_bytes)
+    estimated_rows = inspect_input.estimate_rows(size_bytes, row_bytes)
     if estimated_rows and estimated_rows > backend.MAX_LABELING_ROWS:
         warnings.append(
             f"WARNING: --input is about {estimated_rows:,} rows by size; the job labels at "
             f"most {backend.MAX_LABELING_ROWS:,} and refuses a larger file at load "
-            "(overview.md, Limits). The count is an estimate from the file size and the "
-            "first row's length, so it is off when rows vary in length; the job counts the "
-            "rows exactly at load, before any model call."
+            "(overview.md, Limits). The count is an estimate: the file size over the mean "
+            f"row length in its first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
+            "it is off when later rows are longer or shorter; the job counts the rows "
+            "exactly at load, before any model call."
+        )
+    elif estimated_rows and 2 * estimated_rows > backend.MAX_LABELING_ROWS:
+        warnings.append(
+            f"WARNING: --input is about {estimated_rows:,} rows by size, within 2x of the "
+            f"{backend.MAX_LABELING_ROWS:,}-row cap. The count is an estimate from the mean "
+            f"row length in the first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
+            "the file can pass the cap if its later rows are shorter; the job then refuses "
+            "it at load, before any model call (overview.md, Limits)."
         )
 
     # The task, from the spec and the gold rows (eval, else demos) when not given.

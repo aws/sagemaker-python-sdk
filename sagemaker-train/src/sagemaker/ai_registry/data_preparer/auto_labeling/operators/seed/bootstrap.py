@@ -79,6 +79,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.cold_start
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.labels import (
     NO_MODEL_ANSWER,
     NOT_SCORED,
+    OVERLAY_CODE_SUFFIX,
     OVERLAY_GOLD_KEY,
     build_overlay,
     check_seed_append,
@@ -86,6 +87,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.labels imp
     fill_missing_ids,
     known_spot_check_path,
     merge_seed_labels,
+    overlay_code,
     overlay_handoff,
     overlay_seed_rows,
     review_verdict,
@@ -699,6 +701,11 @@ def _handoff_path(out_path: str) -> str:
     return stem + ".handoff.json"
 
 
+def _code_path(out_path: str) -> str:
+    stem = out_path[: -len(".jsonl")] if out_path.endswith(".jsonl") else out_path
+    return stem + OVERLAY_CODE_SUFFIX
+
+
 def write_overlay(
     seed_paths: Union[str, Sequence[str]],
     dataset_path: str,
@@ -717,7 +724,8 @@ def write_overlay(
     task's default, else the corpus run's gold column), and a later seed's row for an id
     wins. When the corpus run labeled eval rows that are not corpus rows, only the review
     fold's rows are overlaid (a warning says how many seed rows are left out). Writes the
-    overlay rows (:func:`build_overlay`) to ``out_path`` and the hand-off record beside it
+    overlay rows (:func:`build_overlay`) to ``out_path``, and beside it the job's code
+    (:func:`overlay_code`, ``overlay.transformer.py``) and the hand-off record
     (``overlay.handoff.json``). With ``review_path`` the rows people labeled are dropped
     from the review file and its side file, and the spot-check rows among them scored.
 
@@ -742,7 +750,8 @@ def write_overlay(
     Returns:
         :func:`build_overlay`'s report, with ``gold_fields`` (per seed file),
         ``seed_rows_left_out`` when rows were left out, the review fields with
-        ``review_path``, and ``handoff`` (the hand-off record's path).
+        ``review_path``, ``handoff`` (the hand-off record's path) and ``transformer``
+        (the job code's path).
 
     Raises:
         DataPreparerOperatorError: A seed, the deliverable record or the review file
@@ -791,18 +800,25 @@ def write_overlay(
         )
     try:
         handoff = overlay_handoff(
-            deliverable, out_path, pred_field, id_field, overlay_rows=len(rows)
+            deliverable,
+            out_path,
+            pred_field,
+            id_field,
+            overlay_rows=len(rows),
+            code_path=_code_path(out_path),
         )
     except DataPreparerOperatorError as e:
         raise DataPreparerOperatorError(f"{dataset_path}: {e}") from e
     if review_path:
         report.update(_drop_and_score_review(review_path, rows, id_field, pred_field))
     _write_jsonl_atomic(out_path, rows)
+    _write_text_atomic(handoff["TransformerCode"], overlay_code(pred_field, id_field))
     handoff_path = _handoff_path(out_path)
     with open(handoff_path, "w", encoding="utf-8") as fh:
         json.dump(handoff, fh, indent=2)
         fh.write("\n")
     report["handoff"] = handoff_path
+    report["transformer"] = handoff["TransformerCode"]
     return report
 
 
