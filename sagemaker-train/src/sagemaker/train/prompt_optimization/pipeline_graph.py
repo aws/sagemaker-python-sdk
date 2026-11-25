@@ -529,6 +529,11 @@ def eval_step(
         raise ValueError("[PySDK Error] the eval steps need evaluation_criteria (a criteria ARN)")
     if not ctx.eval_role_arn:
         raise ValueError("[PySDK Error] the eval steps need eval_role_arn (the eval job role)")
+    count = ctx.eval_sample_record_count
+    if count is not None and not 1 <= count <= 50:
+        raise ValueError(
+            "[PySDK Error] 'eval_sample_record_count' must be 1-50 or None; got %r." % (count,)
+        )
     evaluator = GenAIEvaluator(
         # The leaderboard shows the eval job's name as the row name.
         job_name=eval_job_base_name(ctx.run_id, name),
@@ -537,7 +542,8 @@ def eval_step(
         s3_output_path=output_path,
         mlflow_resource_arn=ctx.mlflow_resource_arn,
         judge_model=ctx.eval_judge_model,
-        sample_record_count=ctx.eval_sample_record_count,
+        # The held-out rows the eval scores at most.
+        sampling_config={"MaxRecords": count} if count is not None else None,
         # D1: only the caller's max_tokens / temperature; unset => model default.
         inference_params=eval_inference_params(ctx) or None,
         role=ctx.eval_role_arn,

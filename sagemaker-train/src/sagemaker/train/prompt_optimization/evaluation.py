@@ -314,17 +314,18 @@ class GenAIEvaluationJob:
         dataset: Dict[str, Any] = {
             "DataSource": {"S3DataSource": {"S3DataType": "S3Prefix", "S3Uri": self.dataset_s3uri}}
         }
-        if self.sample_record_count:
-            dataset["SampleRecordCount"] = self.sample_record_count
         out: Dict[str, Any] = {"S3OutputPath": self.output_s3}
         if self.mlflow_resource_arn:
             out["MlflowConfig"] = {"MlflowResourceArn": self.mlflow_resource_arn}
-        return {
+        config: Dict[str, Any] = {
             "EvaluationCandidate": candidate,
             "EvaluationMethod": method,
             "EvaluationDataset": dataset,
             "OutputDataConfig": out,
         }
+        if self.sample_record_count:
+            config["SamplingConfig"] = {"MaxRecords": self.sample_record_count}
+        return config
 
     def submit(self, name: Optional[str] = None) -> "GenAIEvaluationJob":
         self.job_name = name or "%s-%d-%s" % (

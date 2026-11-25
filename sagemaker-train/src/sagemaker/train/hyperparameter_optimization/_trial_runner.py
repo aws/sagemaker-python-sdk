@@ -246,7 +246,6 @@ class EvaluationSpec:
         role,
         objective_metric,
         maximize=True,
-        sample_record_count=None,
         judge_model=None,
         options=None,
     ):
@@ -257,6 +256,7 @@ class EvaluationSpec:
                 "to optimize, as it appears in the evaluation's scores"
             )
         self.evaluation_criteria = evaluation_criteria
+        #: None means the dataset the criteria names.
         self.dataset = dataset
         self.s3_output_path = s3_output_path
         self.region = region
@@ -267,8 +267,6 @@ class EvaluationSpec:
         #: Which direction is better. Not discoverable from the SDK, and it matters:
         #: a metric like Harmfulness must be minimized.
         self.maximize = maximize
-        #: None scores the whole dataset.
-        self.sample_record_count = sample_record_count
         #: Only for criteria that use a built-in LLM judge.
         self.judge_model = judge_model
         #: Other GenAIEvaluator fields, under their own names (see
@@ -288,7 +286,6 @@ class EvaluationSpec:
             role=resolved["eval_role_arn"],
             objective_metric=resolved["eval_objective_metric"],
             maximize=resolved["maximize"],
-            sample_record_count=resolved["eval_sample_record_count"],
             judge_model=resolved["eval_judge_model"],
             options=resolved.get("eval_options"),
         )
@@ -323,7 +320,6 @@ class EvaluationSpec:
             evaluation_criteria=self.evaluation_criteria,
             judge_model=self.judge_model,
             dataset=self.dataset,
-            sample_record_count=self.sample_record_count,
             s3_output_path=self.s3_output_path,
             accept_eula=accept_eula,
             job_name=job_name,
@@ -339,7 +335,6 @@ class EvaluationSpec:
         return {
             "evaluation_criteria": self.evaluation_criteria,
             "dataset": self.dataset,
-            "sample_record_count": self.sample_record_count,
             "judge_model": self.judge_model,
             "objective_metric": self.objective_metric,
             "maximize": self.maximize,
@@ -630,7 +625,7 @@ class TrialRunner:
         LOG.info(
             "evaluation validated: criteria %s on %s",
             self.evaluation.evaluation_criteria,
-            self.evaluation.dataset,
+            self.evaluation.dataset or "the criteria's dataset",
         )
         return document
 
@@ -1275,6 +1270,11 @@ class TrialRunner:
             tags=[
                 {"Key": SWEEP_ID_TAG, "Value": self.sweep_id},
                 {"Key": TRIAL_INDEX_TAG, "Value": str(trial_index)},
+                *(
+                    [{"Key": "sagemaker:project-id", "Value": self.project_id}]
+                    if self.project_id is not None
+                    else []
+                ),
                 *self.tags,
             ],
             mlflow_resource_arn=self.mlflow_app_arn,

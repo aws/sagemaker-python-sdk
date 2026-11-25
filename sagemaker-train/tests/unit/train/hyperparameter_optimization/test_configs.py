@@ -234,7 +234,7 @@ def test_config_round_trips_through_a_file(tmp_path):
         finetune=HyperparameterOptimizationRLVRConfig(
             **COMMON, custom_reward_function=REWARD_ARN, accept_eula=True
         ),
-        evaluation=_eval(sample_record_count=10),
+        evaluation=_eval(sampling_config={"MaxRecords": 10}),
         tags=[{"Key": "team", "Value": "support"}],
     )
     path = tmp_path / "sweep.json"

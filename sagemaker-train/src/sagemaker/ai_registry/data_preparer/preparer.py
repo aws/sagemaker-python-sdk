@@ -963,7 +963,7 @@ class DataPreparer(BaseModel):
         logger.info("Submitting %s job: %s", category.value, resolved_name)
 
         # SDG progress-tracking plumbing: extract the expected sample count and
-        # the configured S3OutputPath from the resolved payload. These are used
+        # the configured output location from the resolved payload. These are used
         # by Job.wait() to render a "Samples: X/Y" progress line in the Rich
         # status panel by polling S3 Select on the service-written JSONL.
         # DQ jobs track records evaluated via evaluated_data.jsonl.
@@ -975,6 +975,7 @@ class DataPreparer(BaseModel):
             if isinstance(gen_cfg.get("NumSamples"), int):
                 expected_samples = gen_cfg["NumSamples"]
             output_cfg = validated.get("OutputDataConfig") or {}
+            # S3OutputPath on the 2.0.0 schema; OutputS3Uri on a v1 pin.
             output_location = output_cfg.get("S3OutputPath") or output_cfg.get("OutputS3Uri")
             if isinstance(output_location, str):
                 progress_output_s3_uri = output_location

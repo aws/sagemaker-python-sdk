@@ -128,6 +128,29 @@ _WELL_KNOWN_FALLBACKS: Dict[str, Callable] = {
 }
 
 
+# The two spellings of the output-location property. They name the same concept, so the
+# well-known fallback fills at most one: S3OutputPath wherever the schema declares it
+# (SDG 2.0.0), OutputS3Uri only on legacy v1 schemas that lack it.
+_OUTPUT_LOCATION_PATHS = ("OutputDataConfig.S3OutputPath", "OutputDataConfig.OutputS3Uri")
+
+
+def _output_location_already_covered(
+    current_path: str, target: Dict[str, Any], properties: Dict[str, Any]
+) -> bool:
+    """Whether the output-location fallback for ``current_path`` must be skipped.
+
+    True when ``current_path`` is the legacy ``OutputS3Uri`` and the schema declares
+    ``S3OutputPath`` (which then takes the default), or when it is ``S3OutputPath`` and
+    the caller already set ``OutputS3Uri``. Without this, a request carrying
+    ``S3OutputPath`` also sent a defaulted ``OutputS3Uri``.
+    """
+    if current_path not in _OUTPUT_LOCATION_PATHS:
+        return False
+    if current_path.endswith("OutputS3Uri"):
+        return "S3OutputPath" in properties
+    return _resolve_existing(target, "OutputS3Uri") is not None
+
+
 def _resolve_existing(target: Dict[str, Any], prop_name: str) -> Any:
     """Return the user-supplied value for ``prop_name``.
 
@@ -374,6 +397,8 @@ class DataPreparerDefaults:
                 continue
 
             # Tier 3: well-known fallbacks (exact path match only)
+            if _output_location_already_covered(current_path, target, properties):
+                continue
             if current_path in _WELL_KNOWN_FALLBACKS and session is not None:
                 fallback_fn = _WELL_KNOWN_FALLBACKS[current_path]
                 value = fallback_fn(category, session, root_payload, config_mgr)

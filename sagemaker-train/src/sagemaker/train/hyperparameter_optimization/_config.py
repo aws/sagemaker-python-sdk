@@ -51,14 +51,11 @@ OBJECTIVE_SOURCES = ("eval_score", "ft_loss")
 EVAL_OPTION_KEYS = (
     "inference_params",
     "rag_configuration",
-    "kms_key_arn",
+    "sampling_config",
     "mlflow_resource_arn",
     "mlflow_experiment_name",
     "mlflow_run_name_prefix",
 )
-
-#: GenAIEvaluator's own cap on sample_record_count; null scores the whole dataset.
-MAX_EVAL_SAMPLE_RECORDS = 50
 
 #: Builtin judge prompts for rlaif_builtin, as canonical names. An offline copy of
 #: the recipe's judge_prompt_template enum.
@@ -338,9 +335,9 @@ SCHEMA = {
     # GenAIEvaluator inputs. The candidate (base model + the trial's model package),
     # role, region, endpoint and tags are set by the sweep, so they have no key here.
     "objective.eval.evaluation_criteria": _f(_STR, pattern=_CRITERIA_ARN),
-    "objective.eval.dataset": _f(_STR, pattern=_S3),
+    # Absent means the dataset the criteria names.
+    "objective.eval.dataset": _f(_STR, False, pattern=_S3),
     "objective.eval.s3_output_path": _f(_STR, pattern=_S3),
-    "objective.eval.sample_record_count": _f(_INT, False, min=1, max=MAX_EVAL_SAMPLE_RECORDS),
     # Only for criteria that use a built-in LLM judge.
     "objective.eval.judge_model": _f(_NSTR, False),
     # The role the evaluation jobs run as; absent means aws.role_arn.
@@ -348,7 +345,7 @@ SCHEMA = {
     # Passed on to GenAIEvaluator under the same names; it checks their values.
     "objective.eval.inference_params": _f(_SMAP, False),
     "objective.eval.rag_configuration": _f(_MAP, False),
-    "objective.eval.kms_key_arn": _f(_NSTR, False),
+    "objective.eval.sampling_config": _f(_MAP, False),
     # Absent means project.mlflow_app_arn.
     "objective.eval.mlflow_resource_arn": _f(
         _STR, False, pattern=r"arn:aws[a-z-]*:sagemaker:[a-z0-9-]+:\d{12}:mlflow-app/\S+"
@@ -611,7 +608,6 @@ def resolved(data):
             "eval_criteria": None,
             "eval_dataset": None,
             "eval_s3_output_path": None,
-            "eval_sample_record_count": None,
             "eval_judge_model": None,
             "eval_role_arn": None,
             "eval_options": None,
@@ -624,9 +620,8 @@ def resolved(data):
         out.update(
             {
                 "eval_criteria": ev["evaluation_criteria"],
-                "eval_dataset": ev["dataset"],
+                "eval_dataset": ev.get("dataset"),
                 "eval_s3_output_path": ev["s3_output_path"],
-                "eval_sample_record_count": ev.get("sample_record_count"),
                 "eval_judge_model": ev.get("judge_model"),
                 "eval_role_arn": ev.get("role") or data["aws"]["role_arn"],
                 # None when no option is set.

@@ -23,7 +23,7 @@ from sagemaker.train.hyperparameter_optimization import (
     _config,
     _manifest,
 )
-from sagemaker.train.hyperparameter_optimization._trial_runner import EvaluationSpec
+from sagemaker.train.hyperparameter_optimization._trial_runner import EvaluationSpec, TrialRunner
 
 from .helpers import ACCOUNT, MLFLOW_ARN, REGION, ROLE, aws_checks, evaluation, optimizer
 
@@ -86,7 +86,7 @@ def test_every_genai_evaluator_field_is_passed_on_or_set_by_the_sweep():
 
 
 def test_the_eval_fields_have_genai_evaluator_names_in_the_job_config():
-    named = {"evaluation_criteria", "dataset", "s3_output_path", "sample_record_count"}
+    named = {"evaluation_criteria", "dataset", "s3_output_path"}
     named |= {"judge_model", "role"}
     hpo_fields = set(HyperparameterOptimizationEvalConfig.model_fields) - HPO_ONLY
     assert hpo_fields == named | set(_config.EVAL_OPTION_KEYS)
@@ -107,13 +107,13 @@ def test_a_field_the_sweep_sets_is_refused(field):
 def test_the_options_reach_the_evaluation_job():
     document = _document(
         inference_params={"max_tokens": "4096"},
-        kms_key_arn="1234abcd-12ab-34cd-56ef-1234567890ab",
+        sampling_config={"MaxRecords": 50},
         mlflow_experiment_name="hpo-evals",
         mlflow_run_name_prefix="trial",
     )
     assert document["EvaluationCandidate"]["Models"][0]["InferenceParams"] == {"max_tokens": "4096"}
+    assert document["SamplingConfig"] == {"MaxRecords": 50}
     output = document["OutputDataConfig"]
-    assert output["KmsKeyArn"] == "1234abcd-12ab-34cd-56ef-1234567890ab"
     assert output["MlflowConfig"] == {
         "MlflowResourceArn": MLFLOW_ARN,
         "MlflowExperimentName": "hpo-evals",
@@ -149,6 +149,42 @@ def test_each_evaluation_job_carries_the_trials_tags_once():
         tags=tags,
     )
     assert evaluator.tags == tags
+
+
+def _trial_evaluator(project_id):
+    _, resolved = _resolved()
+    runner = TrialRunner(
+        sweep_id="test",
+        technique="sft",
+        base_model="huggingface-llm-qwen2-5-7b-instruct",
+        model_package_group="hpo-test",
+        training_dataset=resolved["training_dataset"],
+        s3_output_path=resolved["s3_output_path"],
+        role=ROLE,
+        sagemaker_session=None,
+        evaluation=EvaluationSpec.from_resolved(resolved, REGION),
+        accept_eula=True,
+        mlflow_app_arn=MLFLOW_ARN,
+        project_id=project_id,
+        tags=[{"Key": "team", "Value": "ml"}],
+    )
+    return runner._evaluator(PACKAGE, trial_index=1)  # pylint: disable=protected-access
+
+
+def test_each_evaluation_job_carries_the_sweeps_project_tag():
+    tags = _trial_evaluator(project_id="p-abc123").tags
+    assert tags == [
+        {"Key": "hpo:sweep-id", "Value": "test"},
+        {"Key": "hpo:trial-index", "Value": "1"},
+        {"Key": "sagemaker:project-id", "Value": "p-abc123"},
+        {"Key": "team", "Value": "ml"},
+    ]
+
+
+def test_an_evaluation_job_has_no_project_tag_without_a_project():
+    tags = _trial_evaluator(project_id=None).tags
+    assert all(tag["Key"] != "sagemaker:project-id" for tag in tags)
+    assert {"Key": "team", "Value": "ml"} in tags
 
 
 def test_an_evaluation_with_no_options_resolves_as_before():

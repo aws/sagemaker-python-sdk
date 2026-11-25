@@ -340,6 +340,23 @@ def test_eval_steps_need_criteria_and_role(session):
         _definition(_orch(), _ctx(evaluation_criteria=None), session)
 
 
+def test_eval_sample_record_count_is_sent_as_sampling_max_records(session):
+    _pipeline, definition = _definition(_orch(), _ctx(eval_sample_record_count=5), session)
+    for name in ("EvaluateInitial", "EvaluateOptimized"):
+        document = json.dumps(_steps(definition)[name]["Arguments"]["JobConfigDocument"])
+        assert '\\"SamplingConfig\\": {\\"MaxRecords\\": 5}' in document
+        assert "SampleRecordCount" not in document
+    _pipeline, definition = _definition(_orch(), _ctx(), session)
+    document = json.dumps(_steps(definition)["EvaluateInitial"]["Arguments"]["JobConfigDocument"])
+    assert "SamplingConfig" not in document
+
+
+@pytest.mark.parametrize("count", [0, 51])
+def test_eval_sample_record_count_is_1_to_50(session, count):
+    with pytest.raises(ValueError, match="'eval_sample_record_count' must be 1-50"):
+        _definition(_orch(), _ctx(eval_sample_record_count=count), session)
+
+
 # --- names ------------------------------------------------------------------ #
 
 

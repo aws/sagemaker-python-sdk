@@ -69,8 +69,6 @@ HUB_MODEL_ARN = (
     "meta-textgeneration-llama-3-2-1b-instruct"
 )
 MLFLOW_APP_ARN = "arn:aws:sagemaker:us-west-2:123456789012:mlflow-app/my-tracking-server"
-KMS_KEY_ARN = "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012"
-KMS_KEY_ID = "12345678-1234-1234-1234-123456789012"
 
 
 def _throttle_error():
@@ -156,13 +154,9 @@ class TestJobConfigContract:
         config = _make_evaluator().build_config()
         assert config["OutputDataConfig"] == {"S3OutputPath": OUTPUT}
 
-    def test_sample_record_count_is_omitted_when_unset(self):
-        dataset = _make_evaluator().build_config()["EvaluationDataset"]
-        assert "SampleRecordCount" not in dataset
-
-    def test_sample_record_count_is_included_when_set(self):
-        dataset = _make_evaluator(sample_record_count=7).build_config()["EvaluationDataset"]
-        assert dataset["SampleRecordCount"] == 7
+    def test_without_a_dataset_the_job_uses_the_criterias(self):
+        config = _make_evaluator(dataset=None).build_config()
+        assert set(config) == {"EvaluationCandidate", "EvaluationMethod", "OutputDataConfig"}
 
     def test_accept_eula_false_is_carried_through(self):
         config = _make_evaluator(accept_eula=False).build_config()
@@ -217,23 +211,6 @@ class TestValidation:
     def test_output_path_must_be_an_s3_uri(self):
         with pytest.raises(Exception, match="must be an s3:// URI"):
             _make_evaluator(s3_output_path="/local/path")
-
-    @pytest.mark.parametrize("bad", [0, 51, -1])
-    def test_sample_record_count_is_bounded_1_to_50(self, bad):
-        with pytest.raises(Exception, match="must be 1-50"):
-            _make_evaluator(sample_record_count=bad)
-
-    def test_sample_record_count_error_names_the_schema_version(self):
-        """The bound is a server constraint, so its error says where it came from."""
-        with pytest.raises(Exception, match="schema version 1.0.0"):
-            _make_evaluator(sample_record_count=51)
-
-    @pytest.mark.parametrize("good", [1, 25, 50])
-    def test_sample_record_count_accepts_the_bounds(self, good):
-        assert _make_evaluator(sample_record_count=good).sample_record_count == good
-
-    def test_sample_record_count_accepts_an_explicit_none(self):
-        assert _make_evaluator(sample_record_count=None).sample_record_count is None
 
     def test_empty_model_id_is_rejected(self):
         with pytest.raises(Exception, match="'model' is required"):
@@ -530,7 +507,7 @@ class TestInferenceProvider:
         with pytest.raises(Exception, match="'model' is required"):
             _make_evaluator(model=None)
 
-    @pytest.mark.parametrize("unserved", ["SAGEMAKER_LEGO", "BEDROCK_MANTLE", "bedrock"])
+    @pytest.mark.parametrize("unserved", ["BEDROCK_MANTLE", "bedrock"])
     def test_unserved_or_unknown_provider_is_rejected(self, unserved):
         with pytest.raises(Exception, match="'inference_provider' must be one of"):
             _make_evaluator(inference_provider=unserved)
@@ -679,39 +656,47 @@ class TestInferenceParams:
             _make_evaluator(inference_params=params)
 
 
-class TestKmsKeyArn:
-    """OutputDataConfig.KmsKeyArn passthrough, per GenAIEvaluation/1.0.0."""
-
-    def _output(self, **overrides):
-        return _make_evaluator(**overrides).build_config()["OutputDataConfig"]
+class TestSamplingConfig:
+    """SamplingConfig passthrough, per GenAIEvaluation/1.0.0."""
 
     def test_omitted_by_default(self):
-        output = self._output()
-        assert "KmsKeyArn" not in output
+        assert "SamplingConfig" not in _make_evaluator().build_config()
 
-    def test_key_arn_is_passed_through(self):
-        output = self._output(kms_key_arn=KMS_KEY_ARN)
-        assert output["KmsKeyArn"] == KMS_KEY_ARN
-        assert output["S3OutputPath"] == OUTPUT
+    @pytest.mark.parametrize(
+        "sampling",
+        [
+            {"MaxRecords": 50},
+            {"Percentage": 25},
+            {"Percentage": 100, "MaxRecords": 5000, "Strategy": "Deterministic"},
+        ],
+    )
+    def test_is_sent_as_given(self, sampling):
+        config = _make_evaluator(sampling_config=sampling).build_config()
+        assert config["SamplingConfig"] == sampling
 
-    def test_bare_key_id_is_accepted(self):
-        output = self._output(kms_key_arn=KMS_KEY_ID)
-        assert output["KmsKeyArn"] == KMS_KEY_ID
+    @pytest.mark.parametrize(
+        "sampling, message",
+        [
+            ({}, "needs 'Percentage', 'MaxRecords' or both"),
+            ({"Strategy": "Deterministic"}, "needs 'Percentage', 'MaxRecords' or both"),
+            ({"MaxRecords": 0}, "MaxRecords' must be an integer 1-5000"),
+            ({"MaxRecords": 5001}, "MaxRecords' must be an integer 1-5000"),
+            ({"MaxRecords": True}, "MaxRecords' must be an integer 1-5000"),
+            ({"Percentage": 0.01}, "Percentage' must be a percent"),
+            ({"Percentage": 101}, "Percentage' must be a percent"),
+            ({"MaxRecords": 5, "Strategy": "Random"}, "Strategy' must be one of Deterministic"),
+            ({"MaxRecords": 5, "Rate": 0.5}, "unknown keys 'Rate'"),
+        ],
+    )
+    def test_invalid_values_are_rejected(self, sampling, message):
+        with pytest.raises(ValueError, match=message):
+            _make_evaluator(sampling_config=sampling)
 
-    def test_coexists_with_mlflow(self):
-        output = self._output(
-            kms_key_arn=KMS_KEY_ARN, mlflow_resource_arn=MLFLOW_APP_ARN
-        )
-        assert output["KmsKeyArn"] == KMS_KEY_ARN
-        assert output["MlflowConfig"] == {"MlflowResourceArn": MLFLOW_APP_ARN}
-
-    def test_malformed_value_is_rejected(self):
-        with pytest.raises(ValueError, match="must be a KMS key ARN"):
-            _make_evaluator(kms_key_arn="not-a-key")
-
-    def test_non_kms_arn_is_rejected(self):
-        with pytest.raises(ValueError, match="must be a KMS key ARN"):
-            _make_evaluator(kms_key_arn=MODEL_PACKAGE_ARN)
+    def test_a_later_change_to_the_callers_dict_is_not_sent(self):
+        sampling = {"MaxRecords": 5}
+        evaluator = _make_evaluator(sampling_config=sampling)
+        sampling["MaxRecords"] = 9999
+        assert evaluator.build_config()["SamplingConfig"] == {"MaxRecords": 5}
 
 
 KNOWLEDGE_BASE_ID = "KB12345678"
@@ -997,7 +982,7 @@ class TestSubmission:
     """evaluate() must send the CreateJob envelope the unified API expects."""
 
     def test_create_job_request_shape(self):
-        evaluator = _make_evaluator(sample_record_count=5)
+        evaluator = _make_evaluator()
         client = MagicMock()
         client.create_job.return_value = {"JobArn": JOB_ARN}
 
@@ -2321,7 +2306,7 @@ class TestDirectSubmissionIsUnchanged:
 
     def test_document_is_byte_identical_to_a_plain_json_dumps(self):
         """The encoder must be transparent when no pipeline variable is present."""
-        evaluator = _make_evaluator(sample_record_count=5)
+        evaluator = _make_evaluator()
         client = MagicMock()
         client.create_job.return_value = {"JobArn": JOB_ARN}
 

@@ -221,7 +221,7 @@ def test_genai_evaluator_candidate_by_scorer(candidate, scorer):
         s3_output_path=shared["OUTPUT"],
         role=shared["ROLE"],
         accept_eula=True,
-        sample_record_count=3,
+        sampling_config={"MaxRecords": 3},
         job_name="integ-%s-%s" % (candidate, scorer),
         region=region,
         endpoint_url=os.environ.get(_PREFIX + "ENDPOINT_URL") or None,

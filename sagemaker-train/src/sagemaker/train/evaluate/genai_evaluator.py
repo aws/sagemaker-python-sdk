@@ -72,8 +72,8 @@ _MAX_JOB_NAME_BASE_LENGTH = _MAX_JOB_NAME_LENGTH - _JOB_NAME_SUFFIX_LENGTH
 _INFERENCE_PROFILE_PREFIXES = ("us.", "global.", "eu.", "apac.")
 
 # InferenceProvider values the service serves for this category. The schema
-# enum also defines BEDROCK_MANTLE and SAGEMAKER_LEGO, but neither is served, so
-# a candidate naming one is rejected here rather than failing the job later.
+# enum also defines BEDROCK_MANTLE, which is not served, so a candidate naming
+# it is rejected here rather than failing the job later.
 _INFERENCE_PROVIDER_BEDROCK = "BEDROCK"
 _INFERENCE_PROVIDER_SAGEMAKER = "SAGEMAKER"
 _SUPPORTED_INFERENCE_PROVIDERS = (_INFERENCE_PROVIDER_BEDROCK, _INFERENCE_PROVIDER_SAGEMAKER)
@@ -95,16 +95,6 @@ _MLFLOW_APP_ARN_RE = re.compile(
 _MLFLOW_NAME_RE = re.compile(r"^[-A-Za-z0-9_]+$")
 _MLFLOW_NAME_MAX_LENGTH = 256
 
-# OutputDataConfig.KmsKeyArn accepts either a full KMS key ARN or a bare key id
-# (incl. multi-Region "mrk-" forms). SOURCE: the GenAIEvaluation JobConfigSchema
-# version 1.0.0 OutputDataConfig.KmsKeyArn pattern.
-_KMS_KEY_ARN_RE = re.compile(
-    r"^(arn:aws[a-z\-]*:kms:[a-z0-9\-]+:[0-9]{12}:key/(mrk-)?[a-f0-9\-]+"
-    r"|mrk-[a-f0-9]{32}"
-    r"|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$"
-)
-_KMS_KEY_ARN_MAX_LENGTH = 2048
-
 # Models[].InferenceParams is a flat string->string map (temperature, top_p,
 # max_tokens, ...). SOURCE: the GenAIEvaluation JobConfigSchema version 1.0.0
 # Models[].InferenceParams: keys match this grammar, values are strings, and at
@@ -114,14 +104,6 @@ _KMS_KEY_ARN_MAX_LENGTH = 2048
 _INFERENCE_PARAM_NAME_RE = re.compile(r"^[-a-zA-Z0-9_]+$")
 _INFERENCE_PARAM_VALUE_MAX_LENGTH = 256
 _INFERENCE_PARAMS_MAX_PROPERTIES = 50
-
-# SampleRecordCount bounds. SOURCE: the GenAIEvaluation JobConfigSchema version
-# 1.0.0 range constraint - the only server limit this module still duplicates.
-# If the service raises the cap in a later schema version, this pair is what
-# rejects the newly-legal value, so change it here when the schema moves.
-_SAMPLE_RECORD_COUNT_SCHEMA_VERSION = "1.0.0"
-_SAMPLE_RECORD_COUNT_MIN = 1
-_SAMPLE_RECORD_COUNT_MAX = 50
 
 # EvaluationCandidate.RagConfiguration. SOURCE: the GenAIEvaluation
 # JobConfigSchema version 1.0.0 RagConfiguration definition. Every level sets
@@ -148,6 +130,16 @@ _RAG_PROMPT_TEMPLATE_ARN_RE = re.compile(
 )
 _RAG_NUMBER_OF_RESULTS_MIN = 1
 _RAG_NUMBER_OF_RESULTS_MAX = 100
+
+# SamplingConfig. SOURCE: the GenAIEvaluation JobConfigSchema version 1.0.0
+# SamplingConfig definition: these keys only, and at least one of Percentage or
+# MaxRecords.
+_SAMPLING_CONFIG_KEYS = frozenset({"Percentage", "MaxRecords", "Strategy"})
+_SAMPLING_STRATEGIES = ("Deterministic",)
+_SAMPLING_MAX_RECORDS_MAX = 5000
+# Percentage is a percent: above this minimum (exclusive) and at most the maximum.
+_SAMPLING_PERCENTAGE_MIN = 0.01
+_SAMPLING_PERCENTAGE_MAX = 100
 
 # A job writes its metrics to "<output prefix>/run-<id>/eval_results/_scores.json".
 # Anchored on purpose: matching a bare "eval_results/_scores.json" suffix
@@ -416,6 +408,44 @@ def _check_rag_configuration(value: Dict[str, Any]) -> Dict[str, Any]:
                 "Omit it to use the service's default template." % (prompt_template_arn,)
             )
 
+    return value
+
+
+def _check_sampling_config(value: Dict[str, Any]) -> Dict[str, Any]:
+    """Check a ``SamplingConfig`` block against the GenAIEvaluation 1.0.0 schema."""
+    _require_known_keys("sampling_config", value, _SAMPLING_CONFIG_KEYS)
+    if "Percentage" not in value and "MaxRecords" not in value:
+        raise ValueError(
+            "[PySDK Error] 'sampling_config' needs 'Percentage', 'MaxRecords' or both."
+        )
+    if "Percentage" in value:
+        percentage = value["Percentage"]
+        if (
+            isinstance(percentage, bool)
+            or not isinstance(percentage, (int, float))
+            or not _SAMPLING_PERCENTAGE_MIN < percentage <= _SAMPLING_PERCENTAGE_MAX
+        ):
+            raise ValueError(
+                "[PySDK Error] 'sampling_config.Percentage' must be a percent greater "
+                "than %s and at most %s; got %r."
+                % (_SAMPLING_PERCENTAGE_MIN, _SAMPLING_PERCENTAGE_MAX, percentage)
+            )
+    if "MaxRecords" in value:
+        max_records = value["MaxRecords"]
+        if (
+            isinstance(max_records, bool)
+            or not isinstance(max_records, int)
+            or not 1 <= max_records <= _SAMPLING_MAX_RECORDS_MAX
+        ):
+            raise ValueError(
+                "[PySDK Error] 'sampling_config.MaxRecords' must be an integer 1-%d; got %r."
+                % (_SAMPLING_MAX_RECORDS_MAX, max_records)
+            )
+    if "Strategy" in value and value["Strategy"] not in _SAMPLING_STRATEGIES:
+        raise ValueError(
+            "[PySDK Error] 'sampling_config.Strategy' must be one of %s; got %r."
+            % ("/".join(_SAMPLING_STRATEGIES), value["Strategy"])
+        )
     return value
 
 
@@ -746,6 +776,11 @@ class GenAIEvaluator(BaseModel):
     evaluation, or a custom scorer Lambda - and the job writes ``_scores.json``
     to S3, plus a per-row verdict against the criteria's expression.
 
+    The ``EvaluationCriteria`` also names the dataset the job runs on: an
+    EvaluationCriteria v0.1.0 document's ``PublicBenchmark.Dataset`` or
+    ``CustomBenchmark.Dataset``, as an ``S3Uri`` or a Hub ``DatasetArn``.
+    ``dataset``, when set, overrides it.
+
     The candidate is named one of four ways:
 
     * ``inference_provider="BEDROCK"`` (the default) with ``model`` - a
@@ -795,7 +830,9 @@ class GenAIEvaluator(BaseModel):
             ``ModelIdentity.InferenceComponentName``; not live-tested). May be a
             pipeline variable.
         evaluation_criteria (str): Hub-content ARN of the authored
-            ``EvaluationCriteria``.
+            ``EvaluationCriteria``. Its ``PublicBenchmark.Dataset`` or
+            ``CustomBenchmark.Dataset`` names the dataset the job evaluates on
+            when ``dataset`` is unset.
         judge_model (Optional[str]): Bedrock model id the LLM-as-judge grades
             with, e.g. ``"us.meta.llama3-3-70b-instruct-v1:0"``. Sent as
             ``EvaluationMethod.JudgeModelConfig``, which is where the evaluation
@@ -839,6 +876,12 @@ class GenAIEvaluator(BaseModel):
             prompt ARN, also ``bedrock:GetPrompt``, plus ``kms:Decrypt`` for a
             prompt encrypted with a customer managed key. The job's role needs
             ``bedrock:Retrieve`` on the Knowledge Base.
+        sampling_config (Optional[Dict[str, Any]]): How many records the job
+            scores, in the API's ``SamplingConfig`` shape: ``Percentage`` (the
+            percent of records, greater than 0.01 and at most 100), ``MaxRecords``
+            (1-5000, applied after ``Percentage``), or both, and optionally
+            ``Strategy`` (``"Deterministic"``). Sent as ``SamplingConfig``; when
+            unset, none is sent.
         mlflow_resource_arn (Optional[str]): ``mlflow-app`` ARN of a SageMaker
             managed MLflow resource. When set, results are recorded to that
             MLflow resource in addition to ``s3_output_path``; when unset, the
@@ -850,13 +893,10 @@ class GenAIEvaluator(BaseModel):
             job creates - a job can evaluate several candidates, each getting
             its own run. Requires ``mlflow_resource_arn``. Same grammar as
             ``mlflow_experiment_name``.
-        kms_key_arn (Optional[str]): KMS key that encrypts the job's output
-            artifacts at rest. Accepts a KMS key ARN
-            (``arn:aws:kms:<region>:<account>:key/<key-id>``) or a bare key id.
-            Sent as ``OutputDataConfig.KmsKeyArn``; when unset, SageMaker uses
-            the default encryption for the bucket.
-        dataset (StrPipeVar): ``s3://`` URI of the evaluation dataset - an object or
-            a prefix - in the format the criteria's scorer reads.
+        dataset (Optional[StrPipeVar]): ``s3://`` URI of the evaluation dataset -
+            an object or a prefix - in the format the criteria's scorers read.
+            When set, the job evaluates on it instead of the dataset the criteria
+            names. Sent as ``EvaluationDataset``. May be a pipeline variable.
         s3_output_path (StrPipeVar): ``s3://`` prefix for
             job output, on an SSE-S3 bucket. Under a ``PipelineSession`` this may
             be a pipeline variable, a ``ParameterString`` say. ``JobStep``
@@ -865,8 +905,6 @@ class GenAIEvaluator(BaseModel):
             kept, so pass a prefix without one.
         accept_eula (bool): EULA acceptance for the candidate model. Required -
             there is no default, because acceptance belongs to the caller.
-        sample_record_count (Optional[int]): Read only this many records, 1-50.
-            ``None`` reads the whole dataset.
         job_name (Optional[str]): Base name for the job, matching
             ``^[a-zA-Z0-9](-*[a-zA-Z0-9])*$``. Every :meth:`evaluate` call
             appends its own unique suffix, so a retry cannot collide with the
@@ -893,16 +931,15 @@ class GenAIEvaluator(BaseModel):
                 GENAI_EVALUATION_BETA_ENDPOINT_URL,
             )
 
+            # The criteria names the dataset (CustomBenchmark.Dataset.S3Uri, say).
             evaluator = GenAIEvaluator(
                 model="us.anthropic.claude-3-5-sonnet-20241022-v2:0",
                 evaluation_criteria=(
                     "arn:aws:sagemaker:us-west-2:123456789012:hub-content/"
                     "MyHub/JsonDoc/accuracy-bar/1.0.0"
                 ),
-                dataset="s3://my-bucket/benchmarks/",
                 s3_output_path="s3://my-bucket/eval-output/",
                 accept_eula=True,
-                sample_record_count=5,
                 region="us-west-2",
                 endpoint_url=GENAI_EVALUATION_BETA_ENDPOINT_URL,
             )
@@ -952,6 +989,13 @@ class GenAIEvaluator(BaseModel):
             "RagConfiguration shape; sent as EvaluationCandidate.RagConfiguration."
         ),
     )
+    sampling_config: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "How many records the job scores, in the API's SamplingConfig shape "
+            "(Percentage, MaxRecords, Strategy); sent as SamplingConfig."
+        ),
+    )
     mlflow_resource_arn: Optional[str] = Field(
         default=None,
         description=(
@@ -967,24 +1011,18 @@ class GenAIEvaluator(BaseModel):
         default=None,
         description="Prefix for each MLflow run this job creates; requires mlflow_resource_arn.",
     )
-    kms_key_arn: Optional[str] = Field(
+    dataset: Optional[StrPipeVar] = Field(
         default=None,
         description=(
-            "KMS key used to encrypt the output artifacts at rest. Accepts a KMS "
-            "key ARN or a bare key id; sent as OutputDataConfig.KmsKeyArn."
+            "s3:// URI of the evaluation dataset, overriding the criteria's, or a "
+            "pipeline variable."
         ),
-    )
-    dataset: StrPipeVar = Field(
-        ..., description="s3:// URI of the evaluation dataset, or a pipeline variable."
     )
     s3_output_path: StrPipeVar = Field(
         ...,
         description="s3:// output prefix on an SSE-S3 bucket, or a pipeline variable.",
     )
     accept_eula: bool = Field(..., description="EULA acceptance; required, no default.")
-    sample_record_count: Optional[int] = Field(
-        default=None, description="Read only this many records, 1-50."
-    )
     job_name: Optional[str] = Field(
         default=None, description="Base job name; evaluate() appends a unique suffix."
     )
@@ -1042,8 +1080,8 @@ class GenAIEvaluator(BaseModel):
         if v not in _SUPPORTED_INFERENCE_PROVIDERS:
             raise ValueError(
                 "[PySDK Error] 'inference_provider' must be one of %s; got %r. "
-                "BEDROCK_MANTLE and SAGEMAKER_LEGO are defined by the schema but "
-                "not served for this job category."
+                "BEDROCK_MANTLE is defined by the schema but not served for this "
+                "job category."
                 % ("/".join(_SUPPORTED_INFERENCE_PROVIDERS), v)
             )
         return v
@@ -1118,17 +1156,11 @@ class GenAIEvaluator(BaseModel):
         # objects cannot reach build_config() without being validated.
         return _check_rag_configuration(copy.deepcopy(v))
 
-    @validator("kms_key_arn")
-    def _validate_kms_key_arn(cls, v):
+    @validator("sampling_config")
+    def _validate_sampling_config(cls, v):
         if v is None:
             return v
-        if len(v) > _KMS_KEY_ARN_MAX_LENGTH or not _KMS_KEY_ARN_RE.match(v):
-            raise ValueError(
-                "[PySDK Error] 'kms_key_arn' must be a KMS key ARN "
-                "(arn:aws:kms:<region>:<account>:key/<key-id>) or a bare key id; "
-                "got %r." % v
-            )
-        return v
+        return _check_sampling_config(dict(v))
 
     @root_validator(skip_on_failure=True)
     def _validate_model_identity(cls, values):
@@ -1230,7 +1262,7 @@ class GenAIEvaluator(BaseModel):
     @validator("dataset")
     def _validate_dataset(cls, v):
         # A pipeline variable has no value until execution; CreateJob validates it then.
-        if isinstance(v, PipelineVariable):
+        if v is None or isinstance(v, PipelineVariable):
             return v
         if not v.startswith("s3://"):
             raise ValueError(
@@ -1246,23 +1278,6 @@ class GenAIEvaluator(BaseModel):
         if not v.startswith("s3://"):
             raise ValueError(
                 "[PySDK Error] 's3_output_path' must be an s3:// URI, got: %r" % v
-            )
-        return v
-
-    @validator("sample_record_count")
-    def _validate_sample_record_count(cls, v):
-        if v is None:
-            return None
-        if not _SAMPLE_RECORD_COUNT_MIN <= v <= _SAMPLE_RECORD_COUNT_MAX:
-            raise ValueError(
-                "[PySDK Error] 'sample_record_count' must be %d-%d or None (schema "
-                "version %s); got %s."
-                % (
-                    _SAMPLE_RECORD_COUNT_MIN,
-                    _SAMPLE_RECORD_COUNT_MAX,
-                    _SAMPLE_RECORD_COUNT_SCHEMA_VERSION,
-                    v,
-                )
             )
         return v
 
@@ -1352,14 +1367,6 @@ class GenAIEvaluator(BaseModel):
         ``CreateJob``; the field validators above cover the constraints that are
         cheap to check locally.
         """
-        dataset: Dict[str, Any] = {
-            "DataSource": {
-                "S3DataSource": {"S3DataType": "S3Prefix", "S3Uri": self.dataset}
-            }
-        }
-        if self.sample_record_count is not None:
-            dataset["SampleRecordCount"] = self.sample_record_count
-
         evaluation_method: Dict[str, Any] = {"EvaluationCriteria": self.evaluation_criteria}
         # An empty judge is treated as unset, so a caller templating the value
         # in does not send a blank ModelId the service would reject.
@@ -1369,8 +1376,8 @@ class GenAIEvaluator(BaseModel):
             }
 
         model_entry: Dict[str, Any] = {
-            # Always explicit: the schema default is
-            # SAGEMAKER_LEGO, which routes at the wrong runtime.
+            # Always explicit, so the document names the provider the
+            # validators checked rather than relying on the schema default.
             "InferenceProvider": self.inference_provider,
             "ModelIdentity": self._model_identity(),
         }
@@ -1389,12 +1396,21 @@ class GenAIEvaluator(BaseModel):
         if self.rag_configuration is not None:
             candidate["RagConfiguration"] = copy.deepcopy(self.rag_configuration)
 
-        return {
+        config: Dict[str, Any] = {
             "EvaluationCandidate": candidate,
             "EvaluationMethod": evaluation_method,
-            "EvaluationDataset": dataset,
-            "OutputDataConfig": self._output_data_config(),
         }
+        # Omitted when unset, so the job evaluates on the dataset the criteria names.
+        if self.dataset is not None:
+            config["EvaluationDataset"] = {
+                "DataSource": {
+                    "S3DataSource": {"S3DataType": "S3Prefix", "S3Uri": self.dataset}
+                }
+            }
+        config["OutputDataConfig"] = self._output_data_config()
+        if self.sampling_config is not None:
+            config["SamplingConfig"] = dict(self.sampling_config)
+        return config
 
     def _output_data_config(self) -> Dict[str, Any]:
         """Build OutputDataConfig, adding MlflowConfig only when configured.
@@ -1404,8 +1420,6 @@ class GenAIEvaluator(BaseModel):
         rather than sending an empty object the server would reject.
         """
         output: Dict[str, Any] = {"S3OutputPath": self.s3_output_path}
-        if self.kms_key_arn:
-            output["KmsKeyArn"] = self.kms_key_arn
         if self.mlflow_resource_arn:
             mlflow: Dict[str, Any] = {"MlflowResourceArn": self.mlflow_resource_arn}
             if self.mlflow_experiment_name:
@@ -1555,7 +1569,7 @@ class GenAIEvaluator(BaseModel):
             print("  Knowledge base : %s" % rag.get("KnowledgeBaseId", "-"))
             print("  Results/row    : %s" % vector_search.get("NumberOfResults", "service default"))
             print("  RAG template   : %s" % rag.get("PromptTemplateArn", "service default"))
-        print("  Dataset        : %s" % self.dataset)
+        print("  Dataset        : %s" % (self.dataset or "the criteria's"))
         print("  Output         : %s" % resolved_output_path)
         print("  Region         : %s" % (region or "-"))
         print("  Endpoint       : %s" % (self.endpoint_url or "default"))

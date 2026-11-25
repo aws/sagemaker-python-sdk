@@ -138,7 +138,7 @@ def final_report(manifest, n_trials, maximize=True, evaluation=None):
         pinned = evaluation.fingerprint()
         described = ", ".join(
             f"{name}={pinned[name]}"
-            for name in ("dataset", "sample_record_count", "judge_model", "inference_params")
+            for name in ("dataset", "judge_model", "inference_params")
             if pinned.get(name) is not None
         )
         lines.append(
@@ -891,7 +891,7 @@ def main():  # pylint: disable=too-many-statements
     # Pinned for the whole sweep; only the model under test changes between trials.
     # Each trial runs one GenAIEvaluation job on its own model package, scored by the
     # evaluation criteria: the ARN of a registered criteria document. The rest of the
-    # evaluation (dataset, rows, judge, role, direction and the GenAIEvaluator
+    # evaluation (dataset, judge, role, direction and the GenAIEvaluator
     # options) is read by EvaluationSpec.from_resolved below, the same call
     # HyperparameterOptimizer.validate() makes, so both build the same evaluation.
     #

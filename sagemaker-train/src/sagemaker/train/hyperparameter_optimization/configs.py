@@ -313,19 +313,19 @@ class HyperparameterOptimizationEvalConfig(_ConfigBlock):
         evaluation_criteria (str): The criteria's SageMaker Hub ARN, in the form
             ``arn:aws:sagemaker:<region>:<account>:hub-content/<hub>/JsonDoc/<name>/<version>``,
             in the sweep's own account.
-        dataset (str): An S3 URI for the evaluation dataset.
+        dataset (Optional[str]): An S3 URI for the evaluation dataset. Not set means
+            the dataset the criteria names.
         s3_output_path (str): An S3 URI for the evaluation output.
         objective_metric (str): The metric, from the evaluation's scores, that ranks
             trials.
         maximize (bool): ``True`` when a higher ``objective_metric`` is better.
-        sample_record_count (Optional[int]): Records to score, 1 to 50. Not set
-            scores the whole dataset.
         judge_model (Optional[str]): The judge model, for criteria that use one.
         inference_params (Optional[Dict[str, str]]): Inference parameters for each
             tuned model while it is evaluated, such as ``{"max_tokens": "4096"}``.
         rag_configuration (Optional[Dict[str, Any]]): Retrieval from an Amazon
             Bedrock Knowledge Base for each tuned model while it is evaluated.
-        kms_key_arn (Optional[str]): The KMS key that encrypts the evaluation output.
+        sampling_config (Optional[Dict[str, Any]]): How many records each evaluation
+            scores, such as ``{"MaxRecords": 50}``.
         mlflow_resource_arn (Optional[str]): The MLflow app the evaluations log to.
             Not set means the sweep's MLflow app.
         mlflow_experiment_name (Optional[str]): The MLflow experiment the evaluations
@@ -337,15 +337,14 @@ class HyperparameterOptimizationEvalConfig(_ConfigBlock):
     """
 
     evaluation_criteria: StrictStr
-    dataset: StrictStr
+    dataset: Optional[StrictStr] = None
     s3_output_path: StrictStr
     objective_metric: StrictStr
     maximize: StrictBool
-    sample_record_count: Optional[StrictInt] = None
     judge_model: Optional[StrictStr] = None
     inference_params: Optional[Dict[StrictStr, StrictStr]] = None
     rag_configuration: Optional[Dict[StrictStr, Any]] = None
-    kms_key_arn: Optional[StrictStr] = None
+    sampling_config: Optional[Dict[StrictStr, Any]] = None
     mlflow_resource_arn: Optional[StrictStr] = None
     mlflow_experiment_name: Optional[StrictStr] = None
     mlflow_run_name_prefix: Optional[StrictStr] = None

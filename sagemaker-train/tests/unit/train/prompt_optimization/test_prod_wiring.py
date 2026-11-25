@@ -70,6 +70,21 @@ def test_step_environment_prefers_the_explicit_plane(monkeypatch):
     assert step_environment("us-west-2", PLANE)["AWS_ENDPOINT_URL_SAGEMAKER"] == PLANE
 
 
+def test_eval_job_sends_sample_record_count_as_sampling_max_records():
+    job = GenAIEvaluationJob(
+        role_arn="r",
+        criteria_arn="c",
+        dataset_s3uri="s3://b/d.jsonl",
+        output_s3_base="s3://b/out",
+        endpoint_arn=ENDPOINT_ARN,
+        sample_record_count=3,
+    )
+    job.output_s3 = "s3://b/out/j"
+    config = job.build_config()
+    assert config["SamplingConfig"] == {"MaxRecords": 3}
+    assert "SampleRecordCount" not in config["EvaluationDataset"]
+
+
 def test_eval_job_uses_the_default_sagemaker_client():
     job = GenAIEvaluationJob(
         role_arn="r",
