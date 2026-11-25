@@ -233,7 +233,8 @@ class StubLambdaDeployer(LambdaDeployer):
 
 class BedrockLambdaDeployer(LambdaDeployer):
     """Real deployer: zip the single-file source, CreateFunction (or update an
-    owned one), scope a bedrock-only invoke permission, and wait for readiness.
+    owned one) and wait for readiness. It sets no resource policy on the function:
+    APO invokes the grader with the caller's own permissions.
     """
 
     owned = True
@@ -334,23 +335,13 @@ class BedrockLambdaDeployer(LambdaDeployer):
             time.sleep(2)
         else:
             raise TimeoutError("[PySDK Error] Lambda %s not ready in time" % function_name)
-        # Confused-deputy guard: only this account may invoke the grader through Bedrock.
-        # SourceAccount only, as in the deploy that live APO runs used: APO
-        # invokes the grader from its own service context, and no doc names the ARN it
-        # would present, so a SourceArn condition could deny every scoring call.
-        # The managed policy pins lambda:Principal to bedrock.amazonaws.com but cannot
-        # condition on the source (Lambda has no key for it), so this call is the only
-        # place the source restriction is set.
-        try:
-            lam.add_permission(
-                FunctionName=function_name,
-                StatementId="apo-bedrock-invoke",
-                Action="lambda:InvokeFunction",
-                Principal="bedrock.amazonaws.com",
-                SourceAccount=account,
-            )
-        except lam.exceptions.ResourceConflictException:
-            pass
+        # No resource policy is set on the grader. APO invokes it with the CALLER's
+        # permissions (a forwarded access session: lambda:InvokeFunction and
+        # lambda:GetFunction on the function, which MCCA grants on *SageMaker* names),
+        # not as the bedrock.amazonaws.com service principal; verified live against a
+        # grader with no resource policy. The managed policy therefore grants no
+        # lambda:AddPermission, and a caller in another account cannot reach the grader
+        # through Bedrock because Bedrock only ever carries that caller's own identity.
         _logger.info("grader: deployed wrapper Lambda %s", arn)
         return arn
 

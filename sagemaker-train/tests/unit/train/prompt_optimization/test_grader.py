@@ -385,7 +385,19 @@ def test_a_new_grader_is_created_with_the_pinned_marker_and_only_policy_keys():
         "sagemaker:project-id": "p",
     }
     assert lam.created["FunctionName"] == FN and lam.created["Role"] == ROLE_FIRST
-    assert "add_permission" in lam.calls
+
+
+def test_the_deployer_sets_no_resource_policy_on_the_grader():
+    """APO invokes the grader with the caller's permissions (lambda:InvokeFunction /
+    GetFunction from MCCA), not as the bedrock.amazonaws.com service principal, and the
+    managed policy grants no lambda:AddPermission: a deploy must not call it, on a new
+    function or on a reused one."""
+    created = _CreatingLambda()
+    _deploy(created, ROLE_FIRST, HASH_TAGS)
+    assert "add_permission" not in created.calls
+    reused = _FakeLambda(role=ROLE_FIRST)
+    _deploy(reused, ROLE_FIRST, HASH_TAGS)
+    assert "add_permission" not in reused.calls
 
 
 def test_a_lambda_role_outside_the_policys_pass_role_scope_warns_at_construction():
