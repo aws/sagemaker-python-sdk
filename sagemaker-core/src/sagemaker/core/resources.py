@@ -4564,6 +4564,7 @@ class Candidate(Base):
                     error_code = e.response['Error']['Code']
                 ```
             ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
             ResourceNotFound: Resource being access is not found.
             ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
             LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
@@ -20024,7 +20025,7 @@ class Leaderboard(Base):
                     error_code = e.response['Error']['Code']
                 ```
             ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
-            ResourceAlreadyExists
+            ResourceAlreadyExists: The resource that you are trying to create already exists. Use a different resource name, or delete the existing resource before retrying.
             ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
             ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
             LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
@@ -20166,6 +20167,7 @@ class Leaderboard(Base):
                     error_message = e.response['Error']['Message']
                     error_code = e.response['Error']['Code']
                 ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
             ResourceNotFound: Resource being access is not found.
         """
 
@@ -20181,6 +20183,38 @@ class Leaderboard(Base):
         client.delete_leaderboard(**operation_input_args)
 
         logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["Leaderboard"]:
+        """
+        Get all Leaderboard resources.
+
+        Parameters:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed Leaderboard resources.
+
+        """
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_leaderboards",
+            summaries_key="Items",
+            summary_name="LeaderboardSummary",
+            resource_cls=Leaderboard,
+        )
 
 
 class LineageGroup(Base):

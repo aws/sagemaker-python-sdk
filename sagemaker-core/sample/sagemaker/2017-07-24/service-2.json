@@ -30,6 +30,30 @@
       ],
       "documentation":"<p>Creates an <i>association</i> between the source and the destination. A source can be associated with multiple destinations, and a destination can be associated with multiple sources. An association is a lineage tracking entity. For more information, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/lineage-tracking.html\">Amazon SageMaker ML Lineage Tracking</a>.</p>"
     },
+    "AddCandidate":{
+      "name":"AddCandidate",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"AddCandidateRequest"
+      },
+      "output":{
+        "shape":"AddCandidateResponse"
+      },
+      "errors":[
+        {
+          "shape":"ConflictException"
+        },
+        {
+          "shape":"ResourceNotFound"
+        },
+        {
+          "shape":"ResourceLimitExceeded"
+        }
+      ]
+    },
     "AddTags":{
       "name":"AddTags",
       "http":{
@@ -684,6 +708,30 @@
       ],
       "documentation":"<p>Creates a job that uses workers to label the data objects in your input dataset. You can use the labeled data to train machine learning models. </p> <p>You can select your workforce from one of three providers:</p> <ul> <li> <p>A private workforce that you create. It can include employees, contractors, and outside experts. Use a private workforce when want the data to stay within your organization or when a specific set of skills is required.</p> </li> <li> <p>One or more vendors that you select from the Amazon Web Services Marketplace. Vendors provide expertise in specific areas. </p> </li> <li> <p>The Amazon Mechanical Turk workforce. This is the largest workforce, but it should only be used for public data or data that has been stripped of any personally identifiable information.</p> </li> </ul> <p>You can also use <i>automated data labeling</i> to reduce the number of data objects that need to be labeled by a human. Automated data labeling uses <i>active learning</i> to determine if a data object can be labeled by machine or if it needs to be sent to a human worker. For more information, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/sms-automated-labeling.html\">Using Automated Data Labeling</a>.</p> <p>The data objects to be labeled are contained in an Amazon S3 bucket. You create a <i>manifest file</i> that describes the location of each object. For more information, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/sms-data.html\">Using Input and Output Data</a>.</p> <p>The output can be used as the manifest file for another labeling job or as training data for your machine learning models.</p> <p>You can use this operation to create a static labeling job or a streaming labeling job. A static labeling job stops if all data objects in the input manifest file identified in <code>ManifestS3Uri</code> have been labeled. A streaming labeling job runs perpetually until it is manually stopped, or remains idle for 10 days. You can send new data objects to an active (<code>InProgress</code>) streaming labeling job in real time. To learn how to create a static labeling job, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/sms-create-labeling-job-api.html\">Create a Labeling Job (API) </a> in the Amazon SageMaker Developer Guide. To learn how to create a streaming labeling job, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/sms-streaming-create-job.html\">Create a Streaming Labeling Job</a>.</p>"
     },
+    "CreateLeaderboard":{
+      "name":"CreateLeaderboard",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"CreateLeaderboardRequest"
+      },
+      "output":{
+        "shape":"CreateLeaderboardResponse"
+      },
+      "errors":[
+        {
+          "shape":"ResourceAlreadyExists"
+        },
+        {
+          "shape":"ConflictException"
+        },
+        {
+          "shape":"ResourceLimitExceeded"
+        }
+      ]
+    },
     "CreateMlflowApp":{
       "name":"CreateMlflowApp",
       "http":{
@@ -1262,6 +1310,24 @@
       ],
       "documentation":"<p>Deletes an association.</p>"
     },
+    "DeleteCandidate":{
+      "name":"DeleteCandidate",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"DeleteCandidateRequest"
+      },
+      "output":{
+        "shape":"DeleteCandidateResponse"
+      },
+      "errors":[
+        {
+          "shape":"ResourceNotFound"
+        }
+      ]
+    },
     "DeleteCluster":{
       "name":"DeleteCluster",
       "http":{
@@ -1592,6 +1658,27 @@
       ],
       "documentation":"<p>Deletes a job. This operation is idempotent. If the job is currently running, you must stop it before deleting it by calling <code>StopJob</code>.</p> <p>The following operations are related to <code>DeleteJob</code>:</p> <ul> <li> <p> <code>CreateJob</code> </p> </li> <li> <p> <code>StopJob</code> </p> </li> <li> <p> <code>DescribeJob</code> </p> </li> </ul>",
       "idempotent":true
+    },
+    "DeleteLeaderboard":{
+      "name":"DeleteLeaderboard",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"DeleteLeaderboardRequest"
+      },
+      "output":{
+        "shape":"DeleteLeaderboardResponse"
+      },
+      "errors":[
+        {
+          "shape":"ConflictException"
+        },
+        {
+          "shape":"ResourceNotFound"
+        }
+      ]
     },
     "DeleteMlflowApp":{
       "name":"DeleteMlflowApp",
@@ -2974,6 +3061,24 @@
       ],
       "documentation":"<p>Extends an existing training plan by purchasing an extension offering. This allows you to add additional compute capacity time to your training plan without creating a new plan or reconfiguring your workloads.</p> <p>To find available extension offerings, use the <code> <a href=\"https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_SearchTrainingPlanOfferings.html\">SearchTrainingPlanOfferings</a> </code> API with the <code>TrainingPlanArn</code> parameter.</p> <p>To view the history of extensions for a training plan, use the <code> <a href=\"https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_DescribeTrainingPlanExtensionHistory.html\">DescribeTrainingPlanExtensionHistory</a> </code> API.</p>"
     },
+    "GetCandidate":{
+      "name":"GetCandidate",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"GetCandidateRequest"
+      },
+      "output":{
+        "shape":"GetCandidateResponse"
+      },
+      "errors":[
+        {
+          "shape":"ResourceNotFound"
+        }
+      ]
+    },
     "GetDeviceFleetReport":{
       "name":"GetDeviceFleetReport",
       "http":{
@@ -2983,6 +3088,24 @@
       "input":{"shape":"GetDeviceFleetReportRequest"},
       "output":{"shape":"GetDeviceFleetReportResponse"},
       "documentation":"<p>Describes a fleet.</p>"
+    },
+    "GetLeaderboard":{
+      "name":"GetLeaderboard",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"GetLeaderboardRequest"
+      },
+      "output":{
+        "shape":"GetLeaderboardResponse"
+      },
+      "errors":[
+        {
+          "shape":"ResourceNotFound"
+        }
+      ]
     },
     "GetLineageGroupPolicy":{
       "name":"GetLineageGroupPolicy",
@@ -3176,6 +3299,24 @@
       "input":{"shape":"ListAutoMLJobsRequest"},
       "output":{"shape":"ListAutoMLJobsResponse"},
       "documentation":"<p>Request a list of jobs.</p>"
+    },
+    "ListCandidates":{
+      "name":"ListCandidates",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"ListCandidatesRequest"
+      },
+      "output":{
+        "shape":"ListCandidatesResponse"
+      },
+      "errors":[
+        {
+          "shape":"ResourceNotFound"
+        }
+      ]
     },
     "ListCandidatesForAutoMLJob":{
       "name":"ListCandidatesForAutoMLJob",
@@ -3572,6 +3713,20 @@
         {"shape":"ResourceNotFound"}
       ],
       "documentation":"<p>Gets a list of labeling jobs assigned to a specified work team.</p>"
+    },
+    "ListLeaderboards":{
+      "name":"ListLeaderboards",
+      "http":{
+        "method":"POST",
+        "requestUri":"/"
+      },
+      "input":{
+        "shape":"ListLeaderboardsRequest"
+      },
+      "output":{
+        "shape":"ListLeaderboardsResponse"
+      },
+      "documentation":"<p>Lists the leaderboards in the caller's account and Region.</p>"
     },
     "ListLineageGroups":{
       "name":"ListLineageGroups",
@@ -5153,33 +5308,6 @@
       ],
       "documentation":"<p>Updates an existing work team with new member definitions or description.</p>"
     },
-    "AddCandidate":{
-      "name":"AddCandidate",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"AddCandidateRequest"},
-      "output":{"shape":"AddCandidateResponse"},
-      "errors":[
-        {"shape":"ConflictException"},
-        {"shape":"ResourceNotFound"}
-      ]
-    },
-    "CreateLeaderboard":{
-      "name":"CreateLeaderboard",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"CreateLeaderboardRequest"},
-      "output":{"shape":"CreateLeaderboardResponse"},
-      "errors":[
-        {"shape":"ResourceAlreadyExists"},
-        {"shape":"ConflictException"},
-        {"shape":"ResourceLimitExceeded"}
-      ]
-    },
     "CreateModelMonitorConfig":{
       "name":"CreateModelMonitorConfig",
       "http":{
@@ -5196,30 +5324,6 @@
       ],
       "documentation":"<p>Creates a model monitor configuration. Tags provided here are applied on creation. The call is synchronous; a retry with the same <code>ClientToken</code> returns the original result.</p>"
     },
-    "DeleteCandidate":{
-      "name":"DeleteCandidate",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"DeleteCandidateRequest"},
-      "output":{"shape":"DeleteCandidateResponse"},
-      "errors":[
-        {"shape":"ResourceNotFound"}
-      ]
-    },
-    "DeleteLeaderboard":{
-      "name":"DeleteLeaderboard",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"DeleteLeaderboardRequest"},
-      "output":{"shape":"DeleteLeaderboardResponse"},
-      "errors":[
-        {"shape":"ResourceNotFound"}
-      ]
-    },
     "DeleteModelMonitorConfig":{
       "name":"DeleteModelMonitorConfig",
       "http":{
@@ -5234,30 +5338,6 @@
       ],
       "documentation":"<p>Deletes a model monitor configuration by name or ARN. Deletion is asynchronous: the configuration moves to the <code>Deleting</code> status and is removed once teardown completes.</p>",
       "idempotent":true
-    },
-    "GetCandidate":{
-      "name":"GetCandidate",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"GetCandidateRequest"},
-      "output":{"shape":"GetCandidateResponse"},
-      "errors":[
-        {"shape":"ResourceNotFound"}
-      ]
-    },
-    "GetLeaderboard":{
-      "name":"GetLeaderboard",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"GetLeaderboardRequest"},
-      "output":{"shape":"GetLeaderboardResponse"},
-      "errors":[
-        {"shape":"ResourceNotFound"}
-      ]
     },
     "GetModelMonitorConfig":{
       "name":"GetModelMonitorConfig",
@@ -5286,18 +5366,6 @@
       ],
       "documentation":"<p>Describe one evaluation run of a model monitor configuration, identified by the configuration name or ARN and the run's scheduled time.</p>",
       "readonly":true
-    },
-    "ListCandidates":{
-      "name":"ListCandidates",
-      "http":{
-        "method":"POST",
-        "requestUri":"/"
-      },
-      "input":{"shape":"ListCandidatesRequest"},
-      "output":{"shape":"ListCandidatesResponse"},
-      "errors":[
-        {"shape":"ResourceNotFound"}
-      ]
     },
     "ListModelMonitorConfigs":{
       "name":"ListModelMonitorConfigs",
@@ -6421,6 +6489,43 @@
         "DestinationArn":{
           "shape":"AssociationEntityArn",
           "documentation":"<p>The Amazon Resource Name (ARN) of the destination.</p>"
+        }
+      }
+    },
+    "AddCandidateRequest":{
+      "type":"structure",
+      "required":[
+        "LeaderboardArn",
+        "CandidateConfig",
+        "EvaluationResults"
+      ],
+      "members":{
+        "LeaderboardArn":{
+          "shape":"LeaderboardArn"
+        },
+        "DisplayName":{
+          "shape":"LeaderboardCandidateDisplayName"
+        },
+        "Labels":{
+          "shape":"LeaderboardLabelMap"
+        },
+        "CandidateConfig":{
+          "shape":"LeaderboardCandidateConfig"
+        },
+        "EvaluationResults":{
+          "shape":"LeaderboardEvaluationResultList"
+        },
+        "ClientToken":{
+          "shape":"LeaderboardClientToken",
+          "idempotencyToken":true
+        }
+      }
+    },
+    "AddCandidateResponse":{
+      "type":"structure",
+      "members":{
+        "CandidateId":{
+          "shape":"LeaderboardCandidateId"
         }
       }
     },
@@ -15269,6 +15374,42 @@
         }
       }
     },
+    "CreateLeaderboardRequest":{
+      "type":"structure",
+      "required":[
+        "Name",
+        "Type"
+      ],
+      "members":{
+        "Name":{
+          "shape":"LeaderboardName"
+        },
+        "Type":{
+          "shape":"LeaderboardType"
+        },
+        "Description":{
+          "shape":"LeaderboardDescription"
+        },
+        "RequiredMetrics":{
+          "shape":"LeaderboardRequiredMetricList"
+        },
+        "ClientToken":{
+          "shape":"LeaderboardClientToken",
+          "idempotencyToken":true
+        },
+        "Tags":{
+          "shape":"TagList"
+        }
+      }
+    },
+    "CreateLeaderboardResponse":{
+      "type":"structure",
+      "members":{
+        "Arn":{
+          "shape":"LeaderboardArn"
+        }
+      }
+    },
     "CreateMlflowAppRequest":{
       "type":"structure",
       "required":[
@@ -17855,6 +17996,25 @@
         }
       }
     },
+    "DeleteCandidateRequest":{
+      "type":"structure",
+      "required":[
+        "LeaderboardArn",
+        "CandidateId"
+      ],
+      "members":{
+        "LeaderboardArn":{
+          "shape":"LeaderboardArn"
+        },
+        "CandidateId":{
+          "shape":"LeaderboardCandidateId"
+        }
+      }
+    },
+    "DeleteCandidateResponse":{
+      "type":"structure",
+      "members":{}
+    },
     "DeleteClusterExtensionRequest":{
       "type":"structure",
       "required":[
@@ -18252,6 +18412,21 @@
       }
     },
     "DeleteJobResponse":{
+      "type":"structure",
+      "members":{}
+    },
+    "DeleteLeaderboardRequest":{
+      "type":"structure",
+      "required":[
+        "Arn"
+      ],
+      "members":{
+        "Arn":{
+          "shape":"LeaderboardArn"
+        }
+      }
+    },
+    "DeleteLeaderboardResponse":{
       "type":"structure",
       "members":{}
     },
@@ -27475,6 +27650,50 @@
       },
       "documentation":"<p>The generative AI settings for the SageMaker Canvas application.</p> <p>Configure these settings for Canvas users starting chats with generative AI foundation models. For more information, see <a href=\"https://docs.aws.amazon.com/sagemaker/latest/dg/canvas-fm-chat.html\"> Use generative AI with foundation models</a>.</p>"
     },
+    "GetCandidateRequest":{
+      "type":"structure",
+      "required":[
+        "LeaderboardArn",
+        "CandidateId"
+      ],
+      "members":{
+        "LeaderboardArn":{
+          "shape":"LeaderboardArn"
+        },
+        "CandidateId":{
+          "shape":"LeaderboardCandidateId"
+        }
+      }
+    },
+    "GetCandidateResponse":{
+      "type":"structure",
+      "members":{
+        "CandidateId":{
+          "shape":"LeaderboardCandidateId"
+        },
+        "LeaderboardArn":{
+          "shape":"LeaderboardArn"
+        },
+        "DisplayName":{
+          "shape":"LeaderboardCandidateDisplayName"
+        },
+        "Labels":{
+          "shape":"LeaderboardLabelMap"
+        },
+        "CandidateConfig":{
+          "shape":"LeaderboardCandidateConfig"
+        },
+        "EvaluationResults":{
+          "shape":"LeaderboardEvaluationResultList"
+        },
+        "CreationTime":{
+          "shape":"Timestamp"
+        },
+        "LastModifiedTime":{
+          "shape":"Timestamp"
+        }
+      }
+    },
     "GetDeviceFleetReportRequest":{
       "type":"structure",
       "required":["DeviceFleetName"],
@@ -27523,6 +27742,43 @@
         "ModelStats":{
           "shape":"EdgeModelStats",
           "documentation":"<p>Status of model on device.</p>"
+        }
+      }
+    },
+    "GetLeaderboardRequest":{
+      "type":"structure",
+      "required":[
+        "Arn"
+      ],
+      "members":{
+        "Arn":{
+          "shape":"LeaderboardArn"
+        }
+      }
+    },
+    "GetLeaderboardResponse":{
+      "type":"structure",
+      "members":{
+        "Arn":{
+          "shape":"LeaderboardArn"
+        },
+        "Name":{
+          "shape":"LeaderboardName"
+        },
+        "Type":{
+          "shape":"LeaderboardType"
+        },
+        "Description":{
+          "shape":"LeaderboardDescription"
+        },
+        "RequiredMetrics":{
+          "shape":"LeaderboardRequiredMetricList"
+        },
+        "Tags":{
+          "shape":"TagList"
+        },
+        "CreationTime":{
+          "shape":"Timestamp"
         }
       }
     },
@@ -31907,6 +32163,446 @@
         "InProgress"
       ]
     },
+    "LeaderboardArn":{
+      "type":"string",
+      "max":2048,
+      "min":20,
+      "pattern":"arn:(aws|aws-cn|aws-us-gov):sagemaker:[a-z0-9-]+:[0-9]{12}:leaderboard/[a-zA-Z0-9/_-]+"
+    },
+    "LeaderboardCandidateConfig":{
+      "type":"structure",
+      "members":{
+        "CustomerModelConfig":{
+          "shape":"LeaderboardCustomerModelConfig"
+        }
+      }
+    },
+    "LeaderboardCandidateDimension":{
+      "type":"structure",
+      "required":[
+        "Key",
+        "Value"
+      ],
+      "members":{
+        "Key":{
+          "shape":"LeaderboardCandidateDimensionKey",
+          "documentation":"<p>The dimension key.</p>"
+        },
+        "Value":{
+          "shape":"LeaderboardCandidateDimensionValue",
+          "documentation":"<p>The dimension value. The required format depends on the key.</p>"
+        }
+      },
+      "documentation":"<p>A key-value pair that, together with the other fields of the customer model configuration, defines a leaderboard candidate.</p>"
+    },
+    "LeaderboardCandidateDimensionKey":{
+      "type":"string",
+      "documentation":"<p>The key of a leaderboard candidate dimension, in upper snake case. The following keys are supported; requests with any other key are rejected with a ValidationException.</p> <ul> <li>RAG_KNOWLEDGE_BASE_ARN: the ARN of the Amazon Bedrock Knowledge Base used for retrieval, optionally followed by a &quot;:&lt;12 hexadecimal characters&gt;&quot; revision suffix.</li> <li>RAG_PROMPT_TEMPLATE_ARN: the versioned ARN of the Amazon Bedrock prompt used as the RAG prompt template. Optional; when absent, the default RAG prompt template is used. Requires RAG_KNOWLEDGE_BASE_ARN.</li> <li>RAG_NUMBER_OF_RESULTS: the number of passages retrieved from the Knowledge Base, as a decimal integer from 1 to 100 with no leading zeros. Required when RAG_KNOWLEDGE_BASE_ARN is set; specify the value even when it is the default.</li> <li>PROMPT_TEMPLATE_ARN: the ARN of the candidate's prompt template. Equivalent to the PromptTemplateArn field of the customer model configuration.</li> </ul> <p>Keys prefixed with RAG_ describe retrieval-augmented generation (RAG): the Knowledge Base, the RAG prompt template, and the number of passages retrieved. RAG_KNOWLEDGE_BASE_ARN and RAG_NUMBER_OF_RESULTS must be set together.</p>",
+      "max":64,
+      "min":1,
+      "pattern":"[A-Z][A-Z0-9_]*"
+    },
+    "LeaderboardCandidateDimensionList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardCandidateDimension"
+      },
+      "documentation":"<p>A list of candidate dimensions. Each key can appear at most once.</p>",
+      "max":50,
+      "min":0
+    },
+    "LeaderboardCandidateDimensionValue":{
+      "type":"string",
+      "documentation":"<p>The value of a candidate dimension. Must not contain the '|' character or whitespace. The required format depends on the dimension key.</p>",
+      "max":2048,
+      "min":1,
+      "pattern":"[^|\\s]+"
+    },
+    "LeaderboardCandidateDisplayName":{
+      "type":"string",
+      "max":256,
+      "min":0,
+      "pattern":"[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
+    },
+    "LeaderboardCandidateEvaluationResult":{
+      "type":"structure",
+      "members":{
+        "CriterionName":{
+          "shape":"LeaderboardCriterionName"
+        },
+        "Metrics":{
+          "shape":"LeaderboardMetricMap"
+        },
+        "SourceId":{
+          "shape":"LeaderboardSourceId"
+        },
+        "RecordedAt":{
+          "shape":"Timestamp"
+        }
+      }
+    },
+    "LeaderboardCandidateEvaluationResultList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardCandidateEvaluationResult"
+      },
+      "max":100,
+      "min":1
+    },
+    "LeaderboardCandidateFilters":{
+      "type":"structure",
+      "members":{
+        "DatasetArn":{
+          "shape":"LeaderboardDatasetArn"
+        },
+        "EvalCriteriaArn":{
+          "shape":"LeaderboardEvalCriteriaArn"
+        }
+      }
+    },
+    "LeaderboardCandidateId":{
+      "type":"string",
+      "max":64,
+      "min":1,
+      "pattern":"[a-zA-Z0-9][a-zA-Z0-9\\-]{0,63}"
+    },
+    "LeaderboardCandidateProducer":{
+      "type":"string",
+      "enum":[
+        "MLFLOW",
+        "EXTERNAL"
+      ]
+    },
+    "LeaderboardCandidateSummary":{
+      "type":"structure",
+      "members":{
+        "CandidateId":{
+          "shape":"LeaderboardCandidateId"
+        },
+        "DisplayName":{
+          "shape":"LeaderboardCandidateDisplayName"
+        },
+        "Labels":{
+          "shape":"LeaderboardLabelMap"
+        },
+        "CandidateConfig":{
+          "shape":"LeaderboardCandidateConfig"
+        },
+        "EvaluationResults":{
+          "shape":"LeaderboardCandidateEvaluationResultList"
+        }
+      }
+    },
+    "LeaderboardCandidateSummaryList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardCandidateSummary"
+      },
+      "max":100,
+      "min":0
+    },
+    "LeaderboardClientToken":{
+      "type":"string",
+      "max":64,
+      "min":1,
+      "pattern":"[a-zA-Z0-9-]+"
+    },
+    "LeaderboardCriterionName":{
+      "type":"string",
+      "max":64,
+      "min":1,
+      "pattern":"[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,63}"
+    },
+    "LeaderboardCustomerModelConfig":{
+      "type":"structure",
+      "required":[
+        "ModelRef",
+        "EvalCriteriaArn"
+      ],
+      "members":{
+        "ModelRef":{
+          "shape":"LeaderboardModelRef"
+        },
+        "DatasetArn":{
+          "shape":"LeaderboardDatasetArn",
+          "documentation":"<p>The dataset the candidate was evaluated on: the ARN of a SageMaker hub content DataSet, or the S3 URI of the dataset. Optional.</p>"
+        },
+        "EvalCriteriaArn":{
+          "shape":"LeaderboardEvalCriteriaArn"
+        },
+        "PromptTemplateArn":{
+          "shape":"LeaderboardPromptTemplateArn"
+        },
+        "Dimensions":{
+          "shape":"LeaderboardCandidateDimensionList",
+          "documentation":"<p>Additional key-value pairs that define the candidate, such as the retrieval-augmented generation (RAG) Knowledge Base, RAG prompt template, and RAG number of results. Dimensions are part of the candidate's identity: two candidates that differ only in their dimensions are distinct candidates. Each key can appear at most once.</p>"
+        }
+      }
+    },
+    "LeaderboardDatasetArn":{
+      "type":"string",
+      "documentation":"<p>The dataset the candidate was evaluated on: a SageMaker hub content DataSet ARN, optionally versioned, with a 12-digit or &quot;aws&quot; (public hub) account, or the S3 URI of an S3-backed dataset. These are the two forms the evaluation service records.</p>",
+      "max":2048,
+      "min":8,
+      "pattern":"(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]+:([0-9]{12}|aws):hub-content/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}/DataSet/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}(/[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4})?|s3://[a-z0-9][a-z0-9.\\-]{1,61}[a-z0-9](/[^\\s\\p{Cc}\\p{Cf}]*)?)"
+    },
+    "LeaderboardDescription":{
+      "type":"string",
+      "max":1024,
+      "min":0,
+      "pattern":"[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
+    },
+    "LeaderboardEvalCriteriaArn":{
+      "type":"string",
+      "documentation":"<p>The ARN of the evaluation criteria: a SageMaker hub content JsonDoc, optionally versioned. The account is a 12-digit account ID, or &quot;aws&quot; for content in a public hub. Same grammar as the evaluation service's criteria ARN check.</p>",
+      "max":2048,
+      "min":20,
+      "pattern":"arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]+:([0-9]{12}|aws):hub-content/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}/JsonDoc/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}(/[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4})?"
+    },
+    "LeaderboardEvaluationResult":{
+      "type":"structure",
+      "required":[
+        "CriterionName",
+        "Metrics",
+        "RecordedAt"
+      ],
+      "members":{
+        "CriterionName":{
+          "shape":"LeaderboardCriterionName"
+        },
+        "Metrics":{
+          "shape":"LeaderboardMetricMap"
+        },
+        "Producer":{
+          "shape":"LeaderboardCandidateProducer"
+        },
+        "SourceId":{
+          "shape":"LeaderboardSourceId"
+        },
+        "SourceUrl":{
+          "shape":"LeaderboardSourceUrl"
+        },
+        "References":{
+          "shape":"LeaderboardReferenceMap"
+        },
+        "RecordedAt":{
+          "shape":"Timestamp"
+        },
+        "IngestedAt":{
+          "shape":"Timestamp"
+        }
+      }
+    },
+    "LeaderboardEvaluationResultList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardEvaluationResult"
+      },
+      "max":100,
+      "min":1
+    },
+    "LeaderboardLabelKey":{
+      "type":"string",
+      "max":128,
+      "min":1,
+      "pattern":"([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "LeaderboardLabelMap":{
+      "type":"map",
+      "key":{
+        "shape":"LeaderboardLabelKey"
+      },
+      "value":{
+        "shape":"LeaderboardLabelValue"
+      },
+      "max":50,
+      "min":0
+    },
+    "LeaderboardLabelValue":{
+      "type":"string",
+      "max":256,
+      "min":0,
+      "pattern":"([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "LeaderboardMaxResults":{
+      "type":"integer",
+      "box":true,
+      "max":100,
+      "min":1
+    },
+    "LeaderboardMetricMap":{
+      "type":"map",
+      "key":{
+        "shape":"LeaderboardMetricName"
+      },
+      "value":{
+        "shape":"LeaderboardMetricValue"
+      },
+      "max":100,
+      "min":1
+    },
+    "LeaderboardMetricName":{
+      "type":"string",
+      "max":256,
+      "min":1,
+      "pattern":"[a-zA-Z0-9][a-zA-Z0-9_\\-/:.]{0,255}"
+    },
+    "LeaderboardMetricNameList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardMetricName"
+      },
+      "max":100,
+      "min":1
+    },
+    "LeaderboardMetricValue":{
+      "type":"double",
+      "box":true
+    },
+    "LeaderboardModelRef":{
+      "type":"string",
+      "max":2048,
+      "min":1,
+      "pattern":"\\S{1,2048}"
+    },
+    "LeaderboardName":{
+      "type":"string",
+      "max":63,
+      "min":1,
+      "pattern":"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "LeaderboardPromptTemplateArn":{
+      "type":"string",
+      "documentation":"<p>The ARN of the prompt template: a SageMaker hub content ARN or an Amazon Bedrock prompt ARN, such as a Prompt Management version ARN.</p>",
+      "max":2048,
+      "min":20,
+      "pattern":"(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]+:([0-9]{12}|aws):hub-content/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}/[a-zA-Z]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}(/[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4})?|arn:aws[a-z\\-]*:bedrock:[a-z0-9\\-]+:[0-9]{12}:prompt/[^\\s\\p{Cc}\\p{Cf}]+)"
+    },
+    "LeaderboardReferenceKey":{
+      "type":"string",
+      "max":128,
+      "min":1,
+      "pattern":"([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "LeaderboardReferenceMap":{
+      "type":"map",
+      "key":{
+        "shape":"LeaderboardReferenceKey"
+      },
+      "value":{
+        "shape":"LeaderboardReferenceValue"
+      },
+      "max":20,
+      "min":0
+    },
+    "LeaderboardReferenceValue":{
+      "type":"string",
+      "max":2048,
+      "min":1,
+      "pattern":"[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
+    },
+    "LeaderboardRequiredMetric":{
+      "type":"structure",
+      "required":[
+        "CriterionName",
+        "MetricNames"
+      ],
+      "members":{
+        "CriterionName":{
+          "shape":"LeaderboardCriterionName"
+        },
+        "MetricNames":{
+          "shape":"LeaderboardMetricNameList"
+        }
+      }
+    },
+    "LeaderboardRequiredMetricList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardRequiredMetric"
+      },
+      "max":100,
+      "min":1
+    },
+    "LeaderboardSortBy":{
+      "type":"string",
+      "enum":[
+        "CREATION_TIME",
+        "METRIC"
+      ]
+    },
+    "LeaderboardSortMetric":{
+      "type":"structure",
+      "required":[
+        "CriterionName",
+        "MetricName"
+      ],
+      "members":{
+        "CriterionName":{
+          "shape":"LeaderboardCriterionName"
+        },
+        "MetricName":{
+          "shape":"LeaderboardMetricName"
+        }
+      }
+    },
+    "LeaderboardSortOrder":{
+      "type":"string",
+      "enum":[
+        "ASCENDING",
+        "DESCENDING"
+      ]
+    },
+    "LeaderboardSourceId":{
+      "type":"string",
+      "documentation":"<p>The identifier of the run that produced the result, such as an MLflow run ID. Same pattern as an MLflow run ID.</p>",
+      "max":256,
+      "min":1,
+      "pattern":"[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,255}"
+    },
+    "LeaderboardSourceUrl":{
+      "type":"string",
+      "documentation":"<p>An https URL that links to the source of the evaluation result.</p>",
+      "max":2048,
+      "min":1,
+      "pattern":"https://([^/]+)/?(.*)"
+    },
+    "LeaderboardSummary":{
+      "type":"structure",
+      "members":{
+        "Arn":{
+          "shape":"LeaderboardArn",
+          "documentation":"<p>The ARN of the leaderboard.</p>"
+        },
+        "Name":{
+          "shape":"LeaderboardName",
+          "documentation":"<p>The name of the leaderboard.</p>"
+        },
+        "CreationTime":{
+          "shape":"Timestamp",
+          "documentation":"<p>When the leaderboard was created.</p>"
+        },
+        "LastModifiedTime":{
+          "shape":"Timestamp",
+          "documentation":"<p>When the leaderboard was last modified.</p>"
+        }
+      },
+      "documentation":"<p>A leaderboard in a ListLeaderboards response.</p>"
+    },
+    "LeaderboardSummaryList":{
+      "type":"list",
+      "member":{
+        "shape":"LeaderboardSummary"
+      },
+      "max":100,
+      "min":0
+    },
+    "LeaderboardType":{
+      "type":"string",
+      "enum":[
+        "CUSTOMER_MODEL"
+      ]
+    },
     "LifecycleConfigArns":{
       "type":"list",
       "member":{"shape":"StudioLifecycleConfigArn"}
@@ -32624,6 +33320,46 @@
         "NextToken":{
           "shape":"NextToken",
           "documentation":"<p>If the previous response was truncated, you receive this token. Use it in your next request to receive the next set of results.</p>"
+        }
+      }
+    },
+    "ListCandidatesRequest":{
+      "type":"structure",
+      "required":[
+        "LeaderboardArn"
+      ],
+      "members":{
+        "LeaderboardArn":{
+          "shape":"LeaderboardArn"
+        },
+        "Filters":{
+          "shape":"LeaderboardCandidateFilters"
+        },
+        "SortBy":{
+          "shape":"LeaderboardSortBy"
+        },
+        "SortMetric":{
+          "shape":"LeaderboardSortMetric"
+        },
+        "SortOrder":{
+          "shape":"LeaderboardSortOrder"
+        },
+        "MaxResults":{
+          "shape":"LeaderboardMaxResults"
+        },
+        "NextToken":{
+          "shape":"NextToken"
+        }
+      }
+    },
+    "ListCandidatesResponse":{
+      "type":"structure",
+      "members":{
+        "Items":{
+          "shape":"LeaderboardCandidateSummaryList"
+        },
+        "NextToken":{
+          "shape":"NextToken"
         }
       }
     },
@@ -34522,6 +35258,28 @@
         "NextToken":{
           "shape":"NextToken",
           "documentation":"<p>If the response is truncated, SageMaker returns this token. To retrieve the next set of labeling jobs, use it in the subsequent request.</p>"
+        }
+      }
+    },
+    "ListLeaderboardsRequest":{
+      "type":"structure",
+      "members":{
+        "MaxResults":{
+          "shape":"LeaderboardMaxResults"
+        },
+        "NextToken":{
+          "shape":"NextToken"
+        }
+      }
+    },
+    "ListLeaderboardsResponse":{
+      "type":"structure",
+      "members":{
+        "Items":{
+          "shape":"LeaderboardSummaryList"
+        },
+        "NextToken":{
+          "shape":"NextToken"
         }
       }
     },
@@ -45155,6 +45913,16 @@
       },
       "documentation":"<p>The resolved attributes.</p>"
     },
+    "ResourceAlreadyExists":{
+      "type":"structure",
+      "members":{
+        "Message":{
+          "shape":"FailureReason"
+        }
+      },
+      "documentation":"<p>The resource that you are trying to create already exists. Use a different resource name, or delete the existing resource before retrying.</p>",
+      "exception":true
+    },
     "ResourceArn":{
       "type":"string",
       "max":256,
@@ -53782,31 +54550,6 @@
       "type":"list",
       "member":{"shape":"Workteam"}
     },
-    "AddCandidateRequest":{
-      "type":"structure",
-      "required":[
-        "LeaderboardArn",
-        "CandidateConfig",
-        "EvaluationResults"
-      ],
-      "members":{
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "DisplayName":{"shape":"LeaderboardCandidateDisplayName"},
-        "Labels":{"shape":"LeaderboardLabelMap"},
-        "CandidateConfig":{"shape":"LeaderboardCandidateConfig"},
-        "EvaluationResults":{"shape":"LeaderboardEvaluationResultList"},
-        "ClientToken":{
-          "shape":"LeaderboardClientToken",
-          "idempotencyToken":true
-        }
-      }
-    },
-    "AddCandidateResponse":{
-      "type":"structure",
-      "members":{
-        "CandidateId":{"shape":"LeaderboardCandidateId"}
-      }
-    },
     "BedrockModelSource":{
       "type":"structure",
       "required":["ModelId"],
@@ -53842,30 +54585,6 @@
       "max":256,
       "min":0
     },
-    "CreateLeaderboardRequest":{
-      "type":"structure",
-      "required":[
-        "Name",
-        "Type"
-      ],
-      "members":{
-        "Name":{"shape":"LeaderboardName"},
-        "Type":{"shape":"LeaderboardType"},
-        "Description":{"shape":"LeaderboardDescription"},
-        "RequiredMetrics":{"shape":"LeaderboardRequiredMetricList"},
-        "ClientToken":{
-          "shape":"LeaderboardClientToken",
-          "idempotencyToken":true
-        },
-        "Tags":{"shape":"TagList"}
-      }
-    },
-    "CreateLeaderboardResponse":{
-      "type":"structure",
-      "members":{
-        "Arn":{"shape":"LeaderboardArn"}
-      }
-    },
     "CreateModelMonitorConfigRequest":{
       "type":"structure",
       "required":[
@@ -53894,32 +54613,6 @@
       "members":{
         "ModelMonitorConfigArn":{"shape":"ModelMonitorConfigArn"}
       }
-    },
-    "DeleteCandidateRequest":{
-      "type":"structure",
-      "required":[
-        "LeaderboardArn",
-        "CandidateId"
-      ],
-      "members":{
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "CandidateId":{"shape":"LeaderboardCandidateId"}
-      }
-    },
-    "DeleteCandidateResponse":{
-      "type":"structure",
-      "members":{}
-    },
-    "DeleteLeaderboardRequest":{
-      "type":"structure",
-      "required":["Arn"],
-      "members":{
-        "Arn":{"shape":"LeaderboardArn"}
-      }
-    },
-    "DeleteLeaderboardResponse":{
-      "type":"structure",
-      "members":{}
     },
     "DeleteModelMonitorConfigRequest":{
       "type":"structure",
@@ -53967,49 +54660,6 @@
       },
       "documentation":"<p>The evaluation settings of the configuration. Currently, only <code>EvalCriteria</code> is supported.</p>",
       "union":true
-    },
-    "GetCandidateRequest":{
-      "type":"structure",
-      "required":[
-        "LeaderboardArn",
-        "CandidateId"
-      ],
-      "members":{
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "CandidateId":{"shape":"LeaderboardCandidateId"}
-      }
-    },
-    "GetCandidateResponse":{
-      "type":"structure",
-      "members":{
-        "CandidateId":{"shape":"LeaderboardCandidateId"},
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "DisplayName":{"shape":"LeaderboardCandidateDisplayName"},
-        "Labels":{"shape":"LeaderboardLabelMap"},
-        "CandidateConfig":{"shape":"LeaderboardCandidateConfig"},
-        "EvaluationResults":{"shape":"LeaderboardEvaluationResultList"},
-        "CreationTime":{"shape":"Timestamp"},
-        "LastModifiedTime":{"shape":"Timestamp"}
-      }
-    },
-    "GetLeaderboardRequest":{
-      "type":"structure",
-      "required":["Arn"],
-      "members":{
-        "Arn":{"shape":"LeaderboardArn"}
-      }
-    },
-    "GetLeaderboardResponse":{
-      "type":"structure",
-      "members":{
-        "Arn":{"shape":"LeaderboardArn"},
-        "Name":{"shape":"LeaderboardName"},
-        "Type":{"shape":"LeaderboardType"},
-        "Description":{"shape":"LeaderboardDescription"},
-        "RequiredMetrics":{"shape":"LeaderboardRequiredMetricList"},
-        "Tags":{"shape":"TagList"},
-        "CreationTime":{"shape":"Timestamp"}
-      }
     },
     "GetModelMonitorConfigRequest":{
       "type":"structure",
@@ -54087,340 +54737,6 @@
         "ScorerInvocationsFailed":{"shape":"ModelMonitorExecutionCount"},
         "PerScorer":{"shape":"ModelMonitorScorerStatList"},
         "EvalCriteriaVersion":{"shape":"ModelMonitorCriteriaVersion"}
-      }
-    },
-    "LeaderboardArn":{
-      "type":"string",
-      "max":2048,
-      "min":20,
-      "pattern":"arn:(aws|aws-cn|aws-us-gov):sagemaker:[a-z0-9-]+:[0-9]{12}:leaderboard/[a-zA-Z0-9/_-]+"
-    },
-    "LeaderboardCandidateConfig":{
-      "type":"structure",
-      "members":{
-        "CustomerModelConfig":{"shape":"LeaderboardCustomerModelConfig"}
-      }
-    },
-    "LeaderboardCandidateDimension":{
-      "type":"structure",
-      "required":[
-        "Key",
-        "Value"
-      ],
-      "members":{
-        "Key":{
-          "shape":"LeaderboardCandidateDimensionKey",
-          "documentation":"<p>The dimension key.</p>"
-        },
-        "Value":{
-          "shape":"LeaderboardCandidateDimensionValue",
-          "documentation":"<p>The dimension value. The required format depends on the key.</p>"
-        }
-      },
-      "documentation":"<p>A key-value pair that, together with the other fields of the customer model configuration, defines a leaderboard candidate.</p>"
-    },
-    "LeaderboardCandidateDimensionKey":{
-      "type":"string",
-      "documentation":"<p>The key of a leaderboard candidate dimension, in upper snake case. The following keys are supported; requests with any other key are rejected with a ValidationException.</p> <ul> <li>RAG_KNOWLEDGE_BASE_ARN: the ARN of the Amazon Bedrock Knowledge Base used for retrieval, optionally followed by a &quot;:&lt;12 hexadecimal characters&gt;&quot; revision suffix.</li> <li>RAG_PROMPT_TEMPLATE_ARN: the versioned ARN of the Amazon Bedrock prompt used as the RAG prompt template. Optional; when absent, the default RAG prompt template is used. Requires RAG_KNOWLEDGE_BASE_ARN.</li> <li>RAG_NUMBER_OF_RESULTS: the number of passages retrieved from the Knowledge Base, as a decimal integer from 1 to 100 with no leading zeros. Required when RAG_KNOWLEDGE_BASE_ARN is set; specify the value even when it is the default.</li> <li>PROMPT_TEMPLATE_ARN: the ARN of the candidate's prompt template. Equivalent to the PromptTemplateArn field of the customer model configuration.</li> </ul> <p>Keys prefixed with RAG_ describe retrieval-augmented generation (RAG): the Knowledge Base, the RAG prompt template, and the number of passages retrieved. RAG_KNOWLEDGE_BASE_ARN and RAG_NUMBER_OF_RESULTS must be set together.</p>",
-      "max":64,
-      "min":1,
-      "pattern":"[A-Z][A-Z0-9_]*"
-    },
-    "LeaderboardCandidateDimensionList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardCandidateDimension"},
-      "documentation":"<p>A list of candidate dimensions. Each key can appear at most once.</p>",
-      "max":50,
-      "min":0
-    },
-    "LeaderboardCandidateDimensionValue":{
-      "type":"string",
-      "documentation":"<p>The value of a candidate dimension. Must not contain the '|' character or whitespace. The required format depends on the dimension key.</p>",
-      "max":2048,
-      "min":1,
-      "pattern":"[^|\\s]+"
-    },
-    "LeaderboardCandidateDisplayName":{
-      "type":"string",
-      "max":256,
-      "min":0,
-      "pattern":".{0,256}"
-    },
-    "LeaderboardCandidateEvaluationResult":{
-      "type":"structure",
-      "members":{
-        "CriterionName":{"shape":"LeaderboardCriterionName"},
-        "Metrics":{"shape":"LeaderboardMetricMap"},
-        "SourceId":{"shape":"LeaderboardSourceId"},
-        "RecordedAt":{"shape":"Timestamp"}
-      }
-    },
-    "LeaderboardCandidateEvaluationResultList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardCandidateEvaluationResult"},
-      "max":100,
-      "min":1
-    },
-    "LeaderboardCandidateFilters":{
-      "type":"structure",
-      "members":{
-        "DatasetArn":{"shape":"LeaderboardCustomerArn"},
-        "EvalCriteriaArn":{"shape":"LeaderboardCustomerArn"}
-      }
-    },
-    "LeaderboardCandidateId":{
-      "type":"string",
-      "max":64,
-      "min":1,
-      "pattern":"[a-zA-Z0-9][a-zA-Z0-9\\-]{0,63}"
-    },
-    "LeaderboardCandidateProducer":{
-      "type":"string",
-      "enum":[
-        "MLFLOW",
-        "EXTERNAL"
-      ]
-    },
-    "LeaderboardCandidateSummary":{
-      "type":"structure",
-      "members":{
-        "CandidateId":{"shape":"LeaderboardCandidateId"},
-        "DisplayName":{"shape":"LeaderboardCandidateDisplayName"},
-        "Labels":{"shape":"LeaderboardLabelMap"},
-        "CandidateConfig":{"shape":"LeaderboardCandidateConfig"},
-        "EvaluationResults":{"shape":"LeaderboardCandidateEvaluationResultList"}
-      }
-    },
-    "LeaderboardCandidateSummaryList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardCandidateSummary"},
-      "max":100,
-      "min":0
-    },
-    "LeaderboardClientToken":{
-      "type":"string",
-      "max":64,
-      "min":1,
-      "pattern":"[a-zA-Z0-9-]+"
-    },
-    "LeaderboardCriterionName":{
-      "type":"string",
-      "max":64,
-      "min":1,
-      "pattern":"[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,63}"
-    },
-    "LeaderboardCustomerArn":{
-      "type":"string",
-      "max":2048,
-      "min":20,
-      "pattern":"\\S{20,2048}"
-    },
-    "LeaderboardCustomerModelConfig":{
-      "type":"structure",
-      "required":[
-        "ModelRef",
-        "EvalCriteriaArn"
-      ],
-      "members":{
-        "ModelRef":{"shape":"LeaderboardModelRef"},
-        "DatasetArn":{
-          "shape":"LeaderboardCustomerArn",
-          "documentation":"<p>The ARN of the dataset the candidate was evaluated on. Optional.</p>"
-        },
-        "EvalCriteriaArn":{"shape":"LeaderboardCustomerArn"},
-        "PromptTemplateArn":{"shape":"LeaderboardCustomerArn"},
-        "Dimensions":{
-          "shape":"LeaderboardCandidateDimensionList",
-          "documentation":"<p>Additional key-value pairs that define the candidate, such as the retrieval-augmented generation (RAG) Knowledge Base, RAG prompt template, and RAG number of results. Dimensions are part of the candidate's identity: two candidates that differ only in their dimensions are distinct candidates. Each key can appear at most once.</p>"
-        }
-      }
-    },
-    "LeaderboardDescription":{
-      "type":"string",
-      "max":1024,
-      "min":0,
-      "pattern":"[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"
-    },
-    "LeaderboardEvaluationResult":{
-      "type":"structure",
-      "required":[
-        "CriterionName",
-        "Metrics",
-        "RecordedAt"
-      ],
-      "members":{
-        "CriterionName":{"shape":"LeaderboardCriterionName"},
-        "Metrics":{"shape":"LeaderboardMetricMap"},
-        "Producer":{"shape":"LeaderboardCandidateProducer"},
-        "SourceId":{"shape":"LeaderboardSourceId"},
-        "SourceUrl":{"shape":"LeaderboardSourceUrl"},
-        "References":{"shape":"LeaderboardReferenceMap"},
-        "RecordedAt":{"shape":"Timestamp"},
-        "IngestedAt":{"shape":"Timestamp"}
-      }
-    },
-    "LeaderboardEvaluationResultList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardEvaluationResult"},
-      "max":100,
-      "min":1
-    },
-    "LeaderboardLabelKey":{
-      "type":"string",
-      "max":128,
-      "min":1,
-      "pattern":".{1,128}"
-    },
-    "LeaderboardLabelMap":{
-      "type":"map",
-      "key":{"shape":"LeaderboardLabelKey"},
-      "value":{"shape":"LeaderboardLabelValue"},
-      "max":50,
-      "min":0
-    },
-    "LeaderboardLabelValue":{
-      "type":"string",
-      "max":256,
-      "min":0,
-      "pattern":".{0,256}"
-    },
-    "LeaderboardMaxResults":{
-      "type":"integer",
-      "box":true,
-      "max":100,
-      "min":1
-    },
-    "LeaderboardMetricMap":{
-      "type":"map",
-      "key":{"shape":"LeaderboardMetricName"},
-      "value":{"shape":"LeaderboardMetricValue"},
-      "max":100,
-      "min":1
-    },
-    "LeaderboardMetricName":{
-      "type":"string",
-      "max":256,
-      "min":1,
-      "pattern":"[a-zA-Z0-9][a-zA-Z0-9_\\-/:.]{0,255}"
-    },
-    "LeaderboardMetricNameList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardMetricName"},
-      "max":100,
-      "min":1
-    },
-    "LeaderboardMetricValue":{
-      "type":"double",
-      "box":true
-    },
-    "LeaderboardModelRef":{
-      "type":"string",
-      "max":2048,
-      "min":1,
-      "pattern":"\\S{1,2048}"
-    },
-    "LeaderboardName":{
-      "type":"string",
-      "max":63,
-      "min":1,
-      "pattern":"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
-    },
-    "LeaderboardReferenceKey":{
-      "type":"string",
-      "max":128,
-      "min":1,
-      "pattern":".{1,128}"
-    },
-    "LeaderboardReferenceMap":{
-      "type":"map",
-      "key":{"shape":"LeaderboardReferenceKey"},
-      "value":{"shape":"LeaderboardReferenceValue"},
-      "max":20,
-      "min":0
-    },
-    "LeaderboardReferenceValue":{
-      "type":"string",
-      "max":2048,
-      "min":1,
-      "pattern":".{1,2048}"
-    },
-    "LeaderboardRequiredMetric":{
-      "type":"structure",
-      "required":[
-        "CriterionName",
-        "MetricNames"
-      ],
-      "members":{
-        "CriterionName":{"shape":"LeaderboardCriterionName"},
-        "MetricNames":{"shape":"LeaderboardMetricNameList"}
-      }
-    },
-    "LeaderboardRequiredMetricList":{
-      "type":"list",
-      "member":{"shape":"LeaderboardRequiredMetric"},
-      "max":100,
-      "min":1
-    },
-    "LeaderboardSortBy":{
-      "type":"string",
-      "enum":[
-        "CREATION_TIME",
-        "METRIC"
-      ]
-    },
-    "LeaderboardSortMetric":{
-      "type":"structure",
-      "required":[
-        "CriterionName",
-        "MetricName"
-      ],
-      "members":{
-        "CriterionName":{"shape":"LeaderboardCriterionName"},
-        "MetricName":{"shape":"LeaderboardMetricName"}
-      }
-    },
-    "LeaderboardSortOrder":{
-      "type":"string",
-      "enum":[
-        "ASCENDING",
-        "DESCENDING"
-      ]
-    },
-    "LeaderboardSourceId":{
-      "type":"string",
-      "max":256,
-      "min":1,
-      "pattern":".{1,256}"
-    },
-    "LeaderboardSourceUrl":{
-      "type":"string",
-      "max":2048,
-      "min":1,
-      "pattern":".{1,2048}"
-    },
-    "LeaderboardType":{
-      "type":"string",
-      "enum":["CUSTOMER_MODEL"]
-    },
-    "ListCandidatesRequest":{
-      "type":"structure",
-      "required":["LeaderboardArn"],
-      "members":{
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "Filters":{"shape":"LeaderboardCandidateFilters"},
-        "SortBy":{"shape":"LeaderboardSortBy"},
-        "SortMetric":{"shape":"LeaderboardSortMetric"},
-        "SortOrder":{"shape":"LeaderboardSortOrder"},
-        "MaxResults":{"shape":"LeaderboardMaxResults"},
-        "NextToken":{"shape":"NextToken"}
-      }
-    },
-    "ListCandidatesResponse":{
-      "type":"structure",
-      "members":{
-        "LeaderboardArn":{"shape":"LeaderboardArn"},
-        "Items":{"shape":"LeaderboardCandidateSummaryList"},
-        "NextToken":{"shape":"NextToken"}
       }
     },
     "ListModelMonitorConfigsRequest":{
@@ -54670,13 +54986,6 @@
       },
       "documentation":"<p>The source of the monitored requests. Exactly one member is set.</p>",
       "union":true
-    },
-    "ResourceAlreadyExists":{
-      "type":"structure",
-      "members":{
-        "Message":{"shape":"FailureReason"}
-      },
-      "exception":true
     },
     "SageMakerEndpointSource":{
       "type":"structure",

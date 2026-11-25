@@ -68,13 +68,14 @@ def _account_id() -> str:
 
 def _candidate_config(model_ref: str) -> LeaderboardCandidateConfig:
     account = _account_id()
+    hub_content = f"arn:aws:sagemaker:{REGION}:{account}:hub-content/sdk-integ-hub"
     dataset_arn = os.environ.get(
         "LEADERBOARD_INTEG_DATASET_ARN",
-        f"arn:aws:sagemaker:{REGION}:{account}:dataset/leaderboard-integ-dataset",
+        f"{hub_content}/DataSet/leaderboard-integ-dataset/1.0.0",
     )
     eval_criteria_arn = os.environ.get(
         "LEADERBOARD_INTEG_EVAL_CRITERIA_ARN",
-        f"arn:aws:sagemaker:{REGION}:{account}:eval-criteria/leaderboard-integ-criteria",
+        f"{hub_content}/JsonDoc/leaderboard-integ-criteria/1.0.0",
     )
     return LeaderboardCandidateConfig(
         customer_model_config=LeaderboardCustomerModelConfig(
@@ -96,7 +97,7 @@ def _evaluation_results(accuracy: float):
 
 
 def _delete_quietly(resource):
-    """Delete a resource, ignoring ResourceNotFound so cleanup never masks a test failure."""
+    """Delete a resource, ignoring a missing one so cleanup never masks a test failure."""
     try:
         resource.delete()
     except botocore.exceptions.ClientError as error:
@@ -209,7 +210,7 @@ def test_duplicate_leaderboard_name_is_rejected(leaderboard):
 
 
 def test_missing_resources_raise_resource_not_found(leaderboard):
-    """Reading a deleted or unknown leaderboard or candidate fails with ResourceNotFound."""
+    """A deleted or unknown leaderboard or candidate fails with ResourceNotFound."""
     with pytest.raises(botocore.exceptions.ClientError) as error:
         Candidate.get(
             leaderboard_arn=leaderboard.arn, candidate_id="c-does-not-exist", region=REGION

@@ -11399,8 +11399,8 @@ SHAPE_DAG = {
     },
     "LeaderboardCandidateFilters": {
         "members": [
-            {"name": "DatasetArn", "shape": "LeaderboardCustomerArn", "type": "string"},
-            {"name": "EvalCriteriaArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "DatasetArn", "shape": "LeaderboardDatasetArn", "type": "string"},
+            {"name": "EvalCriteriaArn", "shape": "LeaderboardEvalCriteriaArn", "type": "string"},
         ],
         "type": "structure",
     },
@@ -11426,9 +11426,13 @@ SHAPE_DAG = {
     "LeaderboardCustomerModelConfig": {
         "members": [
             {"name": "ModelRef", "shape": "LeaderboardModelRef", "type": "string"},
-            {"name": "DatasetArn", "shape": "LeaderboardCustomerArn", "type": "string"},
-            {"name": "EvalCriteriaArn", "shape": "LeaderboardCustomerArn", "type": "string"},
-            {"name": "PromptTemplateArn", "shape": "LeaderboardCustomerArn", "type": "string"},
+            {"name": "DatasetArn", "shape": "LeaderboardDatasetArn", "type": "string"},
+            {"name": "EvalCriteriaArn", "shape": "LeaderboardEvalCriteriaArn", "type": "string"},
+            {
+                "name": "PromptTemplateArn",
+                "shape": "LeaderboardPromptTemplateArn",
+                "type": "string",
+            },
             {"name": "Dimensions", "shape": "LeaderboardCandidateDimensionList", "type": "list"},
         ],
         "type": "structure",
@@ -11495,6 +11499,20 @@ SHAPE_DAG = {
             {"name": "MetricName", "shape": "LeaderboardMetricName", "type": "string"},
         ],
         "type": "structure",
+    },
+    "LeaderboardSummary": {
+        "members": [
+            {"name": "Arn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "Name", "shape": "LeaderboardName", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "LeaderboardSummaryList": {
+        "member_shape": "LeaderboardSummary",
+        "member_type": "structure",
+        "type": "list",
     },
     "LifecycleConfigArns": {
         "member_shape": "StudioLifecycleConfigArn",
@@ -11793,7 +11811,6 @@ SHAPE_DAG = {
     },
     "ListCandidatesResponse": {
         "members": [
-            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
             {"name": "Items", "shape": "LeaderboardCandidateSummaryList", "type": "list"},
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
@@ -12565,6 +12582,20 @@ SHAPE_DAG = {
     "ListLabelingJobsResponse": {
         "members": [
             {"name": "LabelingJobSummaryList", "shape": "LabelingJobSummaryList", "type": "list"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListLeaderboardsRequest": {
+        "members": [
+            {"name": "MaxResults", "shape": "LeaderboardMaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListLeaderboardsResponse": {
+        "members": [
+            {"name": "Items", "shape": "LeaderboardSummaryList", "type": "list"},
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",

@@ -38,7 +38,7 @@
     {"class_name": "InferenceExperiment", "methods": ["create", "get", "update", "delete", "refresh", "stop", "get_name"]},
     {"class_name": "InferenceRecommendationsJob", "methods": ["create", "get", "refresh", "stop", "get_name"]},
     {"class_name": "LabelingJob", "methods": ["create", "get", "refresh", "stop", "get_name"]},
-    {"class_name": "Leaderboard", "methods": ["create", "get", "delete", "refresh", "get_name"]},
+    {"class_name": "Leaderboard", "methods": ["create", "get", "get_all", "delete", "refresh", "get_name"]},
     {"class_name": "LineageGroup", "methods": ["create", "get", "update", "delete", "refresh", "get_name"]},
     {"class_name": "MlflowTrackingServer", "methods": ["create", "get", "update", "delete", "refresh", "get_name"]},
     {"class_name": "Model", "methods": ["create", "get", "delete", "refresh", "get_name"]},

@@ -17,6 +17,7 @@ from __future__ import absolute_import
 import datetime
 import json
 import logging
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -37,6 +38,7 @@ from sagemaker.core.shapes.shapes import (
     LeaderboardEvaluationResult,
     LeaderboardRequiredMetric,
     LeaderboardSortMetric,
+    LeaderboardSummary,
     Tag,
 )
 
@@ -44,8 +46,9 @@ NAME = "support-bot-models"
 ARN = f"arn:aws:sagemaker:us-west-2:123456789012:leaderboard/{NAME}"
 CANDIDATE_ID = "c-3rhl9ds4abc"
 MODEL_REF = "arn:aws:sagemaker:us-west-2:123456789012:model-package/support-bot/3"
-DATASET_ARN = "arn:aws:sagemaker:us-west-2:123456789012:dataset/support-golden-v4/def456"
-CRITERIA_ARN = "arn:aws:sagemaker:us-west-2:123456789012:eval-criteria/support-bar/2"
+HUB_CONTENT = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/support-hub"
+DATASET_ARN = f"{HUB_CONTENT}/DataSet/support-golden-v4/1.0.0"
+CRITERIA_ARN = f"{HUB_CONTENT}/JsonDoc/support-bar/1.0.0"
 RECORDED_AT = datetime.datetime(2026, 10, 22, 18, 0, tzinfo=datetime.timezone.utc)
 KB_ARN = "arn:aws:bedrock:us-west-2:123456789012:knowledge-base/KB12345678"
 SERVICE_MODEL_PATH = (
@@ -236,12 +239,98 @@ class TestLeaderboardGetRefreshDelete:
     def test_service_errors_surface_as_client_errors(self, client):
         """A ResourceNotFound from the service propagates unchanged."""
         client.get_leaderboard.side_effect = botocore.exceptions.ClientError(
-            {"Error": {"Code": "ResourceNotFound", "Message": "not found"}}, "GetLeaderboard"
+            {"Error": {"Code": "ResourceNotFound", "Message": "not found"}},
+            "GetLeaderboard",
         )
 
         with pytest.raises(botocore.exceptions.ClientError) as error:
             Leaderboard.get(arn=ARN)
         assert error.value.response["Error"]["Code"] == "ResourceNotFound"
+
+    def test_delete_with_candidates_raises_conflict(self, client):
+        """DeleteLeaderboard refuses a leaderboard that still has candidates."""
+        client.delete_leaderboard.side_effect = botocore.exceptions.ClientError(
+            {"Error": {"Code": "ConflictException", "Message": "has candidates"}},
+            "DeleteLeaderboard",
+        )
+        leaderboard = Leaderboard.get(arn=ARN)
+
+        with pytest.raises(botocore.exceptions.ClientError) as error:
+            leaderboard.delete()
+        assert error.value.response["Error"]["Code"] == "ConflictException"
+
+
+def leaderboard_summary(name):
+    """One ListLeaderboards item."""
+    return {
+        "Arn": f"arn:aws:sagemaker:us-west-2:123456789012:leaderboard/{name}",
+        "Name": name,
+        "CreationTime": RECORDED_AT,
+        "LastModifiedTime": RECORDED_AT,
+    }
+
+
+class TestLeaderboardGetAll:
+    """Leaderboard.get_all(), backed by ListLeaderboards."""
+
+    @pytest.fixture
+    def by_arn(self, client):
+        """GetLeaderboard answers with the leaderboard the request names."""
+        client.get_leaderboard.side_effect = lambda **kwargs: leaderboard_response(
+            Arn=kwargs["Arn"], Name=kwargs["Arn"].rsplit("/", 1)[-1]
+        )
+        return client
+
+    def test_pages_and_reads_each_leaderboard_by_arn(self, by_arn):
+        """Every page is read, and each listed leaderboard is read back by its ARN."""
+        by_arn.list_leaderboards.side_effect = [
+            {"Items": [leaderboard_summary("lb-1")], "NextToken": "t1"},
+            {"Items": [leaderboard_summary("lb-2")]},
+        ]
+
+        leaderboards = list(Leaderboard.get_all())
+
+        assert [lb.name for lb in leaderboards] == ["lb-1", "lb-2"]
+        first_call, second_call = by_arn.list_leaderboards.call_args_list
+        assert first_call.kwargs == {}
+        assert second_call.kwargs == {"NextToken": "t1"}
+        assert [c.kwargs for c in by_arn.get_leaderboard.call_args_list] == [
+            {"Arn": leaderboard_summary("lb-1")["Arn"]},
+            {"Arn": leaderboard_summary("lb-2")["Arn"]},
+        ]
+
+    def test_listed_leaderboards_have_the_full_attributes(self, by_arn):
+        """A listed leaderboard carries what GetLeaderboard returns, not only the summary."""
+        by_arn.list_leaderboards.return_value = {"Items": [leaderboard_summary("lb-1")]}
+
+        leaderboard = next(iter(Leaderboard.get_all()))
+
+        assert leaderboard.type == "CUSTOMER_MODEL"
+        assert leaderboard.required_metrics[0].criterion_name == "quality"
+        assert leaderboard.creation_time == RECORDED_AT
+
+    def test_listed_leaderboards_can_be_deleted(self, by_arn):
+        """A listed leaderboard is addressable, so delete() sends its ARN."""
+        by_arn.list_leaderboards.return_value = {"Items": [leaderboard_summary("lb-1")]}
+
+        next(iter(Leaderboard.get_all())).delete()
+
+        by_arn.delete_leaderboard.assert_called_once_with(Arn=leaderboard_summary("lb-1")["Arn"])
+
+    def test_no_leaderboards(self, client):
+        """An account without leaderboards lists nothing and reads nothing."""
+        client.list_leaderboards.return_value = {"Items": []}
+
+        assert list(Leaderboard.get_all()) == []
+        client.get_leaderboard.assert_not_called()
+
+    def test_summary_shape(self):
+        """LeaderboardSummary holds the four ListLeaderboards fields, all optional."""
+        summary = LeaderboardSummary(arn=ARN, name=NAME)
+
+        assert (summary.arn, summary.name) == (ARN, NAME)
+        assert isinstance(summary.creation_time, Unassigned)
+        assert isinstance(summary.last_modified_time, Unassigned)
 
 
 class TestCandidateCreate:
@@ -386,7 +475,6 @@ class TestCandidateDimensions:
     def test_get_all_candidates_carry_dimensions(self, client):
         """Listed candidates are read back in full, so they report their dimensions."""
         client.list_candidates.return_value = {
-            "LeaderboardArn": ARN,
             "Items": [candidate_summary("c-1")],
         }
         client.get_candidate.side_effect = None
@@ -504,6 +592,156 @@ class TestCandidateConfigAgainstServiceModel:
         assert config.required_members == ["ModelRef", "EvalCriteriaArn"]
 
 
+class TestLeaderboardErrorsInServiceModel:
+    """The leaderboard operations declare the errors the service returns."""
+
+    NOT_FOUND_OPERATIONS = [
+        "AddCandidate",
+        "DeleteCandidate",
+        "DeleteLeaderboard",
+        "GetCandidate",
+        "GetLeaderboard",
+        "ListCandidates",
+    ]
+    ALL_OPERATIONS = NOT_FOUND_OPERATIONS + ["CreateLeaderboard", "ListLeaderboards"]
+
+    @pytest.fixture(scope="class")
+    def model(self):
+        """The sample service model as botocore loads it."""
+        return ServiceModel(json.loads(SERVICE_MODEL_PATH.read_text()), "sagemaker")
+
+    @staticmethod
+    def errors(model, operation):
+        """The names of the error shapes an operation declares."""
+        return {shape.name for shape in model.operation_model(operation).error_shapes}
+
+    @pytest.mark.parametrize("operation", NOT_FOUND_OPERATIONS)
+    def test_missing_resource_is_the_shared_resource_not_found(self, model, operation):
+        """A missing leaderboard or candidate is SageMaker's shared ResourceNotFound."""
+        assert "ResourceNotFound" in self.errors(model, operation)
+
+    @pytest.mark.parametrize("operation", ALL_OPERATIONS)
+    def test_no_operation_declares_a_leaderboard_specific_not_found(self, model, operation):
+        """No leaderboard operation declares a separate ResourceNotFoundException."""
+        assert "ResourceNotFoundException" not in self.errors(model, operation)
+
+    def test_there_is_no_resource_not_found_exception_shape(self, model):
+        """The model has no ResourceNotFoundException to collide with ResourceNotFound."""
+        assert "ResourceNotFoundException" not in model.shape_names
+
+    def test_add_candidate_declares_the_candidate_limit(self, model):
+        """AddCandidate fails with ResourceLimitExceeded past the per-leaderboard limit."""
+        assert "ResourceLimitExceeded" in self.errors(model, "AddCandidate")
+
+    def test_delete_leaderboard_declares_conflict(self, model):
+        """DeleteLeaderboard refuses a leaderboard that still has candidates."""
+        assert "ConflictException" in self.errors(model, "DeleteLeaderboard")
+
+    @pytest.mark.parametrize("operation", ["ListCandidates", "ListLeaderboards"])
+    def test_list_responses_hold_only_items_and_next_token(self, model, operation):
+        """A paginated response has no field besides the result list and the token."""
+        output = model.operation_model(operation).output_shape
+
+        assert set(output.members) == {"Items", "NextToken"}
+
+
+class TestLeaderboardInputPatternsInServiceModel:
+    """The model declares the input patterns the service validates.
+
+    botocore does not check patterns on the client, so these assert the declared pattern and that
+    the test fixtures in this module match it.
+    """
+
+    @pytest.fixture(scope="class")
+    def model(self):
+        """The sample service model as botocore loads it."""
+        return ServiceModel(json.loads(SERVICE_MODEL_PATH.read_text()), "sagemaker")
+
+    @staticmethod
+    def declared(model, shape_name):
+        """The shape's declared pattern."""
+        return model.shape_for(shape_name).metadata["pattern"]
+
+    @classmethod
+    def matches(cls, model, shape_name, value):
+        """Match a pattern with no Unicode classes, anchored as the service applies it.
+
+        Python's re has no \\p{...} classes, so patterns that use them are compared as strings.
+        """
+        pattern = cls.declared(model, shape_name)
+        assert "\\p{" not in pattern, shape_name
+        return bool(re.fullmatch(pattern, value))
+
+    @pytest.mark.parametrize(
+        "member, shape_name",
+        [
+            ("DatasetArn", "LeaderboardDatasetArn"),
+            ("EvalCriteriaArn", "LeaderboardEvalCriteriaArn"),
+            ("PromptTemplateArn", "LeaderboardPromptTemplateArn"),
+        ],
+    )
+    def test_customer_model_config_members_use_dedicated_shapes(self, model, member, shape_name):
+        """Each ARN member has its own shape rather than a shared generic ARN."""
+        config = model.shape_for("LeaderboardCustomerModelConfig")
+
+        assert config.members[member].name == shape_name
+        assert "LeaderboardCustomerArn" not in model.shape_names
+
+    def test_dataset_is_a_hub_dataset_or_an_s3_uri(self, model):
+        """DatasetArn is a hub-content DataSet ARN or an s3:// URI."""
+        pattern = self.declared(model, "LeaderboardDatasetArn")
+        hub_dataset, s3_uri = pattern[1:-1].split("|s3://", 1)
+
+        assert re.fullmatch(hub_dataset, DATASET_ARN)
+        assert not re.fullmatch(hub_dataset, "arn:aws:s3:::my-eval-dataset/data")
+        assert s3_uri.startswith("[a-z0-9]")
+
+    @pytest.mark.parametrize(
+        "value, valid",
+        [
+            (CRITERIA_ARN, True),
+            ("arn:aws:sagemaker:us-west-2:123456789012:eval-criteria/legacy-form", False),
+        ],
+    )
+    def test_eval_criteria_is_a_hub_json_doc(self, model, value, valid):
+        """EvalCriteriaArn is a hub-content JsonDoc ARN."""
+        assert self.matches(model, "LeaderboardEvalCriteriaArn", value) is valid
+
+    def test_prompt_template_is_a_hub_content_or_bedrock_prompt(self, model):
+        """PromptTemplateArn is a hub-content ARN or a Bedrock prompt ARN."""
+        pattern = self.declared(model, "LeaderboardPromptTemplateArn")
+
+        assert ":hub-content/" in pattern
+        assert ":bedrock:" in pattern and ":prompt/" in pattern
+
+    @pytest.mark.parametrize(
+        "shape_name, value, valid",
+        [
+            ("LeaderboardSourceId", "nightly-eval-2026-10-22", True),
+            ("LeaderboardSourceId", "has space", False),
+            ("LeaderboardSourceUrl", "https://example.com/run/1", True),
+            ("LeaderboardSourceUrl", "http://example.com/run/1", False),
+        ],
+    )
+    def test_source_id_and_https_source_url(self, model, shape_name, value, valid):
+        """SourceId is an MLflow-style run id and SourceUrl must be https."""
+        assert self.matches(model, shape_name, value) is valid
+
+    @pytest.mark.parametrize(
+        "shape_name, pattern",
+        [
+            ("LeaderboardCandidateDisplayName", "[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"),
+            ("LeaderboardReferenceValue", "[\\p{L}\\p{M}\\p{Z}\\p{S}\\p{N}\\p{P}]*"),
+            ("LeaderboardLabelKey", "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"),
+            ("LeaderboardLabelValue", "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"),
+            ("LeaderboardReferenceKey", "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"),
+        ],
+    )
+    def test_text_fields_use_sagemaker_patterns(self, model, shape_name, pattern):
+        """Display names, labels and references reuse SageMaker's description and tag patterns."""
+        assert self.declared(model, shape_name) == pattern
+
+
 class TestCandidateGetRefreshDelete:
     """Candidate.get(), refresh() and delete()."""
 
@@ -547,8 +785,8 @@ class TestCandidateGetAll:
     def test_pages_and_builds_addressable_candidates(self, client):
         """Every page is read, and each listed candidate carries the request's leaderboard ARN."""
         client.list_candidates.side_effect = [
-            {"LeaderboardArn": ARN, "Items": [candidate_summary("c-1")], "NextToken": "t1"},
-            {"LeaderboardArn": ARN, "Items": [candidate_summary("c-2")]},
+            {"Items": [candidate_summary("c-1")], "NextToken": "t1"},
+            {"Items": [candidate_summary("c-2")]},
         ]
 
         candidates = list(
@@ -576,7 +814,6 @@ class TestCandidateGetAll:
     def test_listed_candidates_are_read_back_in_full(self, client):
         """Each listed candidate is refreshed, so it has the full GetCandidate attributes."""
         client.list_candidates.return_value = {
-            "LeaderboardArn": ARN,
             "Items": [candidate_summary("c-1")],
         }
 
@@ -588,6 +825,6 @@ class TestCandidateGetAll:
 
     def test_empty_list(self, client):
         """A leaderboard with no candidates yields nothing."""
-        client.list_candidates.return_value = {"LeaderboardArn": ARN, "Items": []}
+        client.list_candidates.return_value = {"Items": []}
 
         assert list(Candidate.get_all(leaderboard_arn=ARN)) == []
