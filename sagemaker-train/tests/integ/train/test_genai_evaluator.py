@@ -48,6 +48,7 @@ evaluated every row. Neither _scores.json nor _criteria.json is enough on its ow
 both are keyed by task name, so a placeholder scorer that marks every row correct
 still writes the expected task and a verdict with every row passing.
 """
+
 from __future__ import absolute_import
 
 import io
@@ -171,14 +172,18 @@ def _cells():
             if missing:
                 marks.append(pytest.mark.skip(reason="requires %s" % ", ".join(missing)))
             if (candidate, scorer) in _KNOWN_GAPS:
-                marks.append(pytest.mark.xfail(reason=_KNOWN_GAPS[(candidate, scorer)], strict=False))
-            cells.append(pytest.param(candidate, scorer, id="%s-%s" % (candidate, scorer), marks=marks))
+                marks.append(
+                    pytest.mark.xfail(reason=_KNOWN_GAPS[(candidate, scorer)], strict=False)
+                )
+            cells.append(
+                pytest.param(candidate, scorer, id="%s-%s" % (candidate, scorer), marks=marks)
+            )
     return cells
 
 
 def _read_newest(s3, s3_prefix, relative_suffix):
     """Read the newest run-*/eval_results/*<suffix> under a job-scoped output prefix."""
-    bucket, _, prefix = s3_prefix[len("s3://"):].partition("/")
+    bucket, _, prefix = s3_prefix[len("s3://") :].partition("/")
     matches = [
         obj
         for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
@@ -200,10 +205,10 @@ def _eval_log_scorers(s3, s3_prefix):
     entry = zipfile.ZipFile(io.BytesIO(data)).getinfo("header.json")
     name_length, extra_length = struct.unpack(
         "<HH",
-        data[entry.header_offset + 26:entry.header_offset + _ZIP_LOCAL_HEADER_SIZE],
+        data[entry.header_offset + 26 : entry.header_offset + _ZIP_LOCAL_HEADER_SIZE],
     )
     start = entry.header_offset + _ZIP_LOCAL_HEADER_SIZE + name_length + extra_length
-    raw = data[start:start + entry.compress_size]
+    raw = data[start : start + entry.compress_size]
     if entry.compress_type != _ZIP_METHOD_STORED:
         raw = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)).read()
     header = json.loads(raw)
@@ -225,7 +230,7 @@ def test_genai_evaluator_candidate_by_scorer(candidate, scorer):
         job_name="integ-%s-%s" % (candidate, scorer),
         region=region,
         endpoint_url=os.environ.get(_PREFIX + "ENDPOINT_URL") or None,
-        **dict(candidate_kwargs(_env(candidate_env)), **scorer_kwargs(_env(scorer_env)))
+        **dict(candidate_kwargs(_env(candidate_env)), **scorer_kwargs(_env(scorer_env))),
     )
 
     execution = evaluator.evaluate()
@@ -253,7 +258,11 @@ def test_genai_evaluator_candidate_by_scorer(candidate, scorer):
         _EXPECTED_SCORER[scorer],
     )
     scores = _read_json(s3, execution.s3_output_path, "_scores.json")
-    assert expected_task in scores, "scorer %r wrote %s, not %r" % (scorer, list(scores), expected_task)
+    assert expected_task in scores, "scorer %r wrote %s, not %r" % (
+        scorer,
+        list(scores),
+        expected_task,
+    )
     assert execution.scores(), "scores() returned nothing"
 
     # The criteria verdict evaluated every row. A wrong scorer still completes the job

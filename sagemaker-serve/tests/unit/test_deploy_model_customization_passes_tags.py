@@ -12,6 +12,7 @@
 # language governing permissions and limitations under the License.
 """Tests that ModelBuilder.deploy forwards tags onto the resources a model customization
 deployment creates."""
+
 from __future__ import absolute_import
 
 from contextlib import ExitStack

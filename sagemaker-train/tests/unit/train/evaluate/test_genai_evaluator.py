@@ -11,6 +11,7 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 """Unit tests for GenAIEvaluator - config contract, submission, polling, scores."""
+
 from __future__ import absolute_import
 
 import datetime
@@ -19,7 +20,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 from unittest.mock import MagicMock, patch
 
-from sagemaker.core.workflow.execution_variables import ExecutionVariable, ExecutionVariables
+from sagemaker.core.workflow.execution_variables import ExecutionVariable
 from sagemaker.core.workflow.functions import Join
 from sagemaker.core.workflow.parameters import ParameterString
 from sagemaker.core.workflow.pipeline_context import (
@@ -48,7 +49,6 @@ from sagemaker.train.evaluate.genai_evaluator import (
     _flatten_scores,
     _is_transient_client_error,
 )
-
 
 # --- Constants ---
 REGION = "us-west-2"
@@ -266,7 +266,9 @@ class TestJudgeModel:
 
     def test_judge_model_is_independent_of_the_candidate_provider(self):
         config = _make_evaluator(
-            inference_provider="SAGEMAKER", model=None, endpoint_arn=ENDPOINT_ARN,
+            inference_provider="SAGEMAKER",
+            model=None,
+            endpoint_arn=ENDPOINT_ARN,
             judge_model=self.JUDGE,
         ).build_config()
         assert config["EvaluationMethod"]["JudgeModelConfig"]["ModelIdentity"] == {
@@ -399,9 +401,10 @@ class TestJudgeModelInferenceProfile:
         evaluator = _make_evaluator(judge_model=self.BARE)
         client = MagicMock()
         client.create_job.return_value = {"JobArn": JOB_ARN}
-        with patch(
-            "sagemaker.train.evaluate.genai_evaluator._client", return_value=self._bedrock()
-        ), patch.object(GenAIEvaluator, "_resolve_client", return_value=client):
+        with (
+            patch("sagemaker.train.evaluate.genai_evaluator._client", return_value=self._bedrock()),
+            patch.object(GenAIEvaluator, "_resolve_client", return_value=client),
+        ):
             evaluator.evaluate()
         job_config = json.loads(client.create_job.call_args.kwargs["JobConfigDocument"])
         assert job_config["EvaluationMethod"]["JudgeModelConfig"] == {
@@ -612,9 +615,7 @@ class TestInferenceParams:
     """Models[].InferenceParams passthrough, per GenAIEvaluation/1.0.0."""
 
     def _model(self, **overrides):
-        return _make_evaluator(**overrides).build_config()["EvaluationCandidate"][
-            "Models"
-        ][0]
+        return _make_evaluator(**overrides).build_config()["EvaluationCandidate"]["Models"][0]
 
     def test_omitted_by_default(self):
         model = self._model()
@@ -1092,8 +1093,9 @@ class TestSubmission:
         default_session.sagemaker_client = client
         default_session.get_caller_identity_arn.return_value = ROLE
 
-        with patch("boto3.Session", return_value=boto_session), patch(
-            "sagemaker.core.helper.session_helper.Session", return_value=default_session
+        with (
+            patch("boto3.Session", return_value=boto_session),
+            patch("sagemaker.core.helper.session_helper.Session", return_value=default_session),
         ):
             evaluator = GenAIEvaluator(
                 model=MODEL,
@@ -1228,9 +1230,11 @@ class TestEndpointOverride:
         assert evaluator._resolve_client(REGION) is session.sagemaker_client
 
     def test_default_session_falls_back_to_us_west_2(self):
-        with patch.dict("os.environ", {}, clear=True), patch("boto3.Session") as boto_session, patch(
-            "sagemaker.core.helper.session_helper.Session"
-        ) as session_cls:
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("boto3.Session") as boto_session,
+            patch("sagemaker.core.helper.session_helper.Session") as session_cls,
+        ):
             session = session_cls.return_value
             session.sagemaker_config = None
             session.boto_region_name = "us-west-2"
@@ -1491,9 +1495,10 @@ class TestScoreRetrieval:
             {"JobArn": JOB_ARN + "/job-a"},
             {"JobArn": JOB_ARN + "/job-b"},
         ]
-        with patch.object(
-            GenAIEvaluator, "_mint_job_name", side_effect=["job-a", "job-b"]
-        ), patch.object(GenAIEvaluator, "_resolve_client", return_value=client):
+        with (
+            patch.object(GenAIEvaluator, "_mint_job_name", side_effect=["job-a", "job-b"]),
+            patch.object(GenAIEvaluator, "_resolve_client", return_value=client),
+        ):
             first = evaluator.evaluate()
             second = evaluator.evaluate()
         first.job_status = "Completed"
@@ -2058,9 +2063,7 @@ class TestPipelineCapture:
             with pytest.warns(UserWarning):
                 execute_job_functions(evaluator.evaluate())
 
-        assert session.context.args["Tags"] == [
-            {"Key": "sagemaker:project-id", "Value": "p-1"}
-        ]
+        assert session.context.args["Tags"] == [{"Key": "sagemaker:project-id", "Value": "p-1"}]
 
     def test_tags_are_omitted_from_the_captured_request_when_unset(self):
         session = self._pipeline_session()
@@ -2129,9 +2132,7 @@ class TestPipelineVariableIdentity:
             inference_provider="SAGEMAKER",
             input_model_package_arn=self._finetune_output(),
         )
-        identity = evaluator.build_config()["EvaluationCandidate"]["Models"][0][
-            "ModelIdentity"
-        ]
+        identity = evaluator.build_config()["EvaluationCandidate"]["Models"][0]["ModelIdentity"]
         assert identity["ModelId"] == SM_BASE_MODEL
         assert identity["InputModelPackageArn"] is evaluator.input_model_package_arn
 
@@ -2147,9 +2148,7 @@ class TestPipelineVariableIdentity:
 
     def test_a_literal_non_arn_endpoint_is_still_rejected(self):
         with pytest.raises(ValueError, match="must be an ARN"):
-            _make_evaluator(
-                model=None, inference_provider="SAGEMAKER", endpoint_arn="my-endpoint"
-            )
+            _make_evaluator(model=None, inference_provider="SAGEMAKER", endpoint_arn="my-endpoint")
 
     def test_a_reference_is_still_rejected_for_a_bedrock_candidate(self):
         """BEDROCK names its candidate by ``model`` alone, reference or not."""
@@ -2226,8 +2225,7 @@ class TestPipelineVariableIdentity:
             i
             for i, value in enumerate(values)
             if not isinstance(value, str)
-            and getattr(value, "expr", None)
-            == {"Get": "Steps.finetune.OutputModelPackageArn"}
+            and getattr(value, "expr", None) == {"Get": "Steps.finetune.OutputModelPackageArn"}
         )
         assert values[index - 1].endswith('"InputModelPackageArn": "')
         assert values[index + 1].startswith('"')
@@ -2249,9 +2247,7 @@ class TestPipelineVariableIdentity:
         with patch.object(GenAIEvaluator, "_resolve_client", return_value=MagicMock()):
             with pytest.warns(UserWarning):
                 step = JobStep(name="evaluate", step_args=evaluator.evaluate())
-            upstream = StepsCompiler.get_upstream_steps_from_step_arguments(
-                step.arguments
-            )
+            upstream = StepsCompiler.get_upstream_steps_from_step_arguments(step.arguments)
 
         assert "finetune" in upstream
 
@@ -2277,7 +2273,6 @@ class TestPipelineVariableIdentity:
 
         client.create_job.assert_not_called()
 
-
     # --- the output prefix may be a pipeline variable -------------------------
 
     def test_s3_output_path_accepts_a_pipeline_variable(self):
@@ -2300,6 +2295,7 @@ class TestPipelineVariableIdentity:
                 evaluator.evaluate()
 
         client.create_job.assert_not_called()
+
 
 class TestDirectSubmissionIsUnchanged:
     """Adding the pipeline path must not move the non-pipeline path at all."""
@@ -2361,9 +2357,7 @@ class TestPipelineVariableDatasetAndTags:
         from sagemaker.core.workflow.functions import JsonGet
         from sagemaker.core.workflow.properties import PropertyFile
 
-        property_file = PropertyFile(
-            name="prep", output_name="prep", path="prep.json"
-        )
+        property_file = PropertyFile(name="prep", output_name="prep", path="prep.json")
         return JsonGet(step_name="prep", property_file=property_file, json_path=path)
 
     @staticmethod
@@ -2377,9 +2371,10 @@ class TestPipelineVariableDatasetAndTags:
         value = self._jsonget("dataset_s3")
         evaluator = _make_evaluator(dataset=value)
         assert evaluator.dataset is value
-        assert evaluator.build_config()["EvaluationDataset"]["DataSource"]["S3DataSource"][
-            "S3Uri"
-        ] is value
+        assert (
+            evaluator.build_config()["EvaluationDataset"]["DataSource"]["S3DataSource"]["S3Uri"]
+            is value
+        )
 
     def test_literal_dataset_still_validated(self):
         with pytest.raises(ValueError, match="must be an s3:// URI"):

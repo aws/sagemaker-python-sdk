@@ -10,7 +10,7 @@ from __future__ import absolute_import
 import logging
 import re
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import boto3
 from botocore.exceptions import ClientError
@@ -26,9 +26,6 @@ from sagemaker.core.shapes import Tag, VpcConfig
 from sagemaker.core.training.configs import Compute, HyperPodCompute
 from sagemaker.core.utils.utils import Unassigned, serialize
 from sagemaker.core.workflow.pipeline_context import PipelineSession
-
-if TYPE_CHECKING:
-    from sagemaker.core.helper.session_helper import Session
 
 from sagemaker.train.base_trainer import BaseTrainer
 from sagemaker.train.agent_rft_job import AgentRFTJob
@@ -898,8 +895,8 @@ class BaseEvaluator(BaseModel):
 
         if self._is_pipeline_capture:
             return {
-                'artifact_source_uri': artifact_source_uri,
-                'resolved_model_artifact_arn': None,
+                "artifact_source_uri": artifact_source_uri,
+                "resolved_model_artifact_arn": None,
             }
 
         # Get or create artifact ARN from the source URI
@@ -970,7 +967,10 @@ class BaseEvaluator(BaseModel):
         Returns:
             str: Selected template string
         """
-        if self._source_model_package_arn is None and self._pipeline_source_model_package_arn() is None:
+        if (
+            self._source_model_package_arn is None
+            and self._pipeline_source_model_package_arn() is None
+        ):
             _logger.info("Using base-only template for JumpStart model")
             return base_only_template
         else:
@@ -1008,14 +1008,14 @@ class BaseEvaluator(BaseModel):
         import json
 
         definition = json.loads(self._render_pipeline_definition(template_str, context))
-        training_steps = [step for step in definition['Steps'] if step['Type'] == 'Training']
+        training_steps = [step for step in definition["Steps"] if step["Type"] == "Training"]
         if len(training_steps) != 1:
             raise ValueError(
                 f"{type(self).__name__} runs {len(training_steps)} training jobs "
                 f"({', '.join(step['Name'] for step in training_steps)}); only an evaluation that "
                 "runs exactly one job composes as a TrainingStep."
             )
-        request = training_steps[0]['Arguments']
+        request = training_steps[0]["Arguments"]
 
         override = self._pipeline_source_model_package_arn()
         if override is not None and not isinstance(override, str):
@@ -1024,10 +1024,11 @@ class BaseEvaluator(BaseModel):
         tags: List[TagsDict] = []
         if self._is_jumpstart_model:
             from sagemaker.core.jumpstart.utils import add_jumpstart_model_info_tags
+
             tags = add_jumpstart_model_info_tags(tags, self.model, "*")
         tags.extend(self.tags or [])
         if tags:
-            request['Tags'] = [self._as_tag(tag) for tag in tags]
+            request["Tags"] = [self._as_tag(tag) for tag in tags]
 
         self.sagemaker_session._intercept_create_request(serialize(request), None, "train")
 
@@ -1035,7 +1036,10 @@ class BaseEvaluator(BaseModel):
     def _as_tag(tag: Any) -> Tag:
         if isinstance(tag, Tag):
             return tag
-        return Tag(key=str(tag.get("key") or tag.get("Key")), value=str(tag.get("value") or tag.get("Value")))
+        return Tag(
+            key=str(tag.get("key") or tag.get("Key")),
+            value=str(tag.get("value") or tag.get("Value")),
+        )
 
     @classmethod
     def _substitute(cls, value: Any, sentinel: str, replacement: Any) -> Any:

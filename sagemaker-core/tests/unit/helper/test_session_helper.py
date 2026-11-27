@@ -1074,20 +1074,29 @@ class TestCreateEndpointConfig:
     @pytest.mark.parametrize(
         "pool_instance_types, kms_key",
         # ml.p3 is EBS-backed; g5 and g6e have NVMe instance storage only.
-        [(["ml.g5.2xlarge", "ml.p3.2xlarge"], "config-kms-key"),
-         (["ml.g5.2xlarge", "ml.g6e.2xlarge"], None)],
+        [
+            (["ml.g5.2xlarge", "ml.p3.2xlarge"], "config-kms-key"),
+            (["ml.g5.2xlarge", "ml.g6e.2xlarge"], None),
+        ],
     )
     def test_create_endpoint_config_with_instance_pools_resolves_the_config_kms_key(
         self, mock_boto_session, mock_sagemaker_client, pool_instance_types, kms_key
     ):
         """A variant with instance pools takes the config file's KMS key if a pool supports it."""
         mock_sagemaker_client.create_endpoint.return_value = {"EndpointArn": "arn"}
-        sagemaker_config = {"SchemaVersion": "1.0",
-                            "SageMaker": {"EndpointConfig": {"KmsKeyId": "config-kms-key"}}}
-        session = Session(boto_session=mock_boto_session, sagemaker_client=mock_sagemaker_client,
-                          sagemaker_config=sagemaker_config)
-        pools = [{"InstanceType": instance_type, "Priority": priority}
-                 for priority, instance_type in enumerate(pool_instance_types, start=1)]
+        sagemaker_config = {
+            "SchemaVersion": "1.0",
+            "SageMaker": {"EndpointConfig": {"KmsKeyId": "config-kms-key"}},
+        }
+        session = Session(
+            boto_session=mock_boto_session,
+            sagemaker_client=mock_sagemaker_client,
+            sagemaker_config=sagemaker_config,
+        )
+        pools = [
+            {"InstanceType": instance_type, "Priority": priority}
+            for priority, instance_type in enumerate(pool_instance_types, start=1)
+        ]
         variant = {"VariantName": "AllTraffic", "ModelName": "my-model", "InstancePools": pools}
 
         with patch.object(session, "_append_sagemaker_config_tags", return_value=[]):
@@ -1115,8 +1124,10 @@ class TestCreateEndpointConfig:
 
         with patch.object(session, "_append_sagemaker_config_tags", return_value=[]):
             session.endpoint_from_production_variants(
-                name="traced", production_variants=production_variants,
-                tracing_config_dict=tracing, wait=False,
+                name="traced",
+                production_variants=production_variants,
+                tracing_config_dict=tracing,
+                wait=False,
             )
             session.endpoint_from_production_variants(
                 name="untraced", production_variants=production_variants, wait=False
@@ -1184,6 +1195,7 @@ class TestCreateEndpointConfig:
             "EnableTracing": True,
             "InitialSamplingPercentage": 10,
         }
+
 
 class TestImportHubContent:
     """Test import_hub_content method."""
@@ -1684,27 +1696,55 @@ class TestProductionVariant:
         )
         assert result["InferenceAmiVersion"] == "al2-ami-sagemaker-inference-gpu-2"
 
-    POOLS = [{"InstanceType": "ml.g6e.2xlarge", "Priority": 1},
-             {"InstanceType": "ml.g5.12xlarge", "Priority": 2, "ModelNameOverride": "m-g5"}]
+    POOLS = [
+        {"InstanceType": "ml.g6e.2xlarge", "Priority": 1},
+        {"InstanceType": "ml.g5.12xlarge", "Priority": 2, "ModelNameOverride": "m-g5"},
+    ]
 
     @pytest.mark.parametrize(
         "kwargs, expected",
         [
             # Instance pools replace the instance type; the other settings still apply.
-            (dict(instance_type="ml.g6e.2xlarge", volume_size=30, instance_pools=POOLS,
-                  variant_instance_provision_timeout=900),
-             {"InstancePools": POOLS, "InstanceType": "absent", "VolumeSizeInGB": 30,
-              "VariantInstanceProvisionTimeoutInSeconds": 900}),
-            (dict(instance_pools=POOLS), {"InstancePools": POOLS, "InstanceType": "absent",
-                                          "VariantInstanceProvisionTimeoutInSeconds": "absent"}),
+            (
+                dict(
+                    instance_type="ml.g6e.2xlarge",
+                    volume_size=30,
+                    instance_pools=POOLS,
+                    variant_instance_provision_timeout=900,
+                ),
+                {
+                    "InstancePools": POOLS,
+                    "InstanceType": "absent",
+                    "VolumeSizeInGB": 30,
+                    "VariantInstanceProvisionTimeoutInSeconds": 900,
+                },
+            ),
+            (
+                dict(instance_pools=POOLS),
+                {
+                    "InstancePools": POOLS,
+                    "InstanceType": "absent",
+                    "VariantInstanceProvisionTimeoutInSeconds": "absent",
+                },
+            ),
             # The provision timeout applies only with instance pools.
-            (dict(instance_type="ml.m5.xlarge", variant_instance_provision_timeout=900),
-             {"InstanceType": "ml.m5.xlarge", "InstancePools": "absent",
-              "VariantInstanceProvisionTimeoutInSeconds": "absent"}),
+            (
+                dict(instance_type="ml.m5.xlarge", variant_instance_provision_timeout=900),
+                {
+                    "InstanceType": "ml.m5.xlarge",
+                    "InstancePools": "absent",
+                    "VariantInstanceProvisionTimeoutInSeconds": "absent",
+                },
+            ),
             # A serverless variant has no instance pools.
-            (dict(serverless_inference_config={"MemorySizeInMB": 2048}, instance_pools=POOLS),
-             {"ServerlessConfig": {"MemorySizeInMB": 2048}, "InstancePools": "absent",
-              "InstanceType": "absent"}),
+            (
+                dict(serverless_inference_config={"MemorySizeInMB": 2048}, instance_pools=POOLS),
+                {
+                    "ServerlessConfig": {"MemorySizeInMB": 2048},
+                    "InstancePools": "absent",
+                    "InstanceType": "absent",
+                },
+            ),
         ],
     )
     def test_production_variant_with_instance_pools(self, kwargs, expected):

@@ -16,6 +16,7 @@
 The inner call's step arguments must reach the outer replay, or no
 CreateTrainingJob request is captured.
 """
+
 from __future__ import absolute_import
 
 from unittest.mock import MagicMock, Mock, PropertyMock, patch
@@ -78,37 +79,46 @@ def _stub_aws_seams(tmp_path):
 
     hyperparameters = Mock()
     hyperparameters.to_dict.return_value = {}
-    with patch(
-        "sagemaker.train.common_utils.model_resolution._resolve_base_model",
-        return_value=_base_model_only(),
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator._resolve_mlflow_resource_arn", return_value=None
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.resolve_and_validate_role", return_value=ROLE
-    ), patch(
-        "sagemaker.train.defaults.resolve_and_validate_role", return_value=ROLE
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.verify_evaluation_caller_permissions",
-        return_value=None,
-    ), patch.object(
-        CustomScorerEvaluator,
-        "hyperparameters",
-        new_callable=PropertyMock,
-        return_value=hyperparameters,
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._get_smtj_eval_recipes",
-        return_value=[RECIPE_METADATA],
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._download_and_load_recipe",
-        side_effect=lambda uri, session: ({"run": {"name": "eval"}}, recipe_path),
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._download_eval_override_spec",
-        return_value={},
-    ), patch(
-        "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._resolve_eval_model_input",
-        return_value=(None, None),
-    ), patch(
-        "sagemaker.train.model_trainer.ModelTrainer.from_recipe", side_effect=_model_trainer
+    with (
+        patch(
+            "sagemaker.train.common_utils.model_resolution._resolve_base_model",
+            return_value=_base_model_only(),
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator._resolve_mlflow_resource_arn",
+            return_value=None,
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.resolve_and_validate_role", return_value=ROLE
+        ),
+        patch("sagemaker.train.defaults.resolve_and_validate_role", return_value=ROLE),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.verify_evaluation_caller_permissions",
+            return_value=None,
+        ),
+        patch.object(
+            CustomScorerEvaluator,
+            "hyperparameters",
+            new_callable=PropertyMock,
+            return_value=hyperparameters,
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._get_smtj_eval_recipes",
+            return_value=[RECIPE_METADATA],
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._download_and_load_recipe",
+            side_effect=lambda uri, session: ({"run": {"name": "eval"}}, recipe_path),
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._download_eval_override_spec",
+            return_value={},
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.BaseEvaluator._resolve_eval_model_input",
+            return_value=(None, None),
+        ),
+        patch("sagemaker.train.model_trainer.ModelTrainer.from_recipe", side_effect=_model_trainer),
     ):
         yield
 

@@ -1206,10 +1206,20 @@ class TestDPOTrainerPipelineSessionCapture:
     """
 
     @staticmethod
-    def _wire(mock_model_package_config, mock_mlflow_config, mock_serverless_config,
-              mock_output_config, mock_convert_channels, mock_input_config,
-              mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-              mock_get_role, mock_get_options, mock_resolve_model):
+    def _wire(
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
         pipeline_session = Mock(spec=PipelineSession)
         pipeline_session.boto_session = Mock()
         pipeline_session.boto_session.region_name = "us-west-2"
@@ -1233,37 +1243,59 @@ class TestDPOTrainerPipelineSessionCapture:
         mock_model_package_config.return_value = {"model_package_group_name": "test-group"}
         return pipeline_session
 
-    @patch('sagemaker.train.dpo_trainer._resolve_model_and_name')
-    @patch('sagemaker.train.dpo_trainer._get_fine_tuning_options_and_model_arn')
-    @patch('sagemaker.train.dpo_trainer.TrainDefaults.get_role')
-    @patch('sagemaker.train.dpo_trainer.TrainDefaults.get_sagemaker_session')
-    @patch('sagemaker.train.dpo_trainer._get_unique_name')
-    @patch('sagemaker.train.dpo_trainer._validate_and_resolve_model_package_group')
-    @patch('sagemaker.train.dpo_trainer._create_input_data_config')
-    @patch('sagemaker.train.dpo_trainer._convert_input_data_to_channels')
-    @patch('sagemaker.train.dpo_trainer._create_output_config')
-    @patch('sagemaker.train.dpo_trainer._create_serverless_config')
-    @patch('sagemaker.train.dpo_trainer._create_mlflow_config')
-    @patch('sagemaker.train.dpo_trainer._create_model_package_config')
-    @patch('sagemaker.core.resources.TrainingJob.create')
+    @patch("sagemaker.train.dpo_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.dpo_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.dpo_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.dpo_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.dpo_trainer._get_unique_name")
+    @patch("sagemaker.train.dpo_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.dpo_trainer._create_input_data_config")
+    @patch("sagemaker.train.dpo_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.dpo_trainer._create_output_config")
+    @patch("sagemaker.train.dpo_trainer._create_serverless_config")
+    @patch("sagemaker.train.dpo_trainer._create_mlflow_config")
+    @patch("sagemaker.train.dpo_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
     def test_train_under_pipeline_session_returns_step_arguments(
-        self, mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-        mock_serverless_config, mock_output_config, mock_convert_channels,
-        mock_input_config, mock_validate_group, mock_unique_name,
-        mock_get_sagemaker_session, mock_get_role, mock_get_options, mock_resolve_model,
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
     ):
         from sagemaker.core.workflow.pipeline_context import _StepArguments
 
         pipeline_session = self._wire(
-            mock_model_package_config, mock_mlflow_config, mock_serverless_config,
-            mock_output_config, mock_convert_channels, mock_input_config,
-            mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-            mock_get_role, mock_get_options, mock_resolve_model)
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_serverless_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
 
-        trainer = DPOTrainer(model="test-model", training_type=TrainingType.LORA,
-                             model_package_group="test-group",
-                             training_dataset="s3://bucket/train",
-                             sagemaker_session=pipeline_session)
+        trainer = DPOTrainer(
+            model="test-model",
+            training_type=TrainingType.LORA,
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
         result = trainer.train(wait=False)
 
         assert isinstance(result, _StepArguments)
@@ -1273,36 +1305,58 @@ class TestDPOTrainerPipelineSessionCapture:
         mock_training_job_create.assert_not_called()
         pipeline_session._intercept_create_request.assert_not_called()
 
-    @patch('sagemaker.train.dpo_trainer._resolve_model_and_name')
-    @patch('sagemaker.train.dpo_trainer._get_fine_tuning_options_and_model_arn')
-    @patch('sagemaker.train.dpo_trainer.TrainDefaults.get_role')
-    @patch('sagemaker.train.dpo_trainer.TrainDefaults.get_sagemaker_session')
-    @patch('sagemaker.train.dpo_trainer._get_unique_name')
-    @patch('sagemaker.train.dpo_trainer._validate_and_resolve_model_package_group')
-    @patch('sagemaker.train.dpo_trainer._create_input_data_config')
-    @patch('sagemaker.train.dpo_trainer._convert_input_data_to_channels')
-    @patch('sagemaker.train.dpo_trainer._create_output_config')
-    @patch('sagemaker.train.dpo_trainer._create_serverless_config')
-    @patch('sagemaker.train.dpo_trainer._create_mlflow_config')
-    @patch('sagemaker.train.dpo_trainer._create_model_package_config')
-    @patch('sagemaker.core.resources.TrainingJob.create')
+    @patch("sagemaker.train.dpo_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.dpo_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.dpo_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.dpo_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.dpo_trainer._get_unique_name")
+    @patch("sagemaker.train.dpo_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.dpo_trainer._create_input_data_config")
+    @patch("sagemaker.train.dpo_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.dpo_trainer._create_output_config")
+    @patch("sagemaker.train.dpo_trainer._create_serverless_config")
+    @patch("sagemaker.train.dpo_trainer._create_mlflow_config")
+    @patch("sagemaker.train.dpo_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
     def test_re_executing_the_captured_func_intercepts_a_normalised_request(
-        self, mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-        mock_serverless_config, mock_output_config, mock_convert_channels,
-        mock_input_config, mock_validate_group, mock_unique_name,
-        mock_get_sagemaker_session, mock_get_role, mock_get_options, mock_resolve_model,
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
     ):
         """Drives the path TrainingStep.arguments takes, which is what fires the block."""
         pipeline_session = self._wire(
-            mock_model_package_config, mock_mlflow_config, mock_serverless_config,
-            mock_output_config, mock_convert_channels, mock_input_config,
-            mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-            mock_get_role, mock_get_options, mock_resolve_model)
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_serverless_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
 
-        trainer = DPOTrainer(model="test-model", training_type=TrainingType.LORA,
-                             model_package_group="test-group",
-                             training_dataset="s3://bucket/train",
-                             sagemaker_session=pipeline_session)
+        trainer = DPOTrainer(
+            model="test-model",
+            training_type=TrainingType.LORA,
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
         step_args = trainer.train(wait=False)
         step_args.func(*step_args.func_args, **step_args.func_kwargs)
 

@@ -25,8 +25,7 @@ import textwrap
 from sagemaker.train.prompt_optimization.pipeline_graph import package_tarball
 
 # The bootstrap's import, minus the pip install, with ``sagemaker`` made unimportable.
-_CONTAINER = textwrap.dedent(
-    """
+_CONTAINER = textwrap.dedent("""
     import importlib.abc, sys, types
 
     class NoSageMaker(importlib.abc.MetaPathFinder):
@@ -48,8 +47,7 @@ _CONTAINER = textwrap.dedent(
     wrapped = telemetry.emitter("x", [("y", telemetry.T.ATTR_CALL)])(len)
     assert wrapped is len
     print("ok")
-    """
-)
+    """)
 
 
 def test_the_step_tarball_imports_without_the_sagemaker_package(tmp_path):

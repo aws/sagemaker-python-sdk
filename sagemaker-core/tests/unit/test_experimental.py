@@ -161,8 +161,7 @@ class TestWarning:
         # pytest's own warning capture restores the filter list around each test, so the
         # SDK default is checked in a fresh interpreter: every use warns, and a user
         # filter set afterwards ("once" here) takes precedence over it.
-        script = textwrap.dedent(
-            """
+        script = textwrap.dedent("""
             import warnings
             from sagemaker.core.experimental import SageMakerExperimentalWarning, experimental
 
@@ -184,8 +183,7 @@ class TestWarning:
             warnings.simplefilter("once", SageMakerExperimentalWarning)
             for _ in range(3):
                 f()
-            """
-        )
+            """)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
         result = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True, check=True, env=env

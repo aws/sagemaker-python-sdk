@@ -896,7 +896,6 @@ class JobStep(ConfigurableRetryStep):
         processing and transform steps there is no experiment config to trim.
         """
         from sagemaker.core.workflow.execution_variables import ExecutionVariables
-        from sagemaker.core.workflow.functions import Join
         from sagemaker.core.workflow.job_config_document import (
             convert_job_config_document_to_string,
         )

@@ -225,14 +225,22 @@ def test_pipeline_upsert_existing_pipeline(mock_session, mock_step):
 
 def test_pipeline_upsert_existing_pipeline_with_lowercase_tags(mock_session, mock_step):
     from botocore.exceptions import ClientError
+
     pipeline = Pipeline(name="test-pipeline", steps=[mock_step], sagemaker_session=mock_session)
     mock_session._append_sagemaker_config_tags.side_effect = lambda tags, path: tags
     mock_session.sagemaker_client.create_pipeline.side_effect = ClientError(
-        {"Error": {"Code": "ValidationException", "Message": "Pipeline test-pipeline already exists"}},
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Pipeline test-pipeline already exists",
+            }
+        },
         "create_pipeline",
     )
     mock_session.sagemaker_client.update_pipeline.return_value = {"PipelineArn": "arn:pipeline"}
-    mock_session.sagemaker_client.list_tags.return_value = {"Tags": [{"Key": "old", "Value": "tag"}]}
+    mock_session.sagemaker_client.list_tags.return_value = {
+        "Tags": [{"Key": "old", "Value": "tag"}]
+    }
 
     # upsert() validates the role (STS/IAM); pass it through as the sibling tests do.
     with patch(
@@ -250,10 +258,16 @@ def test_pipeline_upsert_existing_pipeline_with_lowercase_tags(mock_session, moc
 
 def test_pipeline_upsert_existing_pipeline_skips_service_managed_tags(mock_session, mock_step):
     from botocore.exceptions import ClientError
+
     pipeline = Pipeline(name="test-pipeline", steps=[mock_step], sagemaker_session=mock_session)
     mock_session._append_sagemaker_config_tags.side_effect = lambda tags, path: tags
     mock_session.sagemaker_client.create_pipeline.side_effect = ClientError(
-        {"Error": {"Code": "ValidationException", "Message": "Pipeline test-pipeline already exists"}},
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Pipeline test-pipeline already exists",
+            }
+        },
         "create_pipeline",
     )
     mock_session.sagemaker_client.update_pipeline.return_value = {"PipelineArn": "arn:pipeline"}

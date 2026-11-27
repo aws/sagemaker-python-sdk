@@ -273,6 +273,8 @@ def test_set_env_hyperparameter_value_survives_source_verbatim(tmp_path, payload
 
     assert result.stdout == payload
     assert not marker.exists()
+
+
 @patch(
     "sagemaker.train.container_drivers.scripts.environment.read_source_code_json",
     return_value=None,

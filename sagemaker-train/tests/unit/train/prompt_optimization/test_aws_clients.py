@@ -99,8 +99,11 @@ def test_optimize_takes_the_plane_and_session_from_the_callers_session():
     session.default_bucket.return_value = "bucket"
     session.default_bucket_prefix = None
     session.account_id.return_value = "111111111111"
-    with _env(), mock.patch.object(
-        PipelineOrchestrator, "_start_pipeline", autospec=True, side_effect=fake_start
+    with (
+        _env(),
+        mock.patch.object(
+            PipelineOrchestrator, "_start_pipeline", autospec=True, side_effect=fake_start
+        ),
     ):
         _optimizer(sagemaker_session=session, _offline=False).optimize()
     orch, ctx = seen["orch"], seen["ctx"]
@@ -123,8 +126,11 @@ def test_optimize_on_the_default_regional_url_passes_no_plane():
     session.default_bucket.return_value = "bucket"
     session.default_bucket_prefix = None
     session.account_id.return_value = "111111111111"
-    with _env(), mock.patch.object(
-        PipelineOrchestrator, "_start_pipeline", autospec=True, side_effect=fake_start
+    with (
+        _env(),
+        mock.patch.object(
+            PipelineOrchestrator, "_start_pipeline", autospec=True, side_effect=fake_start
+        ),
     ):
         _optimizer(sagemaker_session=session, _offline=False).optimize()
     assert seen["orch"].pipeline_endpoint_url is None
@@ -176,8 +182,9 @@ def test_from_arn_binds_the_session_and_the_same_plane_rule():
     assert run._orchestrator.pipeline_endpoint_url == PLANE
     assert run._orchestrator.sagemaker_session is session
     assert run.context.sagemaker_session is session
-    with _env(AWS_ENDPOINT_URL_SAGEMAKER="https://env.example"), mock.patch.object(
-        PromptOptimizationRun, "_restore_config"
+    with (
+        _env(AWS_ENDPOINT_URL_SAGEMAKER="https://env.example"),
+        mock.patch.object(PromptOptimizationRun, "_restore_config"),
     ):
         run = PromptOptimizationRun.from_arn(EXEC, sagemaker_session=session)
     assert run._orchestrator.pipeline_endpoint_url == "https://env.example"

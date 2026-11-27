@@ -24,6 +24,7 @@ tests stop at the pipeline definition:
    ``JobConfigDocument`` member, so the created job's document carries the
    resolved execution id rather than the expression.
 """
+
 from __future__ import absolute_import
 
 import json
@@ -129,9 +130,9 @@ def test_job_step_executes_and_the_service_resolves_the_document(
         # The created job's document is readable whatever the job's own outcome.
         steps = execution.list_steps()
         assert steps, "execution reported no steps"
-        job_arn = steps[0]["Metadata"]["Job"]["Arn"] if "Job" in steps[0].get(
-            "Metadata", {}
-        ) else None
+        job_arn = (
+            steps[0]["Metadata"]["Job"]["Arn"] if "Job" in steps[0].get("Metadata", {}) else None
+        )
         assert job_arn, "the Job step reported no created job: %s" % steps[0]
 
         client = sagemaker_session.sagemaker_client
@@ -226,7 +227,7 @@ def _run_job_step_and_describe_job(evaluator_kwargs, sagemaker_session, pipeline
         role=role,
         region=region,
         sagemaker_session=pipeline_session,
-        **evaluator_kwargs
+        **evaluator_kwargs,
     )
     step = JobStep(name="eval", step_args=evaluator.evaluate())
     pipeline = Pipeline(name=pipeline_name, steps=[step], sagemaker_session=pipeline_session)

@@ -2320,10 +2320,20 @@ class TestSFTTrainerPipelineSessionCapture:
     """
 
     @staticmethod
-    def _wire(mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-              mock_output_config, mock_convert_channels, mock_input_config,
-              mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-              mock_get_role, mock_get_options, mock_resolve_model):
+    def _wire(
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
         """Same mock stack the non-pipeline train tests use, with a PipelineSession."""
         pipeline_session = Mock(spec=PipelineSession)
         pipeline_session.boto_session = Mock()
@@ -2347,35 +2357,56 @@ class TestSFTTrainerPipelineSessionCapture:
         mock_model_package_config.return_value = {"model_package_group_name": "test-group"}
         return pipeline_session
 
-    @patch('sagemaker.train.sft_trainer._resolve_model_and_name')
-    @patch('sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_role')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session')
-    @patch('sagemaker.train.sft_trainer._get_unique_name')
-    @patch('sagemaker.train.sft_trainer._validate_and_resolve_model_package_group')
-    @patch('sagemaker.train.sft_trainer._create_input_data_config')
-    @patch('sagemaker.train.sft_trainer._convert_input_data_to_channels')
-    @patch('sagemaker.train.sft_trainer._create_output_config')
-    @patch('sagemaker.train.sft_trainer._create_mlflow_config')
-    @patch('sagemaker.train.sft_trainer._create_model_package_config')
-    @patch('sagemaker.core.resources.TrainingJob.create')
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
     def test_train_under_pipeline_session_returns_step_arguments(
-        self, mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-        mock_output_config, mock_convert_channels, mock_input_config, mock_validate_group,
-        mock_unique_name, mock_get_sagemaker_session, mock_get_role, mock_get_options,
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
         mock_resolve_model,
     ):
         from sagemaker.core.workflow.pipeline_context import _StepArguments
 
         pipeline_session = self._wire(
-            mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-            mock_output_config, mock_convert_channels, mock_input_config,
-            mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-            mock_get_role, mock_get_options, mock_resolve_model)
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
 
-        trainer = SFTTrainer(model="test-model", model_package_group="test-group",
-                             training_dataset="s3://bucket/train",
-                             sagemaker_session=pipeline_session)
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
         result = trainer.train(wait=False)
 
         assert isinstance(result, _StepArguments)
@@ -2389,34 +2420,55 @@ class TestSFTTrainerPipelineSessionCapture:
         mock_training_job_create.assert_not_called()
         pipeline_session._intercept_create_request.assert_not_called()
 
-    @patch('sagemaker.train.sft_trainer._resolve_model_and_name')
-    @patch('sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_role')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session')
-    @patch('sagemaker.train.sft_trainer._get_unique_name')
-    @patch('sagemaker.train.sft_trainer._validate_and_resolve_model_package_group')
-    @patch('sagemaker.train.sft_trainer._create_input_data_config')
-    @patch('sagemaker.train.sft_trainer._convert_input_data_to_channels')
-    @patch('sagemaker.train.sft_trainer._create_output_config')
-    @patch('sagemaker.train.sft_trainer._create_mlflow_config')
-    @patch('sagemaker.train.sft_trainer._create_model_package_config')
-    @patch('sagemaker.core.resources.TrainingJob.create')
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
     def test_re_executing_the_captured_func_intercepts_a_normalised_request(
-        self, mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-        mock_output_config, mock_convert_channels, mock_input_config, mock_validate_group,
-        mock_unique_name, mock_get_sagemaker_session, mock_get_role, mock_get_options,
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
         mock_resolve_model,
     ):
         """Drives the path TrainingStep.arguments takes, which is what fires the block."""
         pipeline_session = self._wire(
-            mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-            mock_output_config, mock_convert_channels, mock_input_config,
-            mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-            mock_get_role, mock_get_options, mock_resolve_model)
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
 
-        trainer = SFTTrainer(model="test-model", model_package_group="test-group",
-                             training_dataset="s3://bucket/train",
-                             sagemaker_session=pipeline_session)
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
         step_args = trainer.train(wait=False)
 
         # What TrainingStep.arguments does via execute_job_functions.
@@ -2441,22 +2493,31 @@ class TestSFTTrainerPipelineSessionCapture:
         # Still no job submitted, even on the re-execution pass.
         mock_training_job_create.assert_not_called()
 
-    @patch('sagemaker.train.sft_trainer._resolve_model_and_name')
-    @patch('sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_role')
-    @patch('sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session')
-    @patch('sagemaker.train.sft_trainer._get_unique_name')
-    @patch('sagemaker.train.sft_trainer._validate_and_resolve_model_package_group')
-    @patch('sagemaker.train.sft_trainer._create_input_data_config')
-    @patch('sagemaker.train.sft_trainer._convert_input_data_to_channels')
-    @patch('sagemaker.train.sft_trainer._create_output_config')
-    @patch('sagemaker.train.sft_trainer._create_mlflow_config')
-    @patch('sagemaker.train.sft_trainer._create_model_package_config')
-    @patch('sagemaker.core.resources.TrainingJob.create')
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
     def test_a_user_supplied_tag_object_is_normalised_alongside_the_dict_tags(
-        self, mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-        mock_output_config, mock_convert_channels, mock_input_config, mock_validate_group,
-        mock_unique_name, mock_get_sagemaker_session, mock_get_role, mock_get_options,
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
         mock_resolve_model,
     ):
         """Covers the non-dict arm of the Tags comprehension, which is genuinely reachable.
@@ -2471,20 +2532,32 @@ class TestSFTTrainerPipelineSessionCapture:
         from sagemaker.core.training.configs import Tag
 
         pipeline_session = self._wire(
-            mock_training_job_create, mock_model_package_config, mock_mlflow_config,
-            mock_output_config, mock_convert_channels, mock_input_config,
-            mock_validate_group, mock_unique_name, mock_get_sagemaker_session,
-            mock_get_role, mock_get_options, mock_resolve_model)
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
 
         # A pydantic Tag, not a dict -- assert that rather than trusting the type hint,
         # since it is what routes execution to the else arm.
         user_tag = Tag(key="owner", value="jaya")
         assert not isinstance(user_tag, dict)
 
-        trainer = SFTTrainer(model="test-model", model_package_group="test-group",
-                             training_dataset="s3://bucket/train",
-                             sagemaker_session=pipeline_session,
-                             tags=[user_tag])
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+            tags=[user_tag],
+        )
         step_args = trainer.train(wait=False)
         step_args.func(*step_args.func_args, **step_args.func_kwargs)
 

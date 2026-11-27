@@ -32,6 +32,7 @@ row field of the same name; a single-variable template is filled from the row's 
 input (``query``/``prompt``/last user message); a row that cannot supply a variable, or
 whose target cannot be found, is a hard error (no silent drop).
 """
+
 from __future__ import absolute_import
 
 from typing import Any, Dict, List

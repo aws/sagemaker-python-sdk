@@ -235,7 +235,7 @@ def test_the_variant_has_no_model_and_default_routing():
 # --- graph ------------------------------------------------------------------- #
 
 
-def _package_definition(session, **kw):
+def _package_definition(session, **kw):  # noqa: F811
     ctx = _build_ctx(model=PKG, **kw)
     ctx.deploy_spec = target_deploy.package_deploy_spec(ctx, "ml.g5.xlarge", ROLE, CONTAINER)
     return _definition(_orch(), ctx, session)[1]
@@ -406,9 +406,11 @@ def test_prep_needs_the_component_model_name():
 def _delete_client(component_gone_after=1):
     sm = mock.MagicMock()
     order = []
-    sm.describe_inference_component.side_effect = [{"InferenceComponentArn": IC_ARN}] + [
-        {"InferenceComponentArn": IC_ARN}
-    ] * (component_gone_after - 1) + [not_found_error("inference component")]
+    sm.describe_inference_component.side_effect = (
+        [{"InferenceComponentArn": IC_ARN}]
+        + [{"InferenceComponentArn": IC_ARN}] * (component_gone_after - 1)
+        + [not_found_error("inference component")]
+    )
     sm.describe_endpoint.return_value = {"EndpointArn": "arn:ep"}
     sm.describe_endpoint_config.return_value = {"EndpointConfigArn": "arn:cfg"}
     sm.describe_model.return_value = {"ModelArn": "arn:model"}
@@ -467,9 +469,11 @@ def test_release_of_a_package_run_names_its_component():
 
     run = PromptOptimizationRun(_ctx(), manifest=mock.MagicMock())
     run._orchestrator = mock.MagicMock()
-    with mock.patch.object(PromptOptimizationRun, "_pipeline_mode", True), mock.patch.object(
-        PromptOptimizationRun, "execution_arn", "arn:exec"
-    ), mock.patch.object(target_deploy, "delete_by_names") as delete:
+    with (
+        mock.patch.object(PromptOptimizationRun, "_pipeline_mode", True),
+        mock.patch.object(PromptOptimizationRun, "execution_arn", "arn:exec"),
+        mock.patch.object(target_deploy, "delete_by_names") as delete,
+    ):
         state = run._orchestrator._run_state.return_value
         state.status.return_value = "Succeeded"
         state.deployed_names.return_value = {"endpoint": "po-r1", "config": "po-r1", "models": []}

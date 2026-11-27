@@ -100,9 +100,7 @@ JOB_SUCCESS_STATUS = "Completed"
 # GenAIEvaluation category yet, so an allow-listed account reaches it through
 # this URL, either as GenAIEvaluator(endpoint_url=...) or via boto3's
 # AWS_ENDPOINT_URL_SAGEMAKER environment variable.
-GENAI_EVALUATION_BETA_ENDPOINT_URL = (
-    "https://api.sagemaker.beta.us-west-2.ml-platform.aws.a2z.com"
-)
+GENAI_EVALUATION_BETA_ENDPOINT_URL = "https://api.sagemaker.beta.us-west-2.ml-platform.aws.a2z.com"
 
 
 # Tag keys for pipeline execution classification

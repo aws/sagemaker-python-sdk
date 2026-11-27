@@ -8598,7 +8598,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         if model_package is not None:
             base_model = model_package.inference_specification.containers[0].base_model
             if base_model is not None and base_model.recipe_name:
-                jumpstart_tags.append({"key": "sagemaker-sdk:recipe-name", "value": base_model.recipe_name})
+                jumpstart_tags.append(
+                    {"key": "sagemaker-sdk:recipe-name", "value": base_model.recipe_name}
+                )
 
         # Merge tags accumulated via add_tags (e.g. the model-source reuse tag).
         # Those are stored in {"Key": ..., "Value": ...} form, so normalize to the

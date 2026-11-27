@@ -35,8 +35,7 @@ from sagemaker.train.model_trainer import ModelTrainer
 ROLE = "arn:aws:iam::123456789012:role/SageMakerRole"
 ADAPTER = "s3://bucket/job/output/model/checkpoints/hf/"
 MERGED = "s3://bucket/job/output/model/checkpoints/hf_merged/"
-MERGED_PREFIX = dict(Bucket="bucket", Prefix="job/output/model/checkpoints/hf_merged/",
-                     MaxKeys=1)
+MERGED_PREFIX = dict(Bucket="bucket", Prefix="job/output/model/checkpoints/hf_merged/", MaxKeys=1)
 NO_MERGED_WEIGHTS = (
     f"No merged weights at {MERGED}: a single-model or shadow deployment of this LoRA model "
     "needs them. Deploy to a Multi-Adapter endpoint instead."
@@ -73,7 +72,8 @@ class ModelBasedDeployTest(unittest.TestCase):
         # The merged weights are in S3 unless a test empties the listing.
         self.s3 = session.boto_session.client.return_value
         self.s3.list_objects_v2.return_value = {
-            "KeyCount": 1, "Contents": [{"Key": "job/output/model/checkpoints/hf_merged/a"}]
+            "KeyCount": 1,
+            "Contents": [{"Key": "job/output/model/checkpoints/hf_merged/a"}],
         }
         job = Mock(spec=TrainingJob)
         job.serverless_job_config = Mock()
@@ -100,9 +100,19 @@ class ModelBasedDeployTest(unittest.TestCase):
             setattr(endpoint, name, value)
         return endpoint
 
-    def _deploy(self, peft="LORA", existing=False, current_config=None, endpoint=None,
-                nova=False, restricted=False, ineligibility=None, real_eligibility=False,
-                endpoint_name="qwen3-support", **kwargs):
+    def _deploy(
+        self,
+        peft="LORA",
+        existing=False,
+        current_config=None,
+        endpoint=None,
+        nova=False,
+        restricted=False,
+        ineligibility=None,
+        real_eligibility=False,
+        endpoint_name="qwen3-support",
+        **kwargs,
+    ):
         model_package = Mock()
         model_package.inference_specification.containers = [Mock()]
         model_package.inference_specification.containers[0].base_model.recipe_name = "recipe-lora"
@@ -111,34 +121,48 @@ class ModelBasedDeployTest(unittest.TestCase):
         get = {"return_value": endpoint} if existing else {"side_effect": _not_found}
         # The endpoint's eligibility for a shadow is tested in ShadowIneligibilityReasonTest.
         eligibility = (
-            patch.object(ModelBuilder, "_shadow_ineligibility_reason",
-                         wraps=ModelBuilder._shadow_ineligibility_reason)
-            if real_eligibility
-            else patch.object(ModelBuilder, "_shadow_ineligibility_reason",
-                              return_value=ineligibility)
-        )
-        with eligibility as eligibility_check, \
-                patch.object(self.builder, "_fetch_model_package", return_value=model_package), \
-                patch.object(self.builder, "_fetch_peft", return_value=peft), \
-                patch.object(self.builder, "_is_nova_model", return_value=nova), \
-                patch.object(self.builder, "_deploy_nova_model") as nova_deploy, \
-                patch("sagemaker.serve.utils.model_package_utils.is_restricted_model_package",
-                      return_value=restricted), \
-                patch.object(Model, "create",
-                             side_effect=lambda **create: Mock(model_name=create["model_name"])
-                             ) as model_create, \
-                patch.object(EndpointConfig, "create") as config_create, \
-                patch.object(EndpointConfig, "get", return_value=current_config), \
-                patch.object(Endpoint, "get", **get), \
-                patch.object(Endpoint, "create", return_value=endpoint) as endpoint_create, \
-                patch.object(InferenceComponent, "create") as ic_create:
-            # Recorded before the call so that tests of a refused deployment can inspect them.
-            self.calls = dict(model_create=model_create, config_create=config_create,
-                              endpoint_create=endpoint_create, nova_deploy=nova_deploy,
-                              endpoint=endpoint, eligibility_check=eligibility_check)
-            result = self.builder._deploy_model_customization(
-                endpoint_name=endpoint_name, **kwargs
+            patch.object(
+                ModelBuilder,
+                "_shadow_ineligibility_reason",
+                wraps=ModelBuilder._shadow_ineligibility_reason,
             )
+            if real_eligibility
+            else patch.object(
+                ModelBuilder, "_shadow_ineligibility_reason", return_value=ineligibility
+            )
+        )
+        with eligibility as eligibility_check, patch.object(
+            self.builder, "_fetch_model_package", return_value=model_package
+        ), patch.object(self.builder, "_fetch_peft", return_value=peft), patch.object(
+            self.builder, "_is_nova_model", return_value=nova
+        ), patch.object(
+            self.builder, "_deploy_nova_model"
+        ) as nova_deploy, patch(
+            "sagemaker.serve.utils.model_package_utils.is_restricted_model_package",
+            return_value=restricted,
+        ), patch.object(
+            Model, "create", side_effect=lambda **create: Mock(model_name=create["model_name"])
+        ) as model_create, patch.object(
+            EndpointConfig, "create"
+        ) as config_create, patch.object(
+            EndpointConfig, "get", return_value=current_config
+        ), patch.object(
+            Endpoint, "get", **get
+        ), patch.object(
+            Endpoint, "create", return_value=endpoint
+        ) as endpoint_create, patch.object(
+            InferenceComponent, "create"
+        ) as ic_create:
+            # Recorded before the call so that tests of a refused deployment can inspect them.
+            self.calls = dict(
+                model_create=model_create,
+                config_create=config_create,
+                endpoint_create=endpoint_create,
+                nova_deploy=nova_deploy,
+                endpoint=endpoint,
+                eligibility_check=eligibility_check,
+            )
+            result = self.builder._deploy_model_customization(endpoint_name=endpoint_name, **kwargs)
         return result, model_create, config_create, endpoint_create, ic_create, endpoint
 
     def test_lora_model_based_serves_the_merged_weights_on_one_variant(self):
@@ -182,9 +206,18 @@ class ModelBasedDeployTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "merged weights"):
             self._deploy(endpoint_type=EndpointType.MODEL_BASED)
 
-    CONFIG_FIELDS = ("tracing_config", "data_capture_config", "kms_key_id", "vpc_config",
-                     "enable_network_isolation", "metrics_config", "execution_role_arn",
-                     "async_inference_config", "explainer_config", "shadow_production_variants")
+    CONFIG_FIELDS = (
+        "tracing_config",
+        "data_capture_config",
+        "kms_key_id",
+        "vpc_config",
+        "enable_network_isolation",
+        "metrics_config",
+        "execution_role_arn",
+        "async_inference_config",
+        "explainer_config",
+        "shadow_production_variants",
+    )
 
     def _current_config(self, variants, **fields):
         current = Mock(spec=["production_variants", *self.CONFIG_FIELDS])
@@ -195,13 +228,20 @@ class ModelBasedDeployTest(unittest.TestCase):
         return current
 
     def test_shadow_keeps_production_and_adds_the_model_as_shadow(self):
-        primary = ProductionVariant(variant_name="AllTraffic", model_name="qwen3-v1",
-                                    instance_type="ml.g5.2xlarge", initial_instance_count=1)
+        primary = ProductionVariant(
+            variant_name="AllTraffic",
+            model_name="qwen3-v1",
+            instance_type="ml.g5.2xlarge",
+            initial_instance_count=1,
+        )
         current_tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=100)
-        current = self._current_config([primary], tracing_config=current_tracing,
-                                       kms_key_id="key-1")
+        current = self._current_config(
+            [primary], tracing_config=current_tracing, kms_key_id="key-1"
+        )
         result, model_create, config_create, endpoint_create, ic_create, endpoint = self._deploy(
-            existing=True, current_config=current, shadow=True,
+            existing=True,
+            current_config=current,
+            shadow=True,
             shadow_variant_name="candidate-v2",
         )
         config = config_create.call_args[1]
@@ -226,7 +266,9 @@ class ModelBasedDeployTest(unittest.TestCase):
         primary = ProductionVariant(variant_name="AllTraffic", model_name="qwen3-v1")
         tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=50)
         _, _, config_create, _, _, _ = self._deploy(
-            existing=True, current_config=self._current_config([primary]), shadow=True,
+            existing=True,
+            current_config=self._current_config([primary]),
+            shadow=True,
             tracing_config=tracing,
         )
         self.assertIs(config_create.call_args[1]["tracing_config"], tracing)
@@ -244,8 +286,9 @@ class ModelBasedDeployTest(unittest.TestCase):
         self.s3.list_objects_v2.assert_not_called()
 
     def test_shadow_deploy_checks_the_endpoint_with_the_shared_function(self):
-        self._deploy(existing=True, shadow=True,
-                     current_config=self._current_config([self._primary()]))
+        self._deploy(
+            existing=True, shadow=True, current_config=self._current_config([self._primary()])
+        )
         self.calls["eligibility_check"].assert_called_once_with(
             "qwen3-support", self.builder.sagemaker_session
         )
@@ -253,8 +296,12 @@ class ModelBasedDeployTest(unittest.TestCase):
 
     def test_shadow_deploy_refuses_an_ineligible_endpoint_before_creating_anything(self):
         with self.assertRaises(ValueError) as raised:
-            self._deploy(existing=True, shadow=True, ineligibility="has 2 production variants",
-                         current_config=self._current_config([self._primary()]))
+            self._deploy(
+                existing=True,
+                shadow=True,
+                ineligibility="has 2 production variants",
+                current_config=self._current_config([self._primary()]),
+            )
         self.assertEqual(
             str(raised.exception),
             "Endpoint 'qwen3-support' cannot take a shadow variant: has 2 production variants.",
@@ -264,32 +311,48 @@ class ModelBasedDeployTest(unittest.TestCase):
     def test_shadow_deploy_refuses_a_serverless_endpoint(self):
         client = self.builder.sagemaker_session.sagemaker_client
         client.describe_endpoint.return_value = {
-            "EndpointStatus": "InService", "EndpointConfigName": "qwen3-support"
+            "EndpointStatus": "InService",
+            "EndpointConfigName": "qwen3-support",
         }
         client.describe_endpoint_config.return_value = {
-            "ProductionVariants": [{
-                "VariantName": "AllTraffic", "ModelName": "qwen3-v1",
-                "ServerlessConfig": {"MemorySizeInMB": 6144, "MaxConcurrency": 4},
-            }]
+            "ProductionVariants": [
+                {
+                    "VariantName": "AllTraffic",
+                    "ModelName": "qwen3-v1",
+                    "ServerlessConfig": {"MemorySizeInMB": 6144, "MaxConcurrency": 4},
+                }
+            ]
         }
         with self.assertRaises(ValueError) as raised:
-            self._deploy(existing=True, shadow=True, real_eligibility=True,
-                         current_config=self._current_config([self._primary()]))
-        self.assertEqual(str(raised.exception),
-                         "Endpoint 'qwen3-support' cannot take a shadow variant: serverless.")
+            self._deploy(
+                existing=True,
+                shadow=True,
+                real_eligibility=True,
+                current_config=self._current_config([self._primary()]),
+            )
+        self.assertEqual(
+            str(raised.exception),
+            "Endpoint 'qwen3-support' cannot take a shadow variant: serverless.",
+        )
         client.describe_endpoint_config.assert_called_once_with(EndpointConfigName="qwen3-support")
         self._assert_nothing_created()
 
     def _primary(self):
-        return ProductionVariant(variant_name="AllTraffic", model_name="qwen3-v1",
-                                 instance_type="ml.g5.2xlarge", initial_instance_count=1)
+        return ProductionVariant(
+            variant_name="AllTraffic",
+            model_name="qwen3-v1",
+            instance_type="ml.g5.2xlarge",
+            initial_instance_count=1,
+        )
 
     def test_shadow_update_retains_production_capacity(self):
         # An autoscaled production variant must not be reset to its config's initial count,
         # while the new shadow variant starts at the count it was deployed with.
         primary = self._primary()
         _, _, config_create, _, _, endpoint = self._deploy(
-            existing=True, current_config=self._current_config([primary]), shadow=True,
+            existing=True,
+            current_config=self._current_config([primary]),
+            shadow=True,
             initial_instance_count=2,
         )
         endpoint.update.assert_called_once_with(retain_all_variant_properties=True)
@@ -305,7 +368,8 @@ class ModelBasedDeployTest(unittest.TestCase):
         guardrails = DeploymentConfig(
             blue_green_update_policy=BlueGreenUpdatePolicy(
                 traffic_routing_configuration=TrafficRoutingConfig(
-                    type="CANARY", wait_interval_in_seconds=600,
+                    type="CANARY",
+                    wait_interval_in_seconds=600,
                     canary_size=CapacitySize(type="CAPACITY_PERCENT", value=10),
                 )
             ),
@@ -320,28 +384,34 @@ class ModelBasedDeployTest(unittest.TestCase):
         ):
             with self.subTest(last_deployment_config=last_deployment_config):
                 endpoint = self._endpoint(last_deployment_config=last_deployment_config)
-                self._deploy(existing=True, endpoint=endpoint, shadow=True,
-                             current_config=self._current_config([self._primary()]))
+                self._deploy(
+                    existing=True,
+                    endpoint=endpoint,
+                    shadow=True,
+                    current_config=self._current_config([self._primary()]),
+                )
                 endpoint.update.assert_called_once_with(**expected)
 
     def test_shadow_refuses_a_variant_name_already_on_the_endpoint(self):
         current_shadow = ProductionVariant(variant_name="candidate", model_name="qwen3-v2")
-        current = self._current_config([self._primary()],
-                                       shadow_production_variants=[current_shadow])
+        current = self._current_config(
+            [self._primary()], shadow_production_variants=[current_shadow]
+        )
         for name in ("candidate", "AllTraffic"):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(ValueError, f"already has a variant named '{name}'"):
-                    self._deploy(existing=True, current_config=current, shadow=True,
-                                 shadow_variant_name=name)
+                    self._deploy(
+                        existing=True, current_config=current, shadow=True, shadow_variant_name=name
+                    )
                 self.calls["model_create"].assert_not_called()
                 self.calls["config_create"].assert_not_called()
 
     def test_shadow_carries_the_execution_role(self):
         exec_role = "arn:aws:iam::123456789012:role/EndpointRole"
         _, _, config_create, _, _, _ = self._deploy(
-            existing=True, shadow=True,
-            current_config=self._current_config([self._primary()],
-                                                execution_role_arn=exec_role),
+            existing=True,
+            shadow=True,
+            current_config=self._current_config([self._primary()], execution_role_arn=exec_role),
         )
         self.assertEqual(config_create.call_args[1]["execution_role_arn"], exec_role)
 
@@ -357,8 +427,12 @@ class ModelBasedDeployTest(unittest.TestCase):
     def test_shadow_update_that_rolls_back_raises(self):
         endpoint = self._rolled_back_endpoint("Shadow variant failed the ping health check.")
         with self.assertRaises(RuntimeError) as raised:
-            self._deploy(existing=True, endpoint=endpoint, shadow=True,
-                         current_config=self._current_config([self._primary()]))
+            self._deploy(
+                existing=True,
+                endpoint=endpoint,
+                shadow=True,
+                current_config=self._current_config([self._primary()]),
+            )
         message = str(raised.exception)
         new_config = self.calls["config_create"].call_args[1]["endpoint_config_name"]
         self.assertIn(f"'{new_config}'", message)
@@ -372,8 +446,12 @@ class ModelBasedDeployTest(unittest.TestCase):
     def test_shadow_rollback_without_a_failure_reason(self):
         endpoint = self._rolled_back_endpoint(Unassigned())
         with self.assertRaises(RuntimeError) as raised:
-            self._deploy(existing=True, endpoint=endpoint, shadow=True,
-                         current_config=self._current_config([self._primary()]))
+            self._deploy(
+                existing=True,
+                endpoint=endpoint,
+                shadow=True,
+                current_config=self._current_config([self._primary()]),
+            )
         self.assertNotIn("Failure reason", str(raised.exception))
 
     def test_shadow_update_that_fails_raises_with_both_configs(self):
@@ -382,12 +460,18 @@ class ModelBasedDeployTest(unittest.TestCase):
             resource_type="Endpoint", status="UpdateRollbackFailed", reason="capacity"
         )
         with self.assertRaises(RuntimeError) as raised:
-            self._deploy(existing=True, endpoint=endpoint, shadow=True,
-                         current_config=self._current_config([self._primary()]))
+            self._deploy(
+                existing=True,
+                endpoint=endpoint,
+                shadow=True,
+                current_config=self._current_config([self._primary()]),
+            )
         message = str(raised.exception)
         new_config = self.calls["config_create"].call_args[1]["endpoint_config_name"]
-        self.assertIn(f"from endpoint config 'qwen3-support' to shadow endpoint config "
-                      f"'{new_config}'", message)
+        self.assertIn(
+            f"from endpoint config 'qwen3-support' to shadow endpoint config " f"'{new_config}'",
+            message,
+        )
         self.assertIn("production may be affected", message)
         self.assertIn("UpdateRollbackFailed", message)
         self.assertIsInstance(raised.exception.__cause__, FailedStatusError)
@@ -395,21 +479,28 @@ class ModelBasedDeployTest(unittest.TestCase):
     def test_shadow_without_wait_returns_after_the_update(self):
         endpoint = self._rolled_back_endpoint(Unassigned())
         result, _, config_create, _, _, _ = self._deploy(
-            existing=True, endpoint=endpoint, shadow=True, wait=False,
+            existing=True,
+            endpoint=endpoint,
+            shadow=True,
+            wait=False,
             current_config=self._current_config([self._primary()]),
         )
         self.assertIs(result, endpoint)
         endpoint.update.assert_called_once_with(retain_all_variant_properties=True)
         endpoint.wait_for_status.assert_not_called()
-        self.assertEqual(self.builder.shadow_endpoint_config_name,
-                         config_create.call_args[1]["endpoint_config_name"])
+        self.assertEqual(
+            self.builder.shadow_endpoint_config_name,
+            config_create.call_args[1]["endpoint_config_name"],
+        )
 
     def test_shadow_records_the_new_and_previous_config_names(self):
         _, _, config_create, _, _, _ = self._deploy(
             existing=True, shadow=True, current_config=self._current_config([self._primary()])
         )
-        self.assertEqual(self.builder.shadow_endpoint_config_name,
-                         config_create.call_args[1]["endpoint_config_name"])
+        self.assertEqual(
+            self.builder.shadow_endpoint_config_name,
+            config_create.call_args[1]["endpoint_config_name"],
+        )
         self.assertEqual(self.builder.previous_endpoint_config_name, "qwen3-support")
 
     def test_model_based_deploy_leaves_the_shadow_config_names_unset(self):
@@ -423,9 +514,10 @@ class ModelBasedDeployTest(unittest.TestCase):
         self.assertIsNone(self.builder.previous_endpoint_config_name)
 
     def test_shadow_is_refused_for_nova_models_and_restricted_packages(self):
-        for case, message in (("nova", "Nova models cannot be deployed as a shadow"),
-                              ("restricted", "Restricted model packages cannot be deployed as "
-                                             "a shadow")):
+        for case, message in (
+            ("nova", "Nova models cannot be deployed as a shadow"),
+            ("restricted", "Restricted model packages cannot be deployed as " "a shadow"),
+        ):
             with self.subTest(case=case):
                 with self.assertRaisesRegex(ValueError, message):
                     self._deploy(existing=True, shadow=True, **{case: True})
@@ -436,8 +528,14 @@ class ModelBasedDeployTest(unittest.TestCase):
     def _lora_deployments(self):
         return (
             ("model-based", dict(endpoint_type=EndpointType.MODEL_BASED)),
-            ("shadow", dict(existing=True, shadow=True,
-                            current_config=self._current_config([self._primary()]))),
+            (
+                "shadow",
+                dict(
+                    existing=True,
+                    shadow=True,
+                    current_config=self._current_config([self._primary()]),
+                ),
+            ),
         )
 
     def test_lora_deployments_record_the_merged_model_name(self):
@@ -447,8 +545,10 @@ class ModelBasedDeployTest(unittest.TestCase):
                 self._deploy(**kwargs)
                 self.assertRegex(self.builder.merged_model_name, MERGED_MODEL_NAME)
                 self.calls["model_create"].assert_called_once()
-                self.assertEqual(self.builder.merged_model_name,
-                                 self.calls["model_create"].call_args[1]["model_name"])
+                self.assertEqual(
+                    self.builder.merged_model_name,
+                    self.calls["model_create"].call_args[1]["model_name"],
+                )
                 self.s3.list_objects_v2.assert_called_with(**MERGED_PREFIX)
 
     def test_missing_merged_weights_refuse_the_deployment_before_creating_anything(self):
@@ -476,14 +576,19 @@ class ModelBasedDeployTest(unittest.TestCase):
     def test_names_of_a_63_character_base_keep_their_marker_within_63_characters(self):
         self.builder.built_model.model_name = LONG_NAME
         _, model_create, config_create, _, _, _ = self._deploy(
-            existing=True, shadow=True, endpoint_name=LONG_NAME,
+            existing=True,
+            shadow=True,
+            endpoint_name=LONG_NAME,
             current_config=self._current_config([self._primary()]),
         )
         self.assertEqual(len(LONG_NAME), 63)
         for marker, name, recorded in (
             ("-merged", model_create.call_args[1]["model_name"], self.builder.merged_model_name),
-            ("-shadow", config_create.call_args[1]["endpoint_config_name"],
-             self.builder.shadow_endpoint_config_name),
+            (
+                "-shadow",
+                config_create.call_args[1]["endpoint_config_name"],
+                self.builder.shadow_endpoint_config_name,
+            ),
         ):
             with self.subTest(marker=marker):
                 self.assertRegex(name, rf"^{re.escape(LONG_NAME[:40])}{marker}{UNIQUE}$")
@@ -502,8 +607,10 @@ class ModelBasedDeployTest(unittest.TestCase):
                 self._deploy(endpoint_type=EndpointType.MODEL_BASED)
                 names.append(self.calls["model_create"].call_args[1]["model_name"])
                 self.assertEqual(self.builder.merged_model_name, names[-1])
-        self.assertEqual(names, [f"{shared[:40]}-merged-1791244800-1a2b",
-                                 f"{shared[:40]}-merged-1791244800-3c4d"])
+        self.assertEqual(
+            names,
+            [f"{shared[:40]}-merged-1791244800-1a2b", f"{shared[:40]}-merged-1791244800-3c4d"],
+        )
 
     def test_shadow_deploys_in_the_same_second_get_different_config_names(self):
         configs, models = [], []
@@ -511,17 +618,21 @@ class ModelBasedDeployTest(unittest.TestCase):
         with _same_second(0x1A2B, 0x3C4D, 0x5E6F, 0x7A8B):
             for _ in range(2):
                 _, model_create, config_create, _, _, _ = self._deploy(
-                    existing=True, shadow=True,
+                    existing=True,
+                    shadow=True,
                     current_config=self._current_config([self._primary()]),
                 )
                 configs.append(config_create.call_args[1]["endpoint_config_name"])
                 models.append(model_create.call_args[1]["model_name"])
                 self.assertEqual(self.builder.shadow_endpoint_config_name, configs[-1])
                 self.assertEqual(self.builder.merged_model_name, models[-1])
-        self.assertEqual(configs, ["qwen3-support-shadow-1791244800-1a2b",
-                                   "qwen3-support-shadow-1791244800-5e6f"])
-        self.assertEqual(models, ["qwen3-support-merged-1791244800-3c4d",
-                                  "qwen3-support-merged-1791244800-7a8b"])
+        self.assertEqual(
+            configs,
+            ["qwen3-support-shadow-1791244800-1a2b", "qwen3-support-shadow-1791244800-5e6f"],
+        )
+        self.assertEqual(
+            models, ["qwen3-support-merged-1791244800-3c4d", "qwen3-support-merged-1791244800-7a8b"]
+        )
 
     def test_default_deploy_still_uses_inference_components(self):
         from sagemaker.core.shapes import InferenceComponentComputeResourceRequirements
@@ -529,11 +640,13 @@ class ModelBasedDeployTest(unittest.TestCase):
         self.builder._cached_compute_requirements = InferenceComponentComputeResourceRequirements(
             min_memory_required_in_mb=1024, number_of_cpu_cores_required=1
         )
-        with patch.object(InferenceComponent, "get_all", return_value=[]), \
-                patch.object(InferenceComponent, "get"), \
-                patch("sagemaker.core.resources.Action.create"), \
-                patch("sagemaker.core.resources.Artifact.get_all", return_value=[]), \
-                patch("sagemaker.core.resources.Association.add"):
+        with patch.object(InferenceComponent, "get_all", return_value=[]), patch.object(
+            InferenceComponent, "get"
+        ), patch("sagemaker.core.resources.Action.create"), patch(
+            "sagemaker.core.resources.Artifact.get_all", return_value=[]
+        ), patch(
+            "sagemaker.core.resources.Association.add"
+        ):
             _, model_create, _, _, ic_create, _ = self._deploy(peft=None)
         model_create.assert_not_called()
         ic_create.assert_called()
@@ -558,8 +671,12 @@ class MergedWeightsTest(unittest.TestCase):
         self.addCleanup(telemetry.stop)
 
     @classmethod
-    def _model_package(cls, recipe_name="qwen3-4b-lora", is_checkpoint=Unassigned(),
-                       managed_storage_type=Unassigned()):
+    def _model_package(
+        cls,
+        recipe_name="qwen3-4b-lora",
+        is_checkpoint=Unassigned(),
+        managed_storage_type=Unassigned(),
+    ):
         container = Mock()
         container.is_checkpoint = is_checkpoint
         container.base_model.recipe_name = recipe_name
@@ -582,18 +699,25 @@ class MergedWeightsTest(unittest.TestCase):
 
     def _builder(self, model, package):
         self.get_package.return_value = package
-        return ModelBuilder(model=model, role_arn=ROLE, sagemaker_session=self.session,
-                            image_uri="hosting-image:latest", instance_type="ml.g5.2xlarge")
+        return ModelBuilder(
+            model=model,
+            role_arn=ROLE,
+            sagemaker_session=self.session,
+            image_uri="hosting-image:latest",
+            instance_type="ml.g5.2xlarge",
+        )
 
     def _build(self, builder):
         built = Mock()
         built.model_name = "qwen3-support"
         hub_document = {"HostingArtifactUri": "s3://jumpstart/qwen3-4b/"}
-        with patch.object(builder, "_get_serve_setting"), \
-                patch.object(builder, "_fetch_and_cache_recipe_config"), \
-                patch.object(builder, "_fetch_hub_document_for_custom_model",
-                             return_value=hub_document), \
-                patch.object(Model, "create", return_value=built):
+        with patch.object(builder, "_get_serve_setting"), patch.object(
+            builder, "_fetch_and_cache_recipe_config"
+        ), patch.object(
+            builder, "_fetch_hub_document_for_custom_model", return_value=hub_document
+        ), patch.object(
+            Model, "create", return_value=built
+        ):
             builder.build()
         return builder
 
@@ -608,8 +732,12 @@ class MergedWeightsTest(unittest.TestCase):
             ("training job", self._training_job("LORA"), package, MERGED),
             ("ModelTrainer", trainer, package, MERGED),
             ("AgentRFTJob", rft_job, package, "s3://bucket/package/output/checkpoints/hf_merged/"),
-            ("model package with IsCheckpoint unset", package, package,
-             "s3://bucket/package/output/model/checkpoints/hf_merged/"),
+            (
+                "model package with IsCheckpoint unset",
+                package,
+                package,
+                "s3://bucket/package/output/model/checkpoints/hf_merged/",
+            ),
         )
 
     def _before_and_after_build(self, builder, method):
@@ -661,8 +789,10 @@ class MergedWeightsTest(unittest.TestCase):
 
     def test_merged_weights_exist_lists_the_prefix(self):
         for response, expected in (
-            ({"KeyCount": 1, "Contents": [{"Key": "job/output/model/checkpoints/hf_merged/a"}]},
-             True),
+            (
+                {"KeyCount": 1, "Contents": [{"Key": "job/output/model/checkpoints/hf_merged/a"}]},
+                True,
+            ),
             ({"KeyCount": 0}, False),
         ):
             with self.subTest(expected=expected):
@@ -684,7 +814,8 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
         self.session.sagemaker_config = {}
         self.client = self.session.sagemaker_client
         self.client.describe_endpoint.return_value = {
-            "EndpointStatus": "InService", "EndpointConfigName": "qwen3-support"
+            "EndpointStatus": "InService",
+            "EndpointConfigName": "qwen3-support",
         }
         self.client.list_inference_components.return_value = {"InferenceComponents": []}
         telemetry = patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
@@ -701,13 +832,19 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
             "ProductionVariants": [self._variant()] if production is None else production,
             **config,
         }
-        return ModelBuilder.shadow_ineligibility_reason("qwen3-support",
-                                                        sagemaker_session=self.session)
+        return ModelBuilder.shadow_ineligibility_reason(
+            "qwen3-support", sagemaker_session=self.session
+        )
 
     def test_an_eligible_endpoint_has_no_reason(self):
         # An existing shadow variant is no reason: deploy(shadow=True) replaces it.
-        self.assertIsNone(self._reason(ShadowProductionVariants=[self._variant(
-            VariantName="shadow-1", ModelName="qwen3-v2")]))
+        self.assertIsNone(
+            self._reason(
+                ShadowProductionVariants=[
+                    self._variant(VariantName="shadow-1", ModelName="qwen3-v2")
+                ]
+            )
+        )
         self.client.describe_endpoint.assert_called_once_with(EndpointName="qwen3-support")
         self.client.describe_endpoint_config.assert_called_once_with(
             EndpointConfigName="qwen3-support"
@@ -717,17 +854,42 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
     def test_each_reason(self):
         no_model = {"VariantName": "AllTraffic", "InstanceType": "ml.g5.2xlarge"}
         for case, production, config, components, expected in (
-            ("inference components", [no_model], {}, [{"InferenceComponentName": "ic"}],
-             "has inference components"),
-            ("two variants", [self._variant(), self._variant(VariantName="b")], {}, [],
-             "has 2 production variants"),
+            (
+                "inference components",
+                [no_model],
+                {},
+                [{"InferenceComponentName": "ic"}],
+                "has inference components",
+            ),
+            (
+                "two variants",
+                [self._variant(), self._variant(VariantName="b")],
+                {},
+                [],
+                "has 2 production variants",
+            ),
             ("no model", [no_model], {}, [], "its production variant has no ModelName"),
-            ("serverless", [self._variant(ServerlessConfig={"MemorySizeInMB": 6144})], {}, [],
-             "serverless"),
-            ("async", None, {"AsyncInferenceConfig": {"OutputConfig": {}}}, [],
-             "asynchronous inference"),
-            ("explainer", None, {"ExplainerConfig": {"ClarifyExplainerConfig": {}}}, [],
-             "has an explainer"),
+            (
+                "serverless",
+                [self._variant(ServerlessConfig={"MemorySizeInMB": 6144})],
+                {},
+                [],
+                "serverless",
+            ),
+            (
+                "async",
+                None,
+                {"AsyncInferenceConfig": {"OutputConfig": {}}},
+                [],
+                "asynchronous inference",
+            ),
+            (
+                "explainer",
+                None,
+                {"ExplainerConfig": {"ClarifyExplainerConfig": {}}},
+                [],
+                "has an explainer",
+            ),
         ):
             with self.subTest(case=case):
                 self.client.list_inference_components.return_value = {
@@ -737,7 +899,8 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
 
     def test_an_endpoint_that_is_not_in_service(self):
         self.client.describe_endpoint.return_value = {
-            "EndpointStatus": "Updating", "EndpointConfigName": "qwen3-support"
+            "EndpointStatus": "Updating",
+            "EndpointConfigName": "qwen3-support",
         }
         self.assertEqual(self._reason(), "not InService (Updating)")
         self.client.describe_endpoint_config.assert_not_called()
@@ -749,9 +912,10 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
         )
 
     def test_uses_a_default_session(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, \
-                patch("sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-                      return_value=self.session):
+        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
+            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+            return_value=self.session,
+        ):
             client = default_session.return_value.sagemaker_client
             client.describe_endpoint.return_value = {"EndpointStatus": "Creating"}
             reason = ModelBuilder.shadow_ineligibility_reason("qwen3-support")
@@ -780,8 +944,9 @@ class ListShadowEligibilityTest(unittest.TestCase):
         return ClientError({"Error": {"Code": code, "Message": code}}, "DescribeEndpoint")
 
     def _list(self, reasons, **kwargs):
-        with patch.object(ModelBuilder, "_shadow_ineligibility_reason",
-                          side_effect=reasons) as check:
+        with patch.object(
+            ModelBuilder, "_shadow_ineligibility_reason", side_effect=reasons
+        ) as check:
             listed = ModelBuilder.list_shadow_eligibility(**kwargs)
         return listed, check
 
@@ -791,22 +956,27 @@ class ListShadowEligibilityTest(unittest.TestCase):
             [self._client_error("ValidationException"), None, "has an explainer"],
             sagemaker_session=self.session,
         )
-        self.assertEqual(listed, [
-            ("a", "not checked: ValidationException"),
-            ("b", "eligible"),
-            ("c", "not eligible: has an explainer"),
-        ])
+        self.assertEqual(
+            listed,
+            [
+                ("a", "not checked: ValidationException"),
+                ("b", "eligible"),
+                ("c", "not eligible: has an explainer"),
+            ],
+        )
         self.client.get_paginator.assert_called_once_with("list_endpoints")
-        self.assertEqual(check.call_args_list, [
-            call(name, self.session) for name in ("a", "b", "c")
-        ])
+        self.assertEqual(
+            check.call_args_list, [call(name, self.session) for name in ("a", "b", "c")]
+        )
 
     def test_a_throttled_endpoint_does_not_stop_the_listing(self):
-        listed, _ = self._list([None, self._client_error("ThrottlingException"), None],
-                               sagemaker_session=self.session)
-        self.assertEqual(listed, [
-            ("a", "eligible"), ("b", "not checked: ThrottlingException"), ("c", "eligible")
-        ])
+        listed, _ = self._list(
+            [None, self._client_error("ThrottlingException"), None], sagemaker_session=self.session
+        )
+        self.assertEqual(
+            listed,
+            [("a", "eligible"), ("b", "not checked: ThrottlingException"), ("c", "eligible")],
+        )
 
     def test_a_failed_listing_raises(self):
         def pages():
@@ -818,9 +988,10 @@ class ListShadowEligibilityTest(unittest.TestCase):
             self._list([None], sagemaker_session=self.session)
 
     def test_one_default_session_is_used_throughout(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, \
-                patch("sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-                      return_value=self.session):
+        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
+            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+            return_value=self.session,
+        ):
             default_session.return_value.sagemaker_client = self.client
             listed, check = self._list([None, None, None])
         default_session.assert_called_once_with()
@@ -830,20 +1001,25 @@ class ListShadowEligibilityTest(unittest.TestCase):
 
     def test_checks_each_endpoint_with_the_shared_rules(self):
         # Unpatched: "b" was deleted between ListEndpoints and its DescribeEndpoint.
-        self.paginate.return_value = [
-            {"Endpoints": [{"EndpointName": "a"}, {"EndpointName": "b"}]}
-        ]
+        self.paginate.return_value = [{"Endpoints": [{"EndpointName": "a"}, {"EndpointName": "b"}]}]
         described = {"EndpointStatus": "InService", "EndpointConfigName": "a"}
         self.client.describe_endpoint.side_effect = [
-            described, self._client_error("ValidationException")
+            described,
+            self._client_error("ValidationException"),
         ]
         self.client.describe_endpoint_config.return_value = {
-            "ProductionVariants": [{"VariantName": "AllTraffic", "ModelName": "m",
-                                    "ServerlessConfig": {"MemorySizeInMB": 2048}}]
+            "ProductionVariants": [
+                {
+                    "VariantName": "AllTraffic",
+                    "ModelName": "m",
+                    "ServerlessConfig": {"MemorySizeInMB": 2048},
+                }
+            ]
         }
-        self.assertEqual(ModelBuilder.list_shadow_eligibility(sagemaker_session=self.session), [
-            ("a", "not eligible: serverless"), ("b", "not checked: ValidationException")
-        ])
+        self.assertEqual(
+            ModelBuilder.list_shadow_eligibility(sagemaker_session=self.session),
+            [("a", "not eligible: serverless"), ("b", "not checked: ValidationException")],
+        )
 
 
 class ShadowEndpointTestCase(unittest.TestCase):
@@ -856,8 +1032,10 @@ class ShadowEndpointTestCase(unittest.TestCase):
         self.session.sagemaker_config = {}
         self.client = self.session.sagemaker_client
         self.client.describe_endpoint_config.return_value = {"EndpointConfigName": "qwen3-support"}
-        for target in ("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request",
-                       "sagemaker.core.helper.session_helper.time.sleep"):
+        for target in (
+            "sagemaker.core.telemetry.telemetry_logging._send_telemetry_request",
+            "sagemaker.core.helper.session_helper.time.sleep",
+        ):
             patcher = patch(target)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -880,14 +1058,22 @@ class RemoveShadowTest(ShadowEndpointTestCase):
     """ModelBuilder.remove_shadow() returns an endpoint to its pre-shadow configuration."""
 
     def _remove(self, wait=False):
-        ModelBuilder.remove_shadow("qwen3-support", self.SHADOW_CONFIG, "qwen3-support",
-                                   sagemaker_session=self.session, wait=wait)
+        ModelBuilder.remove_shadow(
+            "qwen3-support",
+            self.SHADOW_CONFIG,
+            "qwen3-support",
+            sagemaker_session=self.session,
+            wait=wait,
+        )
 
     def test_refuses_an_endpoint_that_is_not_serving_the_shadow(self):
         for case, described, current in (
             ("not InService", self._described(status="Updating"), self.SHADOW_CONFIG),
-            ("another config", self._described(config="qwen3-support-shadow-2"),
-             "qwen3-support-shadow-2"),
+            (
+                "another config",
+                self._described(config="qwen3-support-shadow-2"),
+                "qwen3-support-shadow-2",
+            ),
             ("no shadow variant", self._described(shadow=False), self.SHADOW_CONFIG),
         ):
             with self.subTest(case=case):
@@ -896,19 +1082,26 @@ class RemoveShadowTest(ShadowEndpointTestCase):
                     self._remove()
                 message = str(raised.exception)
                 self.assertIn(f"endpoint config '{current}'", message)
-                self.assertIn("Another shadow deployment or a promotion may have changed the "
-                              "endpoint", message)
+                self.assertIn(
+                    "Another shadow deployment or a promotion may have changed the " "endpoint",
+                    message,
+                )
                 self.client.update_endpoint.assert_not_called()
 
     def test_refuses_when_the_previous_config_is_gone(self):
         self.client.describe_endpoint.return_value = self._described()
         self.client.describe_endpoint_config.side_effect = ClientError(
-            {"Error": {"Code": "ValidationException",
-                       "Message": "Could not find endpoint configuration"}},
+            {
+                "Error": {
+                    "Code": "ValidationException",
+                    "Message": "Could not find endpoint configuration",
+                }
+            },
             "DescribeEndpointConfig",
         )
-        with self.assertRaisesRegex(ValueError, "'qwen3-support' of endpoint 'qwen3-support' "
-                                                "does not exist"):
+        with self.assertRaisesRegex(
+            ValueError, "'qwen3-support' of endpoint 'qwen3-support' " "does not exist"
+        ):
             self._remove()
         self.client.describe_endpoint_config.assert_called_once_with(
             EndpointConfigName="qwen3-support"
@@ -919,8 +1112,10 @@ class RemoveShadowTest(ShadowEndpointTestCase):
         guardrails = {"AutoRollbackConfiguration": {"Alarms": [{"AlarmName": "qwen3-5xx"}]}}
         for described, expected in (
             (self._described(), dict(RetainAllVariantProperties=True)),
-            (self._described(LastDeploymentConfig=guardrails),
-             dict(RetainAllVariantProperties=True, RetainDeploymentConfig=True)),
+            (
+                self._described(LastDeploymentConfig=guardrails),
+                dict(RetainAllVariantProperties=True, RetainDeploymentConfig=True),
+            ),
         ):
             with self.subTest(expected=expected):
                 self.client.update_endpoint.reset_mock()
@@ -955,22 +1150,27 @@ class RemoveShadowTest(ShadowEndpointTestCase):
         with self.assertRaises(RuntimeError) as raised:
             self._remove(wait=True)
         message = str(raised.exception)
-        self.assertIn("did not return to endpoint config 'qwen3-support' with its shadow "
-                      f"variants (none): it is InService on '{self.SHADOW_CONFIG}' with shadow "
-                      "variants (shadow-1).", message)
+        self.assertIn(
+            "did not return to endpoint config 'qwen3-support' with its shadow "
+            f"variants (none): it is InService on '{self.SHADOW_CONFIG}' with shadow "
+            "variants (shadow-1).",
+            message,
+        )
         self.assertIn("Failure reason: Production variant failed the ping health check.", message)
 
     def test_wait_succeeds_when_the_previous_configs_shadow_comes_back(self):
         # This shadow replaced shadow-0, which the previous config still has.
         earlier_shadow = [{"VariantName": "shadow-0"}]
         self.client.describe_endpoint_config.return_value = {
-            "EndpointConfigName": "qwen3-support", "ShadowProductionVariants": earlier_shadow
+            "EndpointConfigName": "qwen3-support",
+            "ShadowProductionVariants": earlier_shadow,
         }
         self.client.describe_endpoint.side_effect = [
             self._described(),
             self._described(status="Updating"),
-            self._described(config="qwen3-support", shadow=False,
-                            ShadowProductionVariants=earlier_shadow),
+            self._described(
+                config="qwen3-support", shadow=False, ShadowProductionVariants=earlier_shadow
+            ),
         ]
         self._remove(wait=True)
         self.client.update_endpoint.assert_called_once()
@@ -997,10 +1197,14 @@ class RemoveShadowTest(ShadowEndpointTestCase):
 
     def test_wait_polls_the_shadow_removal_status(self):
         self.client.describe_endpoint.return_value = self._described()
-        with patch.object(ModelBuilder, "_shadow_removal_status", side_effect=[
-            ("in_progress", "Updating"),
-            ("complete", "InService on 'qwen3-support' with shadow variants (none)"),
-        ]) as status:
+        with patch.object(
+            ModelBuilder,
+            "_shadow_removal_status",
+            side_effect=[
+                ("in_progress", "Updating"),
+                ("complete", "InService on 'qwen3-support' with shadow variants (none)"),
+            ],
+        ) as status:
             self._remove(wait=True)
         self.assertEqual(status.call_count, 2)
         status.assert_called_with("qwen3-support", "qwen3-support", self.session)
@@ -1009,12 +1213,15 @@ class RemoveShadowTest(ShadowEndpointTestCase):
         self.client.describe_endpoint.return_value = self._described()
         for detail, ending in (
             (f"InService on '{self.SHADOW_CONFIG}' with shadow variants (shadow-1)", "."),
-            ("Failed on 'qwen3-support' with shadow variants (none). Failure reason: capacity.",
-             ""),
+            (
+                "Failed on 'qwen3-support' with shadow variants (none). Failure reason: capacity.",
+                "",
+            ),
         ):
             with self.subTest(detail=detail):
-                with patch.object(ModelBuilder, "_shadow_removal_status",
-                                  return_value=("failed", detail)):
+                with patch.object(
+                    ModelBuilder, "_shadow_removal_status", return_value=("failed", detail)
+                ):
                     with self.assertRaises(RuntimeError) as raised:
                         self._remove(wait=True)
                 self.assertEqual(
@@ -1024,9 +1231,10 @@ class RemoveShadowTest(ShadowEndpointTestCase):
                 )
 
     def test_uses_a_default_session(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, \
-                patch("sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-                      return_value=self.session):
+        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
+            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+            return_value=self.session,
+        ):
             client = default_session.return_value.sagemaker_client
             client.describe_endpoint.return_value = self._described()
             ModelBuilder.remove_shadow("qwen3-support", self.SHADOW_CONFIG, "qwen3-support")
@@ -1043,8 +1251,9 @@ class ShadowRemovalStatusTest(ShadowEndpointTestCase):
             "EndpointConfigName": "qwen3-support",
             "ShadowProductionVariants": [{"VariantName": n} for n in previous_shadows],
         }
-        return ModelBuilder.shadow_removal_status("qwen3-support", "qwen3-support",
-                                                  sagemaker_session=self.session)
+        return ModelBuilder.shadow_removal_status(
+            "qwen3-support", "qwen3-support", sagemaker_session=self.session
+        )
 
     def test_complete(self):
         self.assertEqual(
@@ -1056,8 +1265,11 @@ class ShadowRemovalStatusTest(ShadowEndpointTestCase):
         )
 
     def test_complete_when_the_previous_configs_shadow_is_back(self):
-        back = self._described(config="qwen3-support", shadow=False,
-                               ShadowProductionVariants=[{"VariantName": "shadow-0"}])
+        back = self._described(
+            config="qwen3-support",
+            shadow=False,
+            ShadowProductionVariants=[{"VariantName": "shadow-0"}],
+        )
         self.assertEqual(
             self._status(back, previous_shadows=["shadow-0"]),
             ("complete", "InService on 'qwen3-support' with shadow variants (shadow-0)"),
@@ -1066,30 +1278,46 @@ class ShadowRemovalStatusTest(ShadowEndpointTestCase):
     def test_in_progress(self):
         for status in ("Creating", "Updating", "SystemUpdating", "RollingBack"):
             with self.subTest(status=status):
-                self.assertEqual(self._status(self._described(status=status)),
-                                 ("in_progress", status))
+                self.assertEqual(
+                    self._status(self._described(status=status)), ("in_progress", status)
+                )
         self.client.describe_endpoint_config.assert_not_called()
 
     def test_failed(self):
         for case, described, previous_shadows, detail in (
-            ("rolled back",
-             self._described(FailureReason="Production variant failed the ping health check."),
-             (),
-             f"InService on '{self.SHADOW_CONFIG}' with shadow variants (shadow-1). Failure "
-             "reason: Production variant failed the ping health check."),
-            ("another shadow on the previous config", self._described(config="qwen3-support"),
-             ["shadow-0"], "InService on 'qwen3-support' with shadow variants (shadow-1)"),
-            ("the previous config's shadow is missing",
-             self._described(config="qwen3-support", shadow=False), ["shadow-0"],
-             "InService on 'qwen3-support' with shadow variants (none)"),
-            ("failed", self._described(status="Failed", config="qwen3-support", shadow=False,
-                                       FailureReason="capacity"),
-             (), "Failed on 'qwen3-support' with shadow variants (none). Failure reason: "
-                 "capacity"),
+            (
+                "rolled back",
+                self._described(FailureReason="Production variant failed the ping health check."),
+                (),
+                f"InService on '{self.SHADOW_CONFIG}' with shadow variants (shadow-1). Failure "
+                "reason: Production variant failed the ping health check.",
+            ),
+            (
+                "another shadow on the previous config",
+                self._described(config="qwen3-support"),
+                ["shadow-0"],
+                "InService on 'qwen3-support' with shadow variants (shadow-1)",
+            ),
+            (
+                "the previous config's shadow is missing",
+                self._described(config="qwen3-support", shadow=False),
+                ["shadow-0"],
+                "InService on 'qwen3-support' with shadow variants (none)",
+            ),
+            (
+                "failed",
+                self._described(
+                    status="Failed", config="qwen3-support", shadow=False, FailureReason="capacity"
+                ),
+                (),
+                "Failed on 'qwen3-support' with shadow variants (none). Failure reason: "
+                "capacity",
+            ),
         ):
             with self.subTest(case=case):
-                self.assertEqual(self._status(described, previous_shadows=previous_shadows),
-                                 ("failed", detail))
+                self.assertEqual(
+                    self._status(described, previous_shadows=previous_shadows), ("failed", detail)
+                )
 
 
 class NovaTracingTest(unittest.TestCase):
@@ -1098,8 +1326,12 @@ class NovaTracingTest(unittest.TestCase):
         session.boto_region_name = "us-west-2"
         session.config = {}
         session.sagemaker_config = {}
-        builder = ModelBuilder(model=Mock(spec=TrainingJob), role_arn=ROLE,
-                               sagemaker_session=session, instance_type="ml.g6.48xlarge")
+        builder = ModelBuilder(
+            model=Mock(spec=TrainingJob),
+            role_arn=ROLE,
+            sagemaker_session=session,
+            instance_type="ml.g6.48xlarge",
+        )
         builder.built_model = Mock()
         builder.built_model.model_name = "nova-lite"
         model_package = Mock()
@@ -1107,13 +1339,13 @@ class NovaTracingTest(unittest.TestCase):
         model_package.inference_specification.containers[0].base_model.hub_content_name = "nova"
         model_package.inference_specification.containers[0].base_model.recipe_name = None
         tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=100)
-        with patch.object(builder, "_fetch_model_package", return_value=model_package), \
-                patch.object(EndpointConfig, "create") as config_create, \
-                patch.object(Endpoint, "create", return_value=Mock()):
-            builder._deploy_nova_model(endpoint_name="nova-ep", wait=False,
-                                       tracing_config=tracing)
+        with patch.object(
+            builder, "_fetch_model_package", return_value=model_package
+        ), patch.object(EndpointConfig, "create") as config_create, patch.object(
+            Endpoint, "create", return_value=Mock()
+        ):
+            builder._deploy_nova_model(endpoint_name="nova-ep", wait=False, tracing_config=tracing)
         self.assertIs(config_create.call_args[1]["tracing_config"], tracing)
-
 
 
 class JumpStartTracingTest(unittest.TestCase):
@@ -1131,8 +1363,7 @@ class JumpStartTracingTest(unittest.TestCase):
         session.sagemaker_config = {}
         session.settings.include_jumpstart_tags = False
         session._append_sagemaker_config_tags = Mock(return_value=[])
-        with patch("sagemaker.serve.model_builder._retrieve_model_deploy_kwargs",
-                   return_value={}):
+        with patch("sagemaker.serve.model_builder._retrieve_model_deploy_kwargs", return_value={}):
             builder = ModelBuilder.from_jumpstart_config(
                 jumpstart_config=JumpStartConfig(
                     model_id="meta-textgenerationneuron-llama-2-7b", model_version="1.0.0"
@@ -1148,14 +1379,20 @@ class JumpStartTracingTest(unittest.TestCase):
         builder.inference_component_name = None
         if tracing is None:
             tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=100)
-        with patch("sagemaker.serve.model_builder.Endpoint.get"), \
-                patch("sagemaker.serve.model_builder.session_helper.production_variant",
-                      return_value={"VariantName": "AllTraffic"}):
-            builder.deploy(endpoint_name="llama-ep", instance_type="ml.inf2.xlarge",
-                           initial_instance_count=1, endpoint_type=endpoint_type,
-                           tracing_config=tracing, wait=False,
-                           resources=ResourceRequirements(requests={"memory": 1024, "copies": 1}),
-                           **({"tags": tags} if tags else {}))
+        with patch("sagemaker.serve.model_builder.Endpoint.get"), patch(
+            "sagemaker.serve.model_builder.session_helper.production_variant",
+            return_value={"VariantName": "AllTraffic"},
+        ):
+            builder.deploy(
+                endpoint_name="llama-ep",
+                instance_type="ml.inf2.xlarge",
+                initial_instance_count=1,
+                endpoint_type=endpoint_type,
+                tracing_config=tracing,
+                wait=False,
+                resources=ResourceRequirements(requests={"memory": 1024, "copies": 1}),
+                **({"tags": tags} if tags else {}),
+            )
         return session
 
     def test_model_based_endpoint_config_gets_the_tracing_config(self):
@@ -1191,8 +1428,10 @@ class JumpStartTracingTest(unittest.TestCase):
         with patch("sagemaker.serve.model_builder.logger") as logger:
             session = self._deploy(EndpointType.INFERENCE_COMPONENT_BASED, exists=True)
         session.endpoint_from_production_variants.assert_not_called()
-        self.assertTrue(any("tracing stays as it is" in str(c[0][0])
-                            for c in logger.warning.call_args_list))
+        self.assertTrue(
+            any("tracing stays as it is" in str(c[0][0]) for c in logger.warning.call_args_list)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,9 +88,7 @@ _HUB_CONTENT_MODEL_ARN_RE = re.compile(
 # An MLflow tracking resource is named by its mlflow-app ARN. SOURCE: the
 # GenAIEvaluation JobConfigSchema version 1.0.0 OutputDataConfig.MlflowConfig
 # .MlflowResourceArn pattern - the service rejects any other ARN type there.
-_MLFLOW_APP_ARN_RE = re.compile(
-    r"^arn:aws[a-z-]*:sagemaker:[a-z0-9-]+:[0-9]{12}:mlflow-app/.+$"
-)
+_MLFLOW_APP_ARN_RE = re.compile(r"^arn:aws[a-z-]*:sagemaker:[a-z0-9-]+:[0-9]{12}:mlflow-app/.+$")
 # MlflowExperimentName and MlflowRunNamePrefix share this grammar in the schema.
 _MLFLOW_NAME_RE = re.compile(r"^[-A-Za-z0-9_]+$")
 _MLFLOW_NAME_MAX_LENGTH = 256
@@ -161,17 +159,19 @@ _DEFAULT_TIMEOUT_SECONDS = 3600
 # evaluation, and how many may land back-to-back before it gives up. Mirrors
 # sagemaker.ai_registry.data_preparer._job_resource, this branch's own
 # CreateJob/DescribeJob resource, which skips the same codes for three strikes.
-_TRANSIENT_CLIENT_ERROR_CODES = frozenset({
-    "ThrottlingException",
-    "Throttling",
-    "ThrottledException",
-    "TooManyRequestsException",
-    "RequestLimitExceeded",
-    "ServiceUnavailable",
-    "ServiceUnavailableException",
-    "InternalServerError",
-    "InternalFailure",
-})
+_TRANSIENT_CLIENT_ERROR_CODES = frozenset(
+    {
+        "ThrottlingException",
+        "Throttling",
+        "ThrottledException",
+        "TooManyRequestsException",
+        "RequestLimitExceeded",
+        "ServiceUnavailable",
+        "ServiceUnavailableException",
+        "InternalServerError",
+        "InternalFailure",
+    }
+)
 _MAX_CONSECUTIVE_DESCRIBE_FAILURES = 3
 
 
@@ -313,9 +313,7 @@ def _require_arn_shape(name: str, value: Optional[Any]) -> Optional[Any]:
     if isinstance(value, PipelineVariable):
         return value
     if value is not None and not value.startswith("arn:"):
-        raise ValueError(
-            "[PySDK Error] '%s' must be an ARN (arn:...), got: %r" % (name, value)
-        )
+        raise ValueError("[PySDK Error] '%s' must be an ARN (arn:...), got: %r" % (name, value))
     return value
 
 
@@ -502,9 +500,7 @@ class GenAIEvaluationExecution(BaseModel):
 
     job_name: str = Field(..., description="Name the job was submitted under.")
     job_arn: Optional[str] = Field(default=None, description="ARN returned by CreateJob.")
-    job_category: str = Field(
-        default=GENAI_EVALUATION_JOB_CATEGORY, description="Job category."
-    )
+    job_category: str = Field(default=GENAI_EVALUATION_JOB_CATEGORY, description="Job category.")
     job_status: Optional[str] = Field(default=None, description="Latest JobStatus.")
     secondary_status: Optional[str] = Field(default=None, description="Latest SecondaryStatus.")
     failure_reason: Optional[str] = Field(default=None, description="Terminal failure reason.")
@@ -544,9 +540,7 @@ class GenAIEvaluationExecution(BaseModel):
         self.job_arn = response.get("JobArn", self.job_arn)
         self.job_status = response.get("JobStatus")
         self.secondary_status = response.get("SecondaryStatus")
-        self.failure_reason = response.get("FailureReason") or response.get(
-            "InternalFailureReason"
-        )
+        self.failure_reason = response.get("FailureReason") or response.get("InternalFailureReason")
         return self
 
     @property
@@ -728,7 +722,7 @@ class GenAIEvaluationExecution(BaseModel):
         """Download and parse the newest object whose key, relative to the output
         prefix, matches ``relative_key_re``; None when there is none."""
         s3 = _client("s3", self.region, boto_session=getattr(self, "_boto_session", None))
-        bucket, _, prefix = self.s3_output_path[len("s3://"):].partition("/")
+        bucket, _, prefix = self.s3_output_path[len("s3://") :].partition("/")
         # Delimiter-safe: an output prefix of "eval-output" must not pick up keys
         # under the sibling prefix "eval-output-other/", so both the list call
         # and the relative-key match are anchored on a trailing slash.
@@ -738,7 +732,7 @@ class GenAIEvaluationExecution(BaseModel):
         candidates = []
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
             for obj in page.get("Contents", []):
-                if relative_key_re.match(obj["Key"][len(prefix):]):
+                if relative_key_re.match(obj["Key"][len(prefix) :]):
                     candidates.append(obj)
         if not candidates:
             return None
@@ -968,9 +962,7 @@ class GenAIEvaluator(BaseModel):
         default=None,
         description="The endpoint's inference component to evaluate (with endpoint_arn).",
     )
-    evaluation_criteria: str = Field(
-        ..., description="Hub-content ARN of the EvaluationCriteria."
-    )
+    evaluation_criteria: str = Field(..., description="Hub-content ARN of the EvaluationCriteria.")
     judge_model: Optional[str] = Field(
         default=None, description="Bedrock model id the LLM-as-judge grades with."
     )
@@ -1081,8 +1073,7 @@ class GenAIEvaluator(BaseModel):
             raise ValueError(
                 "[PySDK Error] 'inference_provider' must be one of %s; got %r. "
                 "BEDROCK_MANTLE is defined by the schema but not served for this "
-                "job category."
-                % ("/".join(_SUPPORTED_INFERENCE_PROVIDERS), v)
+                "job category." % ("/".join(_SUPPORTED_INFERENCE_PROVIDERS), v)
             )
         return v
 
@@ -1102,8 +1093,7 @@ class GenAIEvaluator(BaseModel):
         if not _MLFLOW_APP_ARN_RE.match(v):
             raise ValueError(
                 "[PySDK Error] 'mlflow_resource_arn' must be an mlflow-app ARN, "
-                "e.g. arn:aws:sagemaker:<region>:<account>:mlflow-app/<name>; got %r."
-                % v
+                "e.g. arn:aws:sagemaker:<region>:<account>:mlflow-app/<name>; got %r." % v
             )
         return v
 
@@ -1265,9 +1255,7 @@ class GenAIEvaluator(BaseModel):
         if v is None or isinstance(v, PipelineVariable):
             return v
         if not v.startswith("s3://"):
-            raise ValueError(
-                "[PySDK Error] 'dataset' must be an s3:// URI, got: %r" % v
-            )
+            raise ValueError("[PySDK Error] 'dataset' must be an s3:// URI, got: %r" % v)
         return v
 
     @validator("s3_output_path")
@@ -1276,9 +1264,7 @@ class GenAIEvaluator(BaseModel):
         if isinstance(v, PipelineVariable):
             return v
         if not v.startswith("s3://"):
-            raise ValueError(
-                "[PySDK Error] 's3_output_path' must be an s3:// URI, got: %r" % v
-            )
+            raise ValueError("[PySDK Error] 's3_output_path' must be an s3:// URI, got: %r" % v)
         return v
 
     @validator("job_name")
@@ -1403,9 +1389,7 @@ class GenAIEvaluator(BaseModel):
         # Omitted when unset, so the job evaluates on the dataset the criteria names.
         if self.dataset is not None:
             config["EvaluationDataset"] = {
-                "DataSource": {
-                    "S3DataSource": {"S3DataType": "S3Prefix", "S3Uri": self.dataset}
-                }
+                "DataSource": {"S3DataSource": {"S3DataType": "S3Prefix", "S3Uri": self.dataset}}
             }
         config["OutputDataConfig"] = self._output_data_config()
         if self.sampling_config is not None:
@@ -1446,8 +1430,7 @@ class GenAIEvaluator(BaseModel):
                 role_arn = session.get_caller_identity_arn()
             except Exception as error:
                 raise ValueError(
-                    "[PySDK Error] Could not derive 'role' from sagemaker_session: %s"
-                    % error
+                    "[PySDK Error] Could not derive 'role' from sagemaker_session: %s" % error
                 ) from error
             if role_arn:
                 return role_arn
@@ -1467,9 +1450,7 @@ class GenAIEvaluator(BaseModel):
         """
         boto_session = _boto_session_of(self.sagemaker_session)
         if self.endpoint_url:
-            return _client(
-                "sagemaker", region, self.endpoint_url, boto_session=boto_session
-            )
+            return _client("sagemaker", region, self.endpoint_url, boto_session=boto_session)
         session_client = getattr(self.sagemaker_session, "sagemaker_client", None)
         if session_client is not None:
             return session_client
@@ -1502,8 +1483,7 @@ class GenAIEvaluator(BaseModel):
                 "[PySDK Error] %s holds a pipeline variable, which only resolves "
                 "during a pipeline execution. Pass sagemaker_session=PipelineSession() "
                 "and compose this evaluation as a JobStep, or pass a literal value to "
-                "submit the job directly."
-                % ", ".join("'%s'" % name for name in deferred)
+                "submit the job directly." % ", ".join("'%s'" % name for name in deferred)
             )
 
         region = self._resolve_region()

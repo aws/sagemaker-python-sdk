@@ -23,12 +23,10 @@ from __future__ import absolute_import
 import json
 import logging
 import re
-import statistics
 import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from .dataset_source import rows_to_apo_samples
 from .prompt_template import _VAR_RE, PromptTemplate
 
 _logger = logging.getLogger(__name__)

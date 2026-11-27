@@ -11,6 +11,7 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 """Tests that ModelBuilder.register forwards tags onto the model package."""
+
 from __future__ import absolute_import
 
 import pytest
@@ -42,9 +43,7 @@ def _register(model_builder, **kwargs):
     """Run register() with the container def stubbed, returning the captured call kwargs."""
     with patch.object(
         ModelBuilder, "_prepare_container_def", return_value={"Image": "test-image:latest"}
-    ), patch(
-        "sagemaker.serve.model_builder.create_model_package_from_containers"
-    ) as mock_create:
+    ), patch("sagemaker.serve.model_builder.create_model_package_from_containers") as mock_create:
         mock_create.return_value = {
             "ModelPackageArn": "arn:aws:sagemaker:us-west-2:123:model-package/test/1"
         }

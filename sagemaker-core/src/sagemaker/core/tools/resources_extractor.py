@@ -29,7 +29,6 @@ from sagemaker.core.tools.data_extractor import (
 )
 from sagemaker.core.tools.method import Method
 
-
 log = get_textual_rich_logger(__name__)
 
 

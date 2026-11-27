@@ -157,13 +157,9 @@ class AIRHub:
                 client.describe_hub(HubName=hub_name)
             except client.exceptions.ResourceNotFound:
                 try:
-                    logger.info(
-                        "Hub '%s' does not exist; creating it on demand.", hub_name
-                    )
+                    logger.info("Hub '%s' does not exist; creating it on demand.", hub_name)
                     client.create_hub(
-                        HubName=hub_name,
-                        HubDisplayName=hub_name,
-                        HubDescription="AI Registry Hub"
+                        HubName=hub_name, HubDisplayName=hub_name, HubDescription="AI Registry Hub"
                     )
                 except Exception as e:
                     raise RuntimeError(

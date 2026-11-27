@@ -11,6 +11,7 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 """Pipeline-backend evaluators capture their evaluation job under a PipelineSession."""
+
 from __future__ import absolute_import
 
 import pytest
@@ -29,7 +30,9 @@ S3_OUTPUT = "s3://test-bucket/outputs/"
 MLFLOW_ARN = "arn:aws:sagemaker:us-west-2:123456789012:mlflow-tracking-server/test-server"
 GROUP_ARN = "arn:aws:sagemaker:us-west-2:123456789012:model-package-group/test-group"
 BASE_MODEL_ARN = "arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/llama3-2-1b-instruct/1.0.0"
-EVALUATOR_ARN = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/AIRegistry/Evaluator/my-evaluator/1"
+EVALUATOR_ARN = (
+    "arn:aws:sagemaker:us-west-2:123456789012:hub-content/AIRegistry/Evaluator/my-evaluator/1"
+)
 JUDGE = "anthropic.claude-3-5-sonnet-20240620-v1:0"
 PROJECT_TAG = {"Key": "sagemaker:project-id", "Value": "p-abc123"}
 
@@ -60,11 +63,32 @@ def _no_hub_or_mlflow_lookups():
     """evaluate() reads hub override params and resolves MLflow via AWS; neither is under test."""
     hyperparameters = Mock()
     hyperparameters.to_dict.return_value = {"max_new_tokens": "512"}
-    with patch.object(CustomScorerEvaluator, "hyperparameters", new_callable=PropertyMock, return_value=hyperparameters), \
-         patch.object(LLMAsJudgeEvaluator, "hyperparameters", new_callable=PropertyMock, return_value=hyperparameters, create=True), \
-         patch("sagemaker.train.evaluate.base_evaluator._resolve_mlflow_resource_arn", return_value=None), \
-         patch("sagemaker.train.evaluate.base_evaluator.resolve_and_validate_role", return_value=ROLE), \
-         patch("sagemaker.train.evaluate.base_evaluator.verify_evaluation_caller_permissions", return_value=None):
+    with (
+        patch.object(
+            CustomScorerEvaluator,
+            "hyperparameters",
+            new_callable=PropertyMock,
+            return_value=hyperparameters,
+        ),
+        patch.object(
+            LLMAsJudgeEvaluator,
+            "hyperparameters",
+            new_callable=PropertyMock,
+            return_value=hyperparameters,
+            create=True,
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator._resolve_mlflow_resource_arn",
+            return_value=None,
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.resolve_and_validate_role", return_value=ROLE
+        ),
+        patch(
+            "sagemaker.train.evaluate.base_evaluator.verify_evaluation_caller_permissions",
+            return_value=None,
+        ),
+    ):
         # Role resolution/validation and caller-permission checks call STS/IAM.
         yield
 
@@ -102,7 +126,9 @@ def test_custom_scorer_captures_one_evaluation_training_job(mock_artifact, mock_
     assert request["ServerlessJobConfig"]["EvaluationType"] == "CustomScorerEvaluation"
     assert request["ServerlessJobConfig"]["BaseModelArn"] == BASE_MODEL_ARN
     assert request["OutputDataConfig"]["S3OutputPath"] == S3_OUTPUT
-    assert "MlflowConfig" not in request  # pipeline-level in the template; the enclosing pipeline supplies it
+    assert (
+        "MlflowConfig" not in request
+    )  # pipeline-level in the template; the enclosing pipeline supplies it
     assert request["HyperParameters"]["max_new_tokens"] == "512"
     assert {"Key": "sagemaker:project-id", "Value": "p-abc123"} in request["Tags"]
     mock_artifact.create.assert_not_called()
@@ -173,9 +199,15 @@ def test_outside_a_pipeline_session_evaluate_still_starts_an_execution(mock_arti
         model_package_group=GROUP_ARN,
         sagemaker_session=session,
     )
-    with patch.object(CustomScorerEvaluator, "_start_execution", return_value="started") as start, \
-         patch.object(CustomScorerEvaluator, "_get_or_create_artifact_arn", return_value="arn:aws:sagemaker:us-west-2:123456789012:artifact/a"), \
-         patch.object(CustomScorerEvaluator, "_capture_evaluation_step") as capture:
+    with (
+        patch.object(CustomScorerEvaluator, "_start_execution", return_value="started") as start,
+        patch.object(
+            CustomScorerEvaluator,
+            "_get_or_create_artifact_arn",
+            return_value="arn:aws:sagemaker:us-west-2:123456789012:artifact/a",
+        ),
+        patch.object(CustomScorerEvaluator, "_capture_evaluation_step") as capture,
+    ):
         assert evaluator.evaluate() == "started"
     start.assert_called_once()
     capture.assert_not_called()

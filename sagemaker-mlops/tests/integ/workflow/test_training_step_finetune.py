@@ -12,6 +12,7 @@ Proves the seam the unit tests stop short of: the pipeline service accepts a
 creates the serverless training job from them. The execution is stopped once
 the job exists; training convergence is not this test's concern.
 """
+
 from __future__ import absolute_import
 
 import json

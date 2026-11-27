@@ -23,6 +23,7 @@ Args:
     --output     s3:// URI for the rewritten dataset (object or prefix)
     --prompt-config  local path to the JSON produced by ``prompt_finetune.prompt_config``
 """
+
 from __future__ import absolute_import
 
 import argparse
