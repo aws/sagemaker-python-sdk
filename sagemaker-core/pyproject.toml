@@ -79,7 +79,7 @@ include = ["sagemaker*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"sagemaker.core" = ["image_uri_config/*.json", "jumpstart/region_config.json"]
+"sagemaker.core" = ["image_uri_config/*.json", "jumpstart/region_config.json", "tools/*.json", "tools/model_card/*.json"]
 
 [tool.black]
 line-length = 100

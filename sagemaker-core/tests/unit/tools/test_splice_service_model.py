@@ -235,6 +235,11 @@ def test_documentation_override_for_an_unknown_member_is_refused():
 
 def test_committed_overrides_file_names_only_entries_of_the_sample_model():
     """Every override in the committed file targets an entry (and member) the sample model has."""
+    # This guard validates two committed source artifacts (the overrides file and the bundled
+    # sample model) agree. The sample model lives outside the package and is only present in a
+    # source checkout, so skip when running against an installed package that does not carry it.
+    if not Path(SERVICE_JSON_FILE_PATH).exists():
+        pytest.skip("sample service model is only present in a source checkout")
     overrides = json.loads(DOC_OVERRIDES_FILE_PATH.read_text(encoding="utf-8"))
     model = json.loads(Path(SERVICE_JSON_FILE_PATH).read_text(encoding="utf-8"))
 
