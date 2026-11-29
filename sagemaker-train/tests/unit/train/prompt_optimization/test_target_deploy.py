@@ -816,15 +816,15 @@ def test_deploy_name_is_po_run_id_without_doubling_the_prefix():
     assert len(target_deploy.deploy_name("x" * 80)) == 63
 
 
-def test_sweep_stale_also_finds_legacy_verse_apo_names():
+def test_sweep_stale_matches_only_deploy_prefixed_names():
     owned = {"apo-skeleton-owned": "true", "apo-run-id": "po-old", "apo-pipeline": "apo-p-over"}
     sm = _sweep_client(
-        [("verse-apo-po-old", "InService"), ("other-po-x", "InService")],
-        {"verse-apo-po-old": owned, "other-po-x": owned},
+        [("po-old", "InService"), ("other-po-x", "InService")],
+        {"po-old": owned, "other-po-x": owned},
     )
     deleted = target_deploy.sweep_stale(
         _ctx(), is_run_active=lambda tags: False, sagemaker_client=sm, pipeline_name="apo-p-over"
     )
-    assert deleted == ["verse-apo-po-old"]
-    assert target_deploy.is_deploy_name("verse-apo-x") and target_deploy.is_deploy_name("po-x")
+    assert deleted == ["po-old"]
+    assert target_deploy.is_deploy_name("po-x")
     assert not target_deploy.is_deploy_name("other-po-x")

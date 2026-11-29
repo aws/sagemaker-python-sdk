@@ -31,7 +31,7 @@ Used when ``optimize_prompt`` gets a JumpStart hub-content model ARN and no
   primary's (e.g. a different tensor-parallel degree) gets its own Model through
   ``ModelNameOverride``, as ``ModelBuilder.deploy(fallback_instance_types=...)`` does.
 * :func:`delete_deployed` -- deletes the endpoint, endpoint config and every Model
-  of the deployment, and only names this module created (``po-`` or legacy ``verse-apo-`` prefix).
+  of the deployment, and only names this module created (``po-`` prefix).
   The cleanup step calls it, and so do the setup / evaluate steps when they fail
   (the cleanup step never runs then).
 * :func:`sweep_stale` -- submit side, at the next ``start()``: deletes run-owned
@@ -60,11 +60,9 @@ from .target import EndpointSource
 _logger = logging.getLogger(__name__)
 
 # Names the run deploys: ``po-<run id>`` (a run id already reading ``po-...`` is used
-# as is). Earlier releases used ``verse-apo-<run id>``; the cleanup paths accept both
-# for one release.
+# as is).
 DEPLOY_PREFIX = "po-"
-LEGACY_DEPLOY_PREFIX = "verse-apo-"
-DEPLOY_PREFIXES = (DEPLOY_PREFIX, LEGACY_DEPLOY_PREFIX)
+DEPLOY_PREFIXES = (DEPLOY_PREFIX,)
 OWNED_TAG = "apo-skeleton-owned"  # historical name; resources of earlier runs carry it
 RUN_ID_TAG = "apo-run-id"
 PIPELINE_TAG = "apo-pipeline"
@@ -170,7 +168,7 @@ def deploy_name(run_id) -> str:
 
 
 def is_deploy_name(name) -> bool:
-    """True for a name this module deploys under (``po-`` or the legacy ``verse-apo-``)."""
+    """True for a name this module deploys under (``po-`` prefix)."""
     return str(name or "").startswith(DEPLOY_PREFIXES)
 
 
@@ -1396,7 +1394,7 @@ def delete_deployed(ctx, sagemaker_client=None) -> bool:
 
     Uses the run-owned ``target_ref``; when setup failed before recording one, falls
     back to ``deploy_spec`` so a half-made deployment is still swept. Only names with
-    the ``po-`` (or legacy ``verse-apo-``) prefix AND the owner + run-id tags are
+    the ``po-`` prefix AND the owner + run-id tags are
     touched. Returns True if
     anything was deleted.
     """
@@ -1569,8 +1567,7 @@ def sweep_stale(
 
     No failure deletes the run's endpoint (D7), and a stopped or timed-out
     execution never runs ``Release``, so an endpoint can outlive its run.
-    Candidates are endpoints on the run's plane named ``po-*`` (or
-    legacy ``verse-apo-*``)
+    Candidates are endpoints on the run's plane named ``po-*``
     AND tagged ``apo-skeleton-owned=true`` with an ``apo-run-id`` other than this
     run's -- endpoints made outside this module carry neither and are never touched
     (Req 4.8). A ``Creating`` / ``Updating`` / ``Deleting`` endpoint is skipped. The owning
@@ -1597,7 +1594,7 @@ def sweep_stale(
     try:
         sm = _ctx_client(ctx, sagemaker_client)
         candidates = []
-        # "po-" is also inside every legacy "verse-apo-" name: one listing finds both.
+        # List by the ``po-`` name prefix; ownership is confirmed by the tags below.
         for page in sm.get_paginator("list_endpoints").paginate(NameContains=DEPLOY_PREFIX):
             candidates += [
                 e for e in page.get("Endpoints", []) if is_deploy_name(e["EndpointName"])
