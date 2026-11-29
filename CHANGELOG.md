@@ -4,7 +4,7 @@
 
 ### New Features
 
-- feat(evaluate): GenAIEvaluator GA on the GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2533)
+- feat(evaluate): GenAIEvaluator GA on the GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2552)
 - feat(prompt-opt): Prompt Optimization (APO), experimental: PromptOptimizer, per-step APO pipeline step, BaseTrainer.from_prompt, from_hub_model hosting config name (#2333, #2366, #2384, #2473, #2482, #2525)
 - feat(train): experimental HPO for serverless fine-tunes; require an HPO evaluation and pass GenAIEvaluator options through (#2485, #2519)
 - feat(train): Serverful SMTJ recipe selection, instance preferences, MLflow link (#2491)
@@ -12,7 +12,6 @@
 - feat(core): ModelMonitorConfig resource (#2328); experimental API marker that warns on every use (#2445, #2464)
 - feat(serve): instance pools, LoRA adapter pooling and sizing, shadow and single-model deployments for fine-tuned models, TracingConfig (#2241, #2252, #2255, #2292, #2342, #2421)
 - feature: register a fine-tuned model package with a base model from ModelBuilder.register (#2419)
-- feat(mlops): pipelines support for CreateJob and fine-tune training producers (#2168)
 - feat: hub catalog search and caching, trainer job handles, endpoint diagnostics and SDK helpers (#2351)
 - change: update image_uri_configs 11-19-2026
 - change: add missing regions to TensorFlow inference 2.20.0 image URI config (#6566)

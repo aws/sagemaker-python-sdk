@@ -4,14 +4,13 @@
 
 ### New Features
 
-- feat(evaluate): GenAIEvaluator for the unified evaluation job API, on the GA GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, inference params, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2533)
+- feat(evaluate): GenAIEvaluator for the unified evaluation job API, on the GA GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, inference params, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2552)
 - feat(evaluate): PipelineSession support and pipeline-variable candidates for evaluation jobs (#2228, #2282)
 - feat: write AWS/Evaluator v2.1.0 and read v0.1.0 criteria verdicts (#2434)
 - feat(prompt-opt): Prompt Optimization (APO), experimental: grader bridge, APO on SageMaker models, PromptOptimizer on a per-step APO pipeline, BaseTrainer.from_prompt (#2319, #2324, #2333, #2366, #2384, #2473)
 - feat(prompt-opt): from_hub_model takes a hosting config name; tag eval jobs and resources for the managed policy (#2451, #2482, #2525)
 - feat(train): experimental HPO for serverless fine-tunes; require an HPO evaluation and pass GenAIEvaluator options through (#2485, #2519)
 - feat(train): Serverful SMTJ recipe selection, instance preferences, MLflow link (#2491)
-- feat(mlops): pipelines support for CreateJob and fine-tune training producers (#2168)
 - feat: trainer job handles (#2351)
 
 ### Bug Fixes

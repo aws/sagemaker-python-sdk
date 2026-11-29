@@ -5,7 +5,6 @@
 ### New Features
 
 - feat(prompt-opt): BedrockAdvancedPromptOptimizationStep and PromptOptimizer on a per-step APO pipeline (#2384)
-- feat(mlops): pipelines support for CreateJob and fine-tune training producers (#2168)
 - feat(evaluate): GenAIEvaluator SAGEMAKER candidates and pipeline-variable evaluation candidates in pipelines (#2268, #2282)
 - feature: register a fine-tuned model package with a base model (#2419)
 
