@@ -59,7 +59,7 @@ _NO_PROJECT_NAME = "prompt-optimization"
 _OFFLINE_REGION = "us-west-2"
 # A task given as an APO file has no reference_field key: eval rows use the default.
 _FILE_REFERENCE_FIELD = "response"
-# A SageMaker ProjectId (what CreateProject returns and Verse tags carry).
+# A SageMaker ProjectId (what CreateProject returns and project tags carry).
 _PROJECT_ID_RE = re.compile(r"^p-[a-z0-9]{6,}$")
 # Endpoint statuses that still answer InvokeEndpoint.
 _SERVING_STATUSES = ("InService", "Updating", "SystemUpdating", "UpdateRollbackFailed")
@@ -351,7 +351,7 @@ class PromptOptimizer:
             kwargs["NextToken"] = page["NextToken"]
 
     def _project_name(self, project_id: str) -> str:
-        """The ProjectName for ``project_id``: a ProjectId (``p-...``, what Verse
+        """The ProjectName for ``project_id``: a ProjectId (``p-...``, what project
         tags carry) is matched in ``ListProjects``; anything else is the name."""
         if not _PROJECT_ID_RE.match(project_id):
             return project_id
@@ -368,7 +368,7 @@ class PromptOptimizer:
         through ``ListProjects``) -> ``DescribeProject`` ->
         ``ProjectConfigDetails.LeaderboardArn``. Only when that field is absent is
         the ARN derived as ``leaderboard/<ProjectName>-<ProjectId>`` (the name the
-        Verse project skill gives an auto-provisioned board), with a warning.
+        SageMaker project gives an auto-provisioned board), with a warning.
         """
         evaluation = self.evaluation
         if not evaluation.leaderboard_omitted:

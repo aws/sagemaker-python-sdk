@@ -54,7 +54,7 @@ def test_plane_client_ignores_a_beta_env_and_does_not_pin_prod(monkeypatch):
 
 
 def test_delete_and_sweep_use_the_runs_plane():
-    ctx = _ctx(sagemaker_endpoint_url=PLANE, deploy_spec={"name": "verse-apo-r1"})
+    ctx = _ctx(sagemaker_endpoint_url=PLANE, deploy_spec={"name": "po-r1"})
     sm = mock.MagicMock()
     sm.describe_endpoint_config.side_effect = not_found_error("endpoint config")
     sm.describe_endpoint.side_effect = not_found_error()

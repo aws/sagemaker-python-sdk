@@ -1217,7 +1217,7 @@ class TestPipelineCapture:
 
     def test_captured_request_matches_job_create_with_both_tag_forms(self):
         """The studio dicts and a user `Tag` object converge on the same wire form."""
-        tags = [Tag(key="Project", value="beta"), {"key": "Team", "value": "verse"}]
+        tags = [Tag(key="Project", value="beta"), {"key": "Team", "value": "team-a"}]
         direct = self._direct_create_kwargs(
             self._make_trainer(sagemaker_session=self._direct_session(), tags=tags)
         )
@@ -1234,7 +1234,7 @@ class TestPipelineCapture:
             {"Key": "sagemaker-sdk:jumpstart-model-id", "Value": "test-model"},
             {"Key": "sagemaker-sdk:jumpstart-hub-name", "Value": "SageMakerPublicHub"},
             {"Key": "Project", "Value": "beta"},
-            {"Key": "Team", "Value": "verse"},
+            {"Key": "Team", "Value": "team-a"},
         ]
 
     def test_tags_are_always_present_in_the_captured_request(self):

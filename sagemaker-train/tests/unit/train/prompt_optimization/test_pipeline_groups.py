@@ -93,9 +93,9 @@ def test_prep_is_idempotent_on_a_second_run(s3):
 
 def test_prep_preflights_the_endpoint_the_deploy_steps_made(s3):
     state = job_runner.group_prep(
-        _ctx(_config(model=HUB)), {"target_endpoint_name": "verse-apo-r1"}
+        _ctx(_config(model=HUB)), {"target_endpoint_name": "po-r1"}
     )
-    assert state["target_identifier"].endswith(":endpoint/verse-apo-r1")
+    assert state["target_identifier"].endswith(":endpoint/po-r1")
 
 
 def test_prep_refuses_a_jumpstart_target_without_its_endpoint(s3):
@@ -127,7 +127,7 @@ def test_prep_fails_with_the_preflight_reason(s3, reason):
     ctx.target_probe = _FailingProbe(reason)
     match = r"endpoint pre-flight failed \[%s\]: from the fake probe" % reason.value
     with pytest.raises(RuntimeError, match=match):
-        job_runner.group_prep(ctx, {"target_endpoint_name": "verse-apo-r1"})
+        job_runner.group_prep(ctx, {"target_endpoint_name": "po-r1"})
     assert ("bucket", "proj/prompt-optimization/r1/apo/input.jsonl") not in s3.objects
 
 
@@ -289,8 +289,8 @@ def _sm(owned=True, endpoint_delete_error=None):
 
 
 DELETE_INPUTS = {
-    "endpoint_name": "verse-apo-r1",
-    "endpoint_config_name": "verse-apo-r1",
+    "endpoint_name": "po-r1",
+    "endpoint_config_name": "po-r1",
     "model_name": ["pipelines-abc-target-model"],
 }
 
@@ -298,8 +298,8 @@ DELETE_INPUTS = {
 def test_delete_removes_the_runs_endpoint_config_and_models():
     sm = _sm()
     job_runner.group_delete(_ctx(), DELETE_INPUTS, sagemaker_client=sm)
-    sm.delete_endpoint.assert_called_once_with(EndpointName="verse-apo-r1")
-    sm.delete_endpoint_config.assert_called_once_with(EndpointConfigName="verse-apo-r1")
+    sm.delete_endpoint.assert_called_once_with(EndpointName="po-r1")
+    sm.delete_endpoint_config.assert_called_once_with(EndpointConfigName="po-r1")
     sm.delete_model.assert_called_once_with(ModelName="pipelines-abc-target-model")
 
 
@@ -316,7 +316,7 @@ def test_delete_fails_only_when_the_endpoint_delete_fails():
     sm.delete_model.side_effect = Exception("throttled")
     job_runner.group_delete(_ctx(), DELETE_INPUTS, sagemaker_client=sm)  # model: logged only
     sm = _sm(endpoint_delete_error=Exception("AccessDenied"))
-    with pytest.raises(RuntimeError, match="verse-apo-r1"):
+    with pytest.raises(RuntimeError, match="po-r1"):
         job_runner.group_delete(_ctx(), DELETE_INPUTS, sagemaker_client=sm)
     sm.delete_model.assert_called_once()  # still kept deleting the rest
 

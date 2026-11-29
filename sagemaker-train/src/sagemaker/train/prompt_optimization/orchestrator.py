@@ -291,7 +291,7 @@ class PipelineOrchestrator(Orchestrator):
 
     def _record_execution(self, ctx: RunContext) -> None:
         """The run's node in the project's lineage, written here and not in a step: a
-        run that fails early would never reach a step (the Verse pipelines skill's
+        run that fails early would never reach a step (the reference pipelines skill's
         rule). Fail-soft; offline runs skip it."""
         if getattr(ctx, "offline", False) or not self._execution_arn:
             return

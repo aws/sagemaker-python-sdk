@@ -150,7 +150,7 @@ def test_repeated_starts_never_grow_the_pipeline_tags():
             project_name="p",
             model="m",
             project_id="p-123",
-            tags=[{"Key": "verse-run-id-%d" % i, "Value": "r%d" % i}],
+            tags=[{"Key": "caller-run-id-%d" % i, "Value": "r%d" % i}],
         )
         keys |= {t["Key"] for t in PipelineOrchestrator._pipeline_tags(ctx)}
     assert keys == {"sagemaker:project-id"}

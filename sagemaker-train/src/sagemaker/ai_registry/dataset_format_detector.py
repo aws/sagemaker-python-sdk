@@ -38,7 +38,7 @@ RELAXED_MIN_RATIO = 0.5
 
 # Names the two agent-skill detectors use for shapes the SDK schemas already describe.
 # Lower-case names: SageMakerAIAgentSkills dataset-evaluation/scripts/format_detector.py.
-# Capitalized names: the verse dataset-quality/scripts/format_detector.py, aligned with the
+# Capitalized names: an internal dataset-quality format detector, aligned with the
 # Hub DatasetFileFormat enum. The value is the key in ``FORMAT_MATCHERS``.
 SKILL_FORMAT_ALIASES: Dict[str, str] = {
     "nova_sft": "converse",
@@ -65,7 +65,7 @@ SKILL_FORMAT_ALIASES: Dict[str, str] = {
 NOVA_PPO_REWARD_CATEGORIES = frozenset({"default", "math", "coding", "if", "rag", "rai"})
 
 # A bare ``text`` column is a weak signal, so a field of another format rules Nova CPT out.
-# The list matches the verse skill and the Data Quality service.
+# The list matches the dataset-quality skill and the Data Quality service.
 NON_CPT_FIELDS = frozenset(
     {
         "prompt",

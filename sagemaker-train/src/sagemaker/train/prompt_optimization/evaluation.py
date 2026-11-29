@@ -184,7 +184,7 @@ def render_and_upload(
 ) -> str:
     """Build the gen-2 eval dataset for one prompt-under-test and upload it to S3.
 
-    Emits the Verse candidate-mode row shape ``{system, query, response}`` where
+    Emits the candidate-mode row shape ``{system, query, response}`` where
     ``system`` IS the prompt under test (``template`` -- initial or optimized),
     ``query`` is the row's prompt variable, and ``response`` is the row's
     reference. Returns the ``s3://`` URI to pass as the job's dataset.

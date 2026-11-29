@@ -13,7 +13,7 @@
 """Pipeline-mode run state (design 5.3, Req 8).
 
 In pipeline mode the run state is the pipeline execution, its step metadata and
-the steps' PropertyFile outputs -- the same data the Verse UI reads -- not a
+the steps' PropertyFile outputs -- the same data the project UI reads -- not a
 ``RunManifest``. ``PipelineRunState`` reads it: ``DescribePipelineExecution``,
 ``ListPipelineExecutionSteps``, ``DescribeProcessingJob`` (for a step's ``state``
 output) and S3.

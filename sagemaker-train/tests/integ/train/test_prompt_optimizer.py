@@ -45,7 +45,7 @@ PROJECT_ID (the shared ``pysdk-integ-po`` project, found or created and kept),
 CRITERIA_ARN (the shared ``pysdk-integ-po-criteria`` JsonDoc in the AI Registry
 hub, found or created and kept) and the public hub model ARNs; a default the
 account cannot make is logged and left unset. Creating the project needs the
-account to allow STANDARD (Verse) projects, and the criteria needs
+account to allow STANDARD projects, and the criteria needs
 EvaluationCriteria hub content.
 
     PROJECT_ID          the SageMaker project the runs belong to (its pipeline is
@@ -187,7 +187,7 @@ PROJECT_WAIT_S = 10 * 60
 
 
 def _find_or_create_project(client):
-    """The ProjectId (``p-...``, what Verse passes and the eval-job tag carries) of the
+    """The ProjectId (``p-...``, what the caller passes and the eval-job tag carries) of the
     shared test project, made once with its own repository and Leaderboard
     (``ProjectConfig={}`` auto-provisions both)."""
     try:

@@ -10,7 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""Prompt optimization for models a Verse project can hold.
+"""Prompt optimization for models a SageMaker project can hold.
 
 A run is one execution of the project's SageMaker pipeline (``PipelineOrchestrator``);
 ``PromptOptimizer.optimize()`` upserts the pipeline, starts the execution and returns a

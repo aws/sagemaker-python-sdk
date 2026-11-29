@@ -73,7 +73,7 @@ the same holds for every `PromptOptimizationCandidate.from_*`,
 | `evaluation` | `PromptOptimizationEvalConfig` | no, `None` | Omitted: no eval steps, no Leaderboard rows, `winner` is `None`. | |
 | `max_tokens` | int >= 1 | no, `None` | Set: sent to APO as `inferenceConfig.maxTokens`, used by the pre-flight, and sent to the eval jobs as `inference_params["max_tokens"]`. Below 4000: `UserWarning` (APO applies it to its own rewriter too; its rewrites can be cut and APO returns the prompt unchanged). Unset: not sent to APO; the pre-flight uses 16; the eval jobs send no key (model default). | D1. |
 | `temperature` | number in [0, 1] | no, `None` | Set: sent to APO as `inferenceConfig.temperature` (APO applies it to its rewriter too), used by the pre-flight, and sent to the eval jobs as `inference_params["temperature"]`. Unset: 0 to APO and the pre-flight; the eval jobs send no key (model default). | D1. |
-| `project_id` | string | no, `None` | `sagemaker:project-id` tag on everything the run creates (2.10); names the pipeline `apo-<project_id>`. Absent: `UserWarning` "outputs belong to no project", pipeline `apo-prompt-optimization`. Empty string raises. A ProjectId (`p-...`, what Verse tags carry) or a ProjectName. | Defaults the Leaderboard (2.5, see `leaderboard_arn`). |
+| `project_id` | string | no, `None` | `sagemaker:project-id` tag on everything the run creates (2.10); names the pipeline `apo-<project_id>`. Absent: `UserWarning` "outputs belong to no project", pipeline `apo-prompt-optimization`. Empty string raises. A ProjectId (`p-...`, what project tags carry) or a ProjectName. | Defaults the Leaderboard (2.5, see `leaderboard_arn`). |
 | `tags` | list of `{Key, Value}` | no, `[]` | Extra tags, same spread as the project tag. At most 40. AWS key/value rules. Refused: `aws:` prefix, duplicate keys, `sagemaker:project-id` (use `project_id`), the run's own markers (2.10). | |
 | `role` | IAM role ARN | no, caller identity | Pipeline and step role; default `model_execution_role`, eval role and grader `lambda_role`. | |
 | `sagemaker_session` | `Session` | no, new `Session()` | Region, account, default bucket (and prefix) for the S3 base; the run's plane when its client has a custom endpoint URL and `AWS_ENDPOINT_URL_SAGEMAKER` is unset; the boto session for every client-side boto3 call (3.8). | D10. |
@@ -378,7 +378,7 @@ Context whose source names the project; not found = project edges skipped.
 - The step-job edge reads the `PromptOptimization` step's processing job from
   `ListPipelineExecutionSteps`; the pipeline role needs that permission.
 - The pipeline run's Artifact is written by the caller right after `start()`, not
-  by a step, so a run that fails early is still listed (the Verse pipelines
+  by a step, so a run that fails early is still listed (the reference pipelines
   skill's rule). The caller needs `CreateArtifact`, `ListArtifacts`,
   `AddAssociation`, `DescribeContext` and `ListContexts`.
 
@@ -391,7 +391,7 @@ Context whose source names the project; not found = project edges skipped.
 | `retry()` then succeeds | `Release` runs |
 | `stop()` | Released after the run and its jobs are terminal, unless `cleanup_after_run=False` |
 | `cleanup_after_run=False` | Never deleted by the run or the sweep (`apo-keep-endpoint`) |
-| Sweep at the next `start()` (deploying runs) | Deletes `po-*` / `verse-apo-*` endpoints tagged `apo-skeleton-owned` from other runs of THIS project's pipeline (same `sagemaker:project-id` tag, the run's execution ARN naming this pipeline) whose execution ended more than 24 h ago. Never another project's or pipeline's endpoint. Kept: active, recently ended or unknown runs, and any endpoint a running or recently ended execution of the pipeline names as `TargetModel` (when those cannot be read, all are kept). Best-effort, never blocks a start |
+| Sweep at the next `start()` (deploying runs) | Deletes `po-*` endpoints tagged `apo-skeleton-owned` from other runs of THIS project's pipeline (same `sagemaker:project-id` tag, the run's execution ARN naming this pipeline) whose execution ended more than 24 h ago. Never another project's or pipeline's endpoint. Kept: active, recently ended or unknown runs, and any endpoint a running or recently ended execution of the pipeline names as `TargetModel` (when those cannot be read, all are kept). Best-effort, never blocks a start |
 
 `Release` also deletes a grader Lambda only when the run made a per-run one
 (an earlier SDK version made one per run). Per-hash `SageMakerPromptOptimization-<hash>` Lambdas and caller

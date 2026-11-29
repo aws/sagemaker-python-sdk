@@ -190,7 +190,7 @@ class InlineDatasetSource(DatasetSource):
 
 
 class PreSplitDatasetSource(DatasetSource):
-    """Split owned upstream (the Verse ``dataset-transformation`` skill). train and
+    """Split owned upstream (the ``dataset-transformation`` skill). train and
     held-out are supplied, not derived -- ``prepare`` returns them as-is (no
     ``_split``), so the skill's seed/ratios/stratification stay authoritative.
 

@@ -55,7 +55,7 @@ def prepare_data(ctx: RunContext, manifest: RunManifest) -> None:
 
     Reads rows via ``ctx.dataset_source`` (InlineDatasetSource by default -> offline).
     The train/held-out split is produced here for the self-splitting sources, or
-    supplied upstream (``PreSplitDatasetSource``, e.g. the Verse dataset-transformation
+    supplied upstream (``PreSplitDatasetSource``, e.g. the dataset-transformation
     skill) -- either way the training rows become APO ``evaluationSamples`` bound to
     the prompt template's variables and the held-out set is kept for final scoring.
     """

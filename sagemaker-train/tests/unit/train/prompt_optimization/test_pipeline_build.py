@@ -30,7 +30,7 @@ PLANE = "https://sagemaker.plane.example"
 HUB = "arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/m-id/1.0.0"
 CODE_URI = "s3://bucket/proj/apo-pipeline/code/abc123"
 SPEC = {
-    "name": "verse-apo-r1",
+    "name": "po-r1",
     "instance_type": "ml.g5.xlarge",
     "execution_role_arn": "arn:aws:iam::%s:role/model" % ACCOUNT,
     "primary_container": {"Image": "img"},

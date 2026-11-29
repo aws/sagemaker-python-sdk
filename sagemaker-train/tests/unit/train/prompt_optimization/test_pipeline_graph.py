@@ -211,7 +211,7 @@ def test_new_run_id_shape_and_parsing():
     now = datetime.datetime(2026, 11, 4, tzinfo=datetime.timezone.utc)
     assert pl.new_run_id(now, "0123abcd") == "po-20261104-0123abcd"
     assert pl.RUN_ID_PATTERN.match(pl.new_run_id())
-    assert not pl.RUN_ID_PATTERN.match("verse-apo-po-efd330d1")
+    assert not pl.RUN_ID_PATTERN.match("old-po-efd330d1")
     assert not pl.RUN_ID_PATTERN.match("po-2026-x")
 
 

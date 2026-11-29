@@ -10,7 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""The run's lineage (S18), written by ``Finalize``; shape copied from the Verse skill.
+"""The run's lineage (S18), written by ``Finalize``; shape copied from the reference skill.
 
 ::
 
@@ -30,7 +30,7 @@ fails a run.
 :func:`record_execution` is the pipeline run's own node, written by the caller right
 after ``start()`` (a run has no lineage node and cannot be tagged): a
 ``PipelineExecution`` Artifact --ContributedTo--> the project's Context, as the
-Verse pipelines skill does for every run it starts.
+reference pipelines skill does for every run it starts.
 """
 
 from __future__ import absolute_import
@@ -49,7 +49,7 @@ ACTION_SOURCE_TYPE = "BedrockAdvancedPromptOptimizationJob"
 PROMPT_TYPE = "Prompt"
 INPUT_TYPE = "PromptOptimizationInput"
 PROJECT_CONTEXT_TYPE = "Project"
-# The project's auto-created Context, as the Verse skill's tests name it (unverified).
+# The project's auto-created Context, as the reference skill's tests name it (unverified).
 PROJECT_CONTEXT_SUFFIX = "-aws-project"
 EXECUTION_TYPE = "PipelineExecution"
 # The Lineage service names a processing job's trial component ``<job>-aws-processing-job``.

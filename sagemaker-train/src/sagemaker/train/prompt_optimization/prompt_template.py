@@ -185,7 +185,7 @@ class PromptTemplate:
         """The v1 system-fold: ``system`` + ``user`` as one string.
 
         v1 has no separate system slot, so the system instruction is prepended to
-        the user template (matching the Verse skill's ``apo_job.py``). With no
+        the user template (matching the reference skill's ``apo_job.py``). With no
         ``system`` this is just the user template, so a plain prompt is unchanged.
         """
         return ("%s\n\n%s" % (self.system, self.user)) if self.system else self.user
