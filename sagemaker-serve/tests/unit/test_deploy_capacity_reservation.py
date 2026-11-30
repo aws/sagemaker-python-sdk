@@ -626,6 +626,8 @@ class TestNovaDeployCapacityReservation(unittest.TestCase):
         self, mock_config_create, mock_endpoint_create
     ):
         builder = ModelBuilder.__new__(ModelBuilder)
+        # deploy() sets this; tests that bypass __init__ and deploy() set it themselves.
+        builder._fallback_instance_types = []
         builder.built_model = Mock()
         builder.built_model.model_name = "nova-model"
         builder.instance_type = "ml.p5.48xlarge"
@@ -648,6 +650,8 @@ class TestDeployForIcExistingComponent(unittest.TestCase):
     @patch("sagemaker.serve.model_builder.Endpoint.get", return_value=Mock(spec=Endpoint))
     def test_updating_existing_ic_warns_capacity_reservation_ignored(self, _):
         builder = ModelBuilder.__new__(ModelBuilder)
+        # deploy() sets this; tests that bypass __init__ and deploy() set it themselves.
+        builder._fallback_instance_types = []
         builder.sagemaker_session = Mock()
         builder.region = "us-west-2"
         builder._does_ic_exist = Mock(return_value=True)
@@ -669,6 +673,8 @@ class TestModelCustomizationExistingEndpoint(unittest.TestCase):
     @patch("sagemaker.serve.model_builder.EndpointConfig.create")
     def test_existing_endpoint_warns_capacity_reservation_ignored(self, mock_config_create, _):
         builder = ModelBuilder.__new__(ModelBuilder)
+        # deploy() sets this; tests that bypass __init__ and deploy() set it themselves.
+        builder._fallback_instance_types = []
         builder._is_nova_model = Mock(return_value=False)
         builder._fetch_model_package = Mock(return_value=None)
         builder._prepare_reused_model_customization_deployment_state = Mock()
@@ -693,6 +699,8 @@ class TestModelCustomizationExistingEndpoint(unittest.TestCase):
 class TestModelCustomizationVariantsGetCapacityReservation(unittest.TestCase):
     def _builder(self, model_package=None):
         builder = ModelBuilder.__new__(ModelBuilder)
+        # deploy() sets this; tests that bypass __init__ and deploy() set it themselves.
+        builder._fallback_instance_types = []
         builder._is_nova_model = Mock(return_value=False)
         builder._fetch_model_package = Mock(return_value=model_package)
         builder._fetch_peft = Mock(return_value=None)

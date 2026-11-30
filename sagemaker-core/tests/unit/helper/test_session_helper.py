@@ -1071,6 +1071,131 @@ class TestCreateEndpointConfig:
 
                 assert result == "my-config"
 
+    @pytest.mark.parametrize(
+        "pool_instance_types, kms_key",
+        # ml.p3 is EBS-backed; g5 and g6e have NVMe instance storage only.
+        [
+            (["ml.g5.2xlarge", "ml.p3.2xlarge"], "config-kms-key"),
+            (["ml.g5.2xlarge", "ml.g6e.2xlarge"], None),
+        ],
+    )
+    def test_create_endpoint_config_with_instance_pools_resolves_the_config_kms_key(
+        self, mock_boto_session, mock_sagemaker_client, pool_instance_types, kms_key
+    ):
+        """A variant with instance pools takes the config file's KMS key if a pool supports it."""
+        mock_sagemaker_client.create_endpoint.return_value = {"EndpointArn": "arn"}
+        sagemaker_config = {
+            "SchemaVersion": "1.0",
+            "SageMaker": {"EndpointConfig": {"KmsKeyId": "config-kms-key"}},
+        }
+        session = Session(
+            boto_session=mock_boto_session,
+            sagemaker_client=mock_sagemaker_client,
+            sagemaker_config=sagemaker_config,
+        )
+        pools = [
+            {"InstanceType": instance_type, "Priority": priority}
+            for priority, instance_type in enumerate(pool_instance_types, start=1)
+        ]
+        variant = {"VariantName": "AllTraffic", "ModelName": "my-model", "InstancePools": pools}
+
+        with patch.object(session, "_append_sagemaker_config_tags", return_value=[]):
+            session.endpoint_from_production_variants(
+                name="pooled", production_variants=[variant], wait=False
+            )
+
+        config = mock_sagemaker_client.create_endpoint_config.call_args[1]
+        assert config.get("KmsKeyId") == kms_key
+
+    def test_create_endpoint_config_with_tracing_config(
+        self, mock_boto_session, mock_sagemaker_client
+    ):
+        """Test the tracing config is passed as TracingConfig, and omitted by default."""
+        mock_sagemaker_client.create_endpoint_config.return_value = {"EndpointConfigArn": "arn"}
+        mock_sagemaker_client.create_endpoint.return_value = {"EndpointArn": "arn"}
+        session = Session(boto_session=mock_boto_session, sagemaker_client=mock_sagemaker_client)
+        production_variants = [{"VariantName": "AllTraffic", "ModelName": "my-model"}]
+        tracing = {
+            "EnableTracing": True,
+            "InitialSamplingPercentage": 100,
+            "LargePayloadDeliveryS3Uri": "s3://bucket/traces",
+            "KmsKeyId": "alias/trace-archive",
+        }
+
+        with patch.object(session, "_append_sagemaker_config_tags", return_value=[]):
+            session.endpoint_from_production_variants(
+                name="traced",
+                production_variants=production_variants,
+                tracing_config_dict=tracing,
+                wait=False,
+            )
+            session.endpoint_from_production_variants(
+                name="untraced", production_variants=production_variants, wait=False
+            )
+
+        traced, untraced = mock_sagemaker_client.create_endpoint_config.call_args_list
+        assert traced[1]["TracingConfig"] == tracing
+        assert "TracingConfig" not in untraced[1]
+
+    def test_create_endpoint_config_keeps_positional_parameters(
+        self, mock_boto_session, mock_sagemaker_client
+    ):
+        """Positional callers from before tracing_config_dict get the same parameters."""
+        mock_sagemaker_client.create_endpoint_config.return_value = {"EndpointConfigArn": "arn"}
+        session = Session(boto_session=mock_boto_session, sagemaker_client=mock_sagemaker_client)
+        production_variants = [
+            {"VariantName": "AllTraffic", "ModelName": "my-model", "InstanceType": "ml.m5.xlarge"}
+        ]
+        data_capture = {"EnableCapture": True, "DestinationS3Uri": "s3://bucket/capture"}
+        async_inference = {"OutputConfig": {"S3OutputPath": "s3://bucket/async"}}
+        explainer = {"ClarifyExplainerConfig": {"ShapConfig": {}}}
+        vpc = {"Subnets": ["subnet-1"], "SecurityGroupIds": ["sg-1"]}
+        role = "arn:aws:iam::123456789012:role/EndpointRole"
+
+        with patch.object(session, "_append_sagemaker_config_tags", side_effect=lambda t, _: t):
+            with patch.object(session, "create_endpoint", return_value="positional") as create:
+                result = session.endpoint_from_production_variants(
+                    "positional",
+                    production_variants,
+                    [{"Key": "team", "Value": "ml"}],
+                    "my-kms-key",
+                    False,
+                    data_capture,
+                    async_inference,
+                    explainer,
+                    True,
+                    vpc,
+                    True,
+                    role,
+                )
+                session.endpoint_from_production_variants(
+                    "traced",
+                    production_variants,
+                    tracing_config_dict={"EnableTracing": True, "InitialSamplingPercentage": 10},
+                    wait=False,
+                )
+
+        assert result == "positional"
+        positional, traced = mock_sagemaker_client.create_endpoint_config.call_args_list
+        config = positional[1]
+        assert config["EndpointConfigName"] == "positional"
+        assert config["ProductionVariants"] == production_variants
+        assert {"Key": "team", "Value": "ml"} in config["Tags"]
+        assert config["KmsKeyId"] == "my-kms-key"
+        assert config["DataCaptureConfig"]["DestinationS3Uri"] == "s3://bucket/capture"
+        assert config["AsyncInferenceConfig"]["OutputConfig"] == async_inference["OutputConfig"]
+        assert config["ExplainerConfig"] == explainer
+        assert config["VpcConfig"] == vpc
+        assert config["EnableNetworkIsolation"] is True
+        assert config["ExecutionRoleArn"] == role
+        assert "TracingConfig" not in config
+        assert create.call_args_list[0][1]["wait"] is False
+        assert create.call_args_list[0][1]["live_logging"] is True
+        assert traced[1]["TracingConfig"] == {
+            "EnableTracing": True,
+            "InitialSamplingPercentage": 10,
+        }
+
 
 class TestImportHubContent:
     """Test import_hub_content method."""
@@ -1596,6 +1721,64 @@ class TestProductionVariant:
             inference_ami_version="al2-ami-sagemaker-inference-gpu-2",
         )
         assert result["InferenceAmiVersion"] == "al2-ami-sagemaker-inference-gpu-2"
+
+    POOLS = [
+        {"InstanceType": "ml.g6e.2xlarge", "Priority": 1},
+        {"InstanceType": "ml.g5.12xlarge", "Priority": 2, "ModelNameOverride": "m-g5"},
+    ]
+
+    @pytest.mark.parametrize(
+        "kwargs, expected",
+        [
+            # Instance pools replace the instance type; the other settings still apply.
+            (
+                dict(
+                    instance_type="ml.g6e.2xlarge",
+                    volume_size=30,
+                    instance_pools=POOLS,
+                    variant_instance_provision_timeout=900,
+                ),
+                {
+                    "InstancePools": POOLS,
+                    "InstanceType": "absent",
+                    "VolumeSizeInGB": 30,
+                    "VariantInstanceProvisionTimeoutInSeconds": 900,
+                },
+            ),
+            (
+                dict(instance_pools=POOLS),
+                {
+                    "InstancePools": POOLS,
+                    "InstanceType": "absent",
+                    "VariantInstanceProvisionTimeoutInSeconds": "absent",
+                },
+            ),
+            # The provision timeout applies only with instance pools.
+            (
+                dict(instance_type="ml.m5.xlarge", variant_instance_provision_timeout=900),
+                {
+                    "InstanceType": "ml.m5.xlarge",
+                    "InstancePools": "absent",
+                    "VariantInstanceProvisionTimeoutInSeconds": "absent",
+                },
+            ),
+            # A serverless variant has no instance pools.
+            (
+                dict(serverless_inference_config={"MemorySizeInMB": 2048}, instance_pools=POOLS),
+                {
+                    "ServerlessConfig": {"MemorySizeInMB": 2048},
+                    "InstancePools": "absent",
+                    "InstanceType": "absent",
+                },
+            ),
+        ],
+    )
+    def test_production_variant_with_instance_pools(self, kwargs, expected):
+        """Test production variant with instance pools."""
+        from sagemaker.core.helper.session_helper import production_variant
+
+        result = production_variant(model_name="my-model", **kwargs)
+        assert {key: result.get(key, "absent") for key in expected} == expected
 
 
 class TestEndpointInServiceOrNot:

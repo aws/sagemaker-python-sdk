@@ -1809,11 +1809,43 @@ def create_paginator_config(max_items: int = None, page_size: int = None) -> Dic
 
 
 def format_tags(tags: Tags) -> List[TagsDict]:
-    """Process tags to turn them into the expected format for Sagemaker."""
+    """Process tags to turn them into the expected format for Sagemaker.
+
+    Returns a list of ``{"Key", "Value"}`` dicts, the form service APIs take. Accepts a
+    ``{key: value}`` dict, or a list of ``{"Key", "Value"}`` dicts, lowercase
+    ``{"key", "value"}`` dicts or ``Tag`` shapes; a list already in the API form is
+    returned unchanged.
+    """
+    # {"a": "1", "b": "2"}             -> [{"Key": "a", "Value": "1"}, {"Key": "b", "Value": "2"}]
+    # {"team": "ml"}                   -> [{"Key": "team", "Value": "ml"}]
+    # {"key": "team", "value": "ml"}   -> same
+    # {"Key": "team", "Value": "ml"}   -> same
+    # [{"key": "team", "value": "ml"}] -> same
+    # [Tag(key="team", value="ml")]    -> same
+    # [{"Key": "team", "Value": "ml"}] -> same
     if isinstance(tags, dict):
+        if set(tags) in ({"Key", "Value"}, {"key", "value"}):
+            return [_to_tag_dict(tags)]
         return [{"Key": str(k), "Value": str(v)} for k, v in tags.items()]
 
+    if isinstance(tags, list) and any(_needs_tag_conversion(tag) for tag in tags):
+        return [_to_tag_dict(tag) for tag in tags]
+
     return tags
+
+
+def _needs_tag_conversion(tag) -> bool:
+    if isinstance(tag, dict):
+        return "Key" not in tag and "key" in tag
+    return hasattr(tag, "key") and hasattr(tag, "value")
+
+
+def _to_tag_dict(tag):
+    if not _needs_tag_conversion(tag):
+        return tag
+    if isinstance(tag, dict):
+        return {"Key": tag["key"], "Value": tag.get("value")}
+    return {"Key": tag.key, "Value": tag.value}
 
 
 def _get_resolved_path(path):
@@ -2303,6 +2335,9 @@ def camel_case_to_pascal_case(data: Dict[str, Any]) -> Dict[str, Any]:
 def tag_exists(tag: TagsDict, curr_tags: Optional[Tags]) -> bool:
     """Returns True if ``tag`` already exists.
 
+    Tags are matched on their key, in any form :func:`format_tags` accepts: ``{"Key", "Value"}``
+    or ``{"key", "value"}`` dicts, or ``Tag`` shapes.
+
     Args:
         tag (TagsDict): The tag dictionary.
         curr_tags (Optional[Tags]): The current tags.
@@ -2313,8 +2348,9 @@ def tag_exists(tag: TagsDict, curr_tags: Optional[Tags]) -> bool:
     if curr_tags is None:
         return False
 
+    key = _to_tag_dict(tag)["Key"]
     for curr_tag in curr_tags:
-        if tag["Key"] == curr_tag["Key"]:
+        if _to_tag_dict(curr_tag)["Key"] == key:
             return True
 
     return False
@@ -2364,7 +2400,7 @@ def remove_tag_with_key(key: str, tags: Optional[Tags]) -> Optional[Tags]:
 
     updated_tags = []
     for tag in tags:
-        if tag["Key"] != key:
+        if _to_tag_dict(tag)["Key"] != key:
             updated_tags.append(tag)
 
     if not updated_tags:

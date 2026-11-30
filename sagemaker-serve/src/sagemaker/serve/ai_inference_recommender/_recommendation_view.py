@@ -188,6 +188,14 @@ class _RecommendationView:
         md = getattr(self._raw, "model_details", None)
         return getattr(md, "inference_specification_name", None) if md else None
 
+    @property
+    def adapters(self) -> Dict[str, str]:
+        """``{adapter_id: model package ARN}`` of a multi-adapter recommendation; empty otherwise."""
+        details = getattr(self._raw, "adapter_details", None)
+        if not details:
+            return {}
+        return {entry.adapter_id: entry.model_package_arn for entry in details.model_package_arns}
+
     def __getattr__(self, name):
         return getattr(self._raw, name)
 
@@ -201,6 +209,7 @@ class _RecommendationView:
             f"copy_count_per_instance: {_safe_str(dc, 'copy_count_per_instance')}",
             f"image_uri:            {_safe_str(dc, 'image_uri')}",
             f"model_package:        {_safe_str(md, 'model_package_arn')}",
+            f"adapters:             {', '.join(self.adapters) or '-'}",
             f"recommendation_spec_name: {self.recommendation_spec_name or '-'}",
         ]
 
@@ -326,6 +335,7 @@ class _RecommendationsView(list):
         "instances",
         "copies/inst",
         "container",
+        "adapters",
         "req/s",
         "tok/s",
         "lat_p50",
@@ -368,6 +378,7 @@ class _RecommendationsView(list):
                         if dc is not None and getattr(dc, "image_uri", None)
                         else None
                     ),
+                    "adapters": ", ".join(view.adapters) or None,
                     "req/s": _get_metric_stat(ep, "request_throughput", "avg"),
                     "tok/s": _get_metric_stat(ep, "output_token_throughput", "avg"),
                     "lat_p50": _get_metric_stat(ep, "request_latency", "p50"),

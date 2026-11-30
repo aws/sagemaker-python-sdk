@@ -500,5 +500,23 @@
             "service_name": "sagemaker-featurestore-runtime",
             "exclude_resource_attributes": ["next_token"]
         }
+    },
+    "ModelMonitorConfig": {
+        "GetModelMonitorExecution": {
+            "operation_name": "GetModelMonitorExecution",
+            "resource_name": "ModelMonitorConfig",
+            "method_name": "get_execution",
+            "return_type": "GetModelMonitorExecutionResponse",
+            "method_type": "object",
+            "service_name": "sagemaker"
+        },
+        "ListModelMonitorExecutions": {
+            "operation_name": "ListModelMonitorExecutions",
+            "resource_name": "ModelMonitorConfig",
+            "method_name": "get_all_executions",
+            "return_type": "ModelMonitorExecutionSummary",
+            "method_type": "object",
+            "service_name": "sagemaker"
+        }
     }
 }

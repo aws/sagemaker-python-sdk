@@ -37,5 +37,9 @@ from sagemaker.core.partner_app.auth_provider import PartnerAppAuthProvider  # n
 # Attribution
 from sagemaker.core.telemetry.attribution import Attribution, set_attribution  # noqa: F401, E402
 
+# Experimental API marker. Re-exported so users can filter the warning with
+# ``warnings.simplefilter("ignore", sagemaker.core.SageMakerExperimentalWarning)``.
+from sagemaker.core.experimental import SageMakerExperimentalWarning  # noqa: F401, E402
+
 # Note: HyperparameterTuner and WarmStartTypes are in sagemaker.train.tuner
 # They are not re-exported from core to avoid circular dependencies

@@ -498,6 +498,8 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         self.sagemaker_metrics_client = session.client(
             "sagemaker-metrics", region_name, config=self.config
         )
+        self._other_clients: Dict[str, Any] = {}
+        self._other_clients_lock = threading.Lock()
 
     def get_client(self, service_name: str) -> Any:
         """Get the client of corresponding service
@@ -510,6 +512,20 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         """
         service_name = service_name.replace("-", "_")
         return getattr(self, service_name + "_client")
+
+    def get_other_client(self, service_name: str) -> Any:
+        """A client of another AWS service on this session, region, and config, built once.
+
+        The SageMaker family is built in ``__init__``. Any other service (``cloudwatch``,
+        ``logs``, ...) is built on the first call and kept on this cached instance, so a
+        caller in a loop pays the client construction once per (session, region, config).
+        """
+        with self._other_clients_lock:
+            client = self._other_clients.get(service_name)
+            if client is None:
+                client = self.session.client(service_name, self.region_name, config=self.config)
+                self._other_clients[service_name] = client
+            return client
 
 
 _RETRY_ENV_VARS = ("AWS_RETRY_MODE", "AWS_MAX_ATTEMPTS")
@@ -546,6 +562,7 @@ class ResourceIterator(Generic[T]):
         custom_key_mapping: dict = None,
         session=None,
         region: Optional[str] = None,
+        extra_init_data: dict = None,
     ):
         """Initialize a ResourceIterator object
 
@@ -563,6 +580,9 @@ class ResourceIterator(Generic[T]):
                 Each returned resource is bound to it, so its refresh and other object methods
                 use the same account. Defaults to None (the process default client).
             region (str, optional): The region the list call was made in. Defaults to None.
+            extra_init_data (dict, optional): Attributes set on every resource in addition to
+                the summary, for a list argument the summary does not echo back (for example
+                the ``hub_name`` a ``ListHubContents`` call was made with). Defaults to None.
         """
         self.summaries_key = summaries_key
         self.summary_name = summary_name
@@ -572,6 +592,7 @@ class ResourceIterator(Generic[T]):
         self.custom_key_mapping = custom_key_mapping
         self.session = session
         self.region = region
+        self.extra_init_data = extra_init_data or {}
 
         self.resource_cls = resource_cls
         self.index = 0
@@ -605,6 +626,8 @@ class ResourceIterator(Generic[T]):
                 # Filter out the fields that are not in the resource class
                 fields = self.resource_cls.__annotations__
                 init_data = {k: v for k, v in init_data.items() if k in fields}
+                for key, value in self.extra_init_data.items():
+                    init_data.setdefault(key, value)
 
                 resource_object = self.resource_cls(**init_data)
 
@@ -719,6 +742,12 @@ def _serialize_list(value: List) -> list:
     return serialized_list
 
 
+# Members the service requires even when they are False or 0. Other falsy values are not sent.
+_MEMBERS_SENT_WHEN_FALSY = {
+    "TracingConfig": frozenset({"enable_tracing", "initial_sampling_percentage"}),
+}
+
+
 def _serialize_shape(value: Any) -> dict:
     """Serialize a shape object defined in resource.py or shape.py to a dict
 
@@ -729,8 +758,12 @@ def _serialize_shape(value: Any) -> dict:
         dict: The dict of serialized shape
     """
     serialized_dict = {}
+    sent_when_falsy = set()
+    for cls in type(value).__mro__:
+        sent_when_falsy |= _MEMBERS_SENT_WHEN_FALSY.get(cls.__name__, frozenset())
     for k, v in vars(value).items():
-        if serialize_result := serialize(v):
+        serialize_result = serialize(v)
+        if serialize_result or (k in sent_when_falsy and serialize_result is not None):
             key = snake_to_pascal(k) if is_snake_case(k) else k
             serialized_dict.update({key[0].upper() + key[1:]: serialize_result})
     return serialized_dict

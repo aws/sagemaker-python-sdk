@@ -13,13 +13,15 @@
 """Telemetry module for SageMaker Python SDK to collect usage data and metrics."""
 
 from __future__ import absolute_import
+import contextlib
+import contextvars
 import logging
 import os
 import platform
 import sys
 import threading
 from time import perf_counter
-from typing import List
+from typing import List, Optional
 import functools
 import requests
 from urllib.parse import quote
@@ -97,12 +99,47 @@ FEATURE_TO_CODE = {
     str(Feature.MODEL_CUSTOMIZATION_OSS): 20,
     str(Feature.INFERENCE_RECOMMENDER): 21,
     str(Feature.DATA_PREPARATION): 22,
+    str(Feature.PROMPT_OPTIMIZATION): 24,
+    str(Feature.HYPERPARAMETER_OPTIMIZATION): 25,
 }
+
+# Features whose exception messages can carry customer data (for prompt
+# optimization: dataset rows, prompt text, rubric text; for hyperparameter
+# optimization: S3 URIs, ARNs, account IDs). Their failure events send a fixed
+# rule id -- the exception's ``telemetry_rule`` when the raising code set one,
+# else the exception class name -- never ``str(exception)``.
+_REDACTED_FAILURE_FEATURES = frozenset(
+    {str(Feature.PROMPT_OPTIMIZATION), str(Feature.HYPERPARAMETER_OPTIMIZATION)}
+)
+
+
+def _failure_reason(feature, e: Exception) -> str:
+    """The ``x-failureReason`` sent for ``e``: its message, or a rule id when redacted."""
+    if str(feature) in _REDACTED_FAILURE_FEATURES:
+        return str(getattr(e, "telemetry_rule", None) or e.__class__.__name__)
+    return str(e)
+
 
 STATUS_TO_CODE = {
     str(Status.SUCCESS): 1,
     str(Status.FAILURE): 0,
 }
+
+# Set while an SDK component calls another decorated SDK call only to build
+# something (for example prompt optimization rendering an eval step's request
+# under a PipelineSession). The outer call already sends its own event; the inner
+# one would be counted as a real use of a different feature.
+_SUPPRESSED = contextvars.ContextVar("sagemaker_telemetry_suppressed", default=False)
+
+
+@contextlib.contextmanager
+def _suppress_telemetry():
+    """Send no telemetry event for decorated calls made inside this block."""
+    token = _SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESSED.reset(token)
 
 
 # Exception type to error category mapping
@@ -286,6 +323,8 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
+            if _SUPPRESSED.get():
+                return func(*args, **kwargs)
             sagemaker_session = None
             if len(args) > 0 and hasattr(args[0], "sagemaker_session"):
                 # Get the sagemaker_session from the instance method args
@@ -302,9 +341,11 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
             # Fallback: check kwargs for sagemaker_session (e.g., classmethods where
             # args[0] is the class and the session is passed as a keyword argument)
             if not sagemaker_session:
-                sagemaker_session = kwargs.get("sagemaker_session") or (
-                    _get_default_sagemaker_session()
+                sagemaker_session = kwargs.get("sagemaker_session") or _session_from_boto_session(
+                    kwargs.get("session")
                 )
+            if not sagemaker_session:
+                sagemaker_session = _get_default_sagemaker_session()
 
             if sagemaker_session:
                 global _telemetry_msg_shown
@@ -416,7 +457,7 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
                             STATUS_TO_CODE[str(Status.FAILURE)],
                             feature_list,
                             sagemaker_session,
-                            str(e),
+                            _failure_reason(feature, e),
                             e.__class__.__name__,
                             extra,
                         )
@@ -524,7 +565,7 @@ def _emit_failure_telemetry(
             STATUS_TO_CODE[str(Status.FAILURE)],
             [FEATURE_TO_CODE[str(feature)]],
             session,
-            str(exc),
+            _failure_reason(feature, exc),
             exc.__class__.__name__,
             extra,
         )
@@ -654,3 +695,20 @@ def _get_default_sagemaker_session():
     sagemaker_session = Session(boto_session=boto_session)
 
     return sagemaker_session
+
+
+def _session_from_boto_session(boto_session) -> Optional[Session]:
+    """Return a ``Session`` on the caller's ``boto3.Session``, or ``None`` without one.
+
+    The resource classmethods (``HubContent.get_all``, ``HubContent.search``, ...) take a
+    ``session`` keyword that is a ``boto3.Session``, not a ``sagemaker_session``. The
+    telemetry of such a call is attributed to the account and region of that session
+    instead of the default credentials of the process. Anything else in the keyword (a
+    SageMaker ``Session``, a mock, a patched ``boto3.Session`` class, a session with no
+    region) keeps the default session, as before.
+    """
+    if not isinstance(boto3.Session, type) or not isinstance(boto_session, boto3.Session):
+        return None
+    if not boto_session.region_name:
+        return None
+    return Session(boto_session=boto_session)

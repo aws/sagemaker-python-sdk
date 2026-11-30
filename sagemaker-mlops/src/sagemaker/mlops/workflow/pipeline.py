@@ -428,7 +428,9 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
 
                 tag_keys = [tag["Key"] for tag in tags]
                 for old_tag in old_tags:
-                    if old_tag["Key"] not in tag_keys:
+                    # ``aws:`` tags are service-managed and cannot be set by a caller:
+                    # AddTags rejects them, so only carry over the caller's own tags.
+                    if old_tag["Key"] not in tag_keys and not old_tag["Key"].startswith("aws:"):
                         tags.append(old_tag)
 
                 self.sagemaker_session.sagemaker_client.add_tags(
