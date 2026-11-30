@@ -696,6 +696,15 @@ ESTIMATOR_TEXT = {
 }
 
 
+def _bound_state(fold, sc):
+    """Beside the bound: whether the spot-check left the certificate inactive or withdrew it."""
+    if fold and fold.get("certificate_withdrawn"):
+        return ", withdrawn: do not state it"
+    if isinstance(sc, dict) and sc.get("status") == "incomplete":
+        return ", inactive until the review is finished: do not state it"
+    return ""
+
+
 def _calibration_block(f, cal):
     """Render the labeling job's certificate from its labeling_summary.json.
 
@@ -736,6 +745,7 @@ def _calibration_block(f, cal):
             (
                 f"{_pct(lb)} (95% one-sided, Clopper-Pearson"
                 + (f", {n_acc} test rows)" if n_acc else ")")
+                + _bound_state(fold, sc)
                 if lb is not None
                 else DASH
             ),
@@ -870,13 +880,39 @@ def _calibration_block(f, cal):
             + bar_failed
         )
     if fold and fold.get("certificate_withdrawn"):
+        closed = (sc or {}).get("withdrawn_by")
+        why = (
+            f"the review was closed ({closed}) with {sc.get('not_returned')} spot-check "
+            "rows unanswered"
+            if closed and closed != "errors"
+            else (
+                f"the spot-check found {sc.get('errors')} wrong rows of {sc.get('rows')} "
+                f"(the promise is withdrawn at {withdraw})"
+            )
+        )
         return (
             f.h3("Accuracy guarantee (the labeling job's certificate)")
             + f.table(["Field", "Value"], rows)
             + f.warn(
-                f"Certificate withdrawn: the spot-check found {sc.get('errors')} wrong "
-                f"rows of {sc.get('rows')} (the promise is withdrawn at {withdraw}). "
-                "Fold the review into the seed and run the corpus job again."
+                f"Certificate withdrawn: {why}. Fold the review into the seed and run the "
+                "corpus job again."
+            )
+        )
+    if status == "Certified" and isinstance(sc, dict) and sc.get("status") == "incomplete":
+        prog = (fold or {}).get("review_progress") or {}
+        expires = ((fold or {}).get("review") or {}).get("expires_at")
+        return (
+            f.h3("Accuracy guarantee (the labeling job's certificate)")
+            + f.table(["Field", "Value"], rows)
+            + f.warn(
+                "Certificate inactive: the review is incomplete, "
+                f"{prog.get('remaining', '?')} of {prog.get('rows', '?')} review rows not "
+                f"answered yet ({sc.get('not_returned')} of {sc.get('rows')} spot-check rows). "
+                "Do not state the certified figure until the review is finished. Finish "
+                "the same review and fold the complete export"
+                + (f" by {expires}" if expires else "")
+                + "; a review that is stopped, expires or whose review set changes "
+                "withdraws the certificate."
             )
         )
     if status == "Certified":

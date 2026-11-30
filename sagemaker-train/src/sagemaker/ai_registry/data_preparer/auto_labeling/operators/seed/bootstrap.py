@@ -120,6 +120,8 @@ __all__ = [
     "append_to_seed",
     "check_fold",
     "spot_check_message",
+    "review_window",
+    "review_ids_sha256",
     "SeedMergeRefused",
 ]
 
@@ -826,7 +828,8 @@ def write_overlay(
 
 # The spot-check withdraws the accepted-band certificate at this many errors or more,
 # not at one: the same count for the 29-row (0.90) and 59-row (0.95) draws. A
-# spot-check row that never comes back, or comes back unsure, is one error.
+# spot-check row that comes back unsure or skipped is one error; one that has not come
+# back yet is not: the review is incomplete and the certificate inactive until it does.
 SPOT_CHECK_WITHDRAW_AT = 7
 # The spot-check's basis (spot_check.basis): the accepted band was certified by the
 # labeling job (its side file carries calib_accepted), or routed on the bar.
@@ -837,12 +840,25 @@ BASIS_BAR = "bar"
 # certified, so the fold does not guess. A row with a routing tag was routed on the bar.
 BASIS_UNKNOWN = "unknown"
 CALIB_ACCEPT_FIELD = "calib_accepted"
+# The spot-check's state (spot_check.status).
+SPOT_CHECK_PASSED = "passed"
+SPOT_CHECK_FAILED = "failed"
+SPOT_CHECK_INCOMPLETE = "incomplete"
+# Why a review that still has rows to answer is closed (spot_check.closed): the user
+# stopped it, it outlived REVIEW_EXPIRY_DAYS, or the job or review set it was taken on
+# changed. A closed incomplete review withdraws the certificate.
+REVIEW_ABANDONED = "abandoned"
+REVIEW_EXPIRED = "expired"
+REVIEW_INPUTS_CHANGED = "inputs_changed"
+REVIEW_CLOSED_REASONS = (REVIEW_ABANDONED, REVIEW_EXPIRED, REVIEW_INPUTS_CHANGED)
+# How long an incomplete review stays open, from its first fold.
+REVIEW_EXPIRY_DAYS = 30
 
 
 # --- the spot-check verdict ------------------------------------------------------------
 
 
-def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     rows: int,
     corrected: int,
     not_returned: int,
@@ -851,59 +867,202 @@ def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positiona
     conflicts: int = 0,
     no_model_answer: int = 0,
     basis: Optional[str] = None,
+    *,
+    unresolved: int = 0,
+    closed: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The report keys of the spot-check verdict.
 
-    Errors are the corrected rows, plus the rows not returned (unsure, skipped or
-    missing), plus ``conflicts`` (rows whose reviewers disagreed: not verified correct,
-    so they count against the model, but reported apart). The spot-check fails at
-    ``withdraw_at`` errors or more. On a ``calibrated`` run (basis ``calibrated``) a
+    Errors are the corrected rows, plus the rows that came back unsure or skipped
+    (``unresolved``), plus ``conflicts`` (rows whose reviewers disagreed: not verified
+    correct, so they count against the model, but reported apart). The spot-check fails
+    at ``withdraw_at`` errors or more. On a ``calibrated`` run (basis ``calibrated``) a
     failure also withdraws the certificate (``certificate_withdrawn``); on a run routed on
-    the bar, or one whose basis is unknown, that key is left out. ``no_model_answer``
-    counts returned rows with no model answer to compare (a blind row whose answers were
-    never joined back): neither errors nor confirmations, and while any remain the verdict
-    is incomplete (``spot_check["complete"]`` false).
+    the bar, or one whose basis is unknown, that key is left out.
+
+    A row that has not come back yet (``not_returned``) is not an error: with any such
+    row and fewer than ``withdraw_at`` errors, the verdict is incomplete
+    (``spot_check["status"]`` ``incomplete``) and a calibrated run's certificate inactive
+    (``certificate_active`` false), not withdrawn, so the same review can be finished
+    later. When the review is ``closed`` (:data:`REVIEW_CLOSED_REASONS`: abandoned,
+    expired, or its inputs changed) with rows still to come back, it fails and the
+    certificate is withdrawn. ``no_model_answer`` counts returned rows with no model
+    answer to compare (a blind row whose answers were never joined back): neither errors
+    nor confirmations, and while any remain the verdict is incomplete
+    (``spot_check["complete"]`` false).
 
     Args:
         rows: The spot-check rows.
         corrected: Returned rows whose label differs from the model's.
-        not_returned: Rows that did not come back, or came back unsure or skipped.
+        not_returned: Rows that have not come back.
         withdraw_at: The error count at which the spot-check fails.
         calibrated: Whether the run was certified (when ``basis`` is not given).
         conflicts: Rows whose reviewers disagreed.
         no_model_answer: Returned rows with no model answer to compare.
         basis: ``calibrated``, ``bar`` or ``unknown``; default from ``calibrated``.
+        unresolved: Rows that came back unsure or skipped.
+        closed: Why the review is closed, one of :data:`REVIEW_CLOSED_REASONS`, else
+            ``None`` (still open).
 
     Returns:
         The keys to add to the fold's report; empty when there were no spot-check rows.
+
+    Raises:
+        ValueError: ``closed`` is not one of :data:`REVIEW_CLOSED_REASONS`.
     """
+    if closed is not None and closed not in REVIEW_CLOSED_REASONS:
+        raise ValueError(f"closed must be one of {REVIEW_CLOSED_REASONS} or None, got {closed!r}")
     if not rows:
         return {}
     basis = basis or (BASIS_CALIBRATED if calibrated else BASIS_BAR)
-    errors = corrected + not_returned + conflicts
-    failed = errors >= withdraw_at
+    errors = corrected + unresolved + conflicts
+    if errors >= withdraw_at:
+        status, withdrawn_by = SPOT_CHECK_FAILED, "errors"
+    elif not_returned and closed:
+        status, withdrawn_by = SPOT_CHECK_FAILED, closed
+    elif not_returned:
+        status, withdrawn_by = SPOT_CHECK_INCOMPLETE, None
+    else:
+        status, withdrawn_by = SPOT_CHECK_PASSED, None
+    failed = status == SPOT_CHECK_FAILED
     out: Dict[str, Any] = {"spot_check_failed": failed}
     if basis == BASIS_CALIBRATED:
         out["certificate_withdrawn"] = failed
+        out["certificate_active"] = status == SPOT_CHECK_PASSED and not no_model_answer
     out["spot_check_errors"] = f"{errors} of {rows}"
     # The agreement rate: the rows that came back with a model answer and confirmed it,
     # over the rows that came back with one to compare.
-    confirmed = max(0, rows - corrected - not_returned - conflicts - no_model_answer)
+    confirmed = max(0, rows - corrected - unresolved - not_returned - conflicts - no_model_answer)
     compared = confirmed + corrected
     out["spot_check"] = {
         "rows": rows,
+        "status": status,
         "errors": errors,
         "corrected": corrected,
         "confirmed": confirmed,
         "agreement_rate": (round(confirmed / compared, 4) if compared > 0 else None),
         "not_returned": not_returned,
+        "unresolved": unresolved,
         "conflicts": conflicts,
         "no_model_answer": no_model_answer,
-        "complete": failed or not no_model_answer,
+        "complete": failed or (not no_model_answer and not not_returned),
         "withdraw_at": withdraw_at,
         "basis": basis,
     }
+    if withdrawn_by:
+        out["spot_check"]["withdrawn_by"] = withdrawn_by
+    if closed:
+        out["spot_check"]["closed"] = closed
     return out
+
+
+def review_ids_sha256(review_rows: Iterable[Any], id_field: str = "id") -> str:
+    """The fingerprint of a review set: the sha256 of its sorted row ids.
+
+    A later fold of the same review compares it with the one its first fold recorded
+    (:func:`review_window`), so a review set that changed closes the open review.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling import review_ids_sha256
+
+        review_ids_sha256(read_jsonl("proj/review.jsonl"))
+    """
+    import hashlib  # pylint: disable=import-outside-toplevel
+
+    ids = sorted(
+        str(r.get(id_field))
+        for r in review_rows
+        if isinstance(r, dict) and r.get(id_field) is not None
+    )
+    return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()
+
+
+def review_window(  # pylint: disable=too-many-arguments
+    prior: Optional[Mapping[str, Any]],
+    *,
+    job_summary_sha256: Optional[str],
+    review_sha256: str,
+    now: str,
+    expiry_days: Optional[float] = REVIEW_EXPIRY_DAYS,
+    abandon: bool = False,
+) -> Dict[str, Any]:
+    """Whether a review is still open, from the report of its last fold.
+
+    ``prior`` is the last fold's report (``<seed>.fold.json``) or ``None``. A review that
+    is incomplete there is continued when it was taken on the same job
+    (``job_summary_sha256``) and review set (``review_sha256``) and is less than
+    ``expiry_days`` old; its start time carries over. It is closed when its review set
+    changed (``inputs_changed``), when it is older (``expired``), or when the user stops
+    it (``abandon``: ``abandoned``). A fold against another job (a re-run) closes the
+    earlier job's review as ``inputs_changed`` (``closed_review``) and starts this job's.
+    A first fold, or one after a complete or failed fold, starts a new review at ``now``.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling import (
+            fold_human_labels, review_ids_sha256, review_window,
+        )
+
+        window = review_window(prior_fold_report, job_summary_sha256=job_sha,
+                               review_sha256=review_ids_sha256(review_rows),
+                               now="2026-12-01T10:00:00Z")
+        rows, report = fold_human_labels(review_rows, export, review_closed=window["closed"])
+
+    Args:
+        prior: The last fold's report, or ``None``.
+        job_summary_sha256: The fingerprint of the job summary this fold reads.
+        review_sha256: :func:`review_ids_sha256` of this fold's review set.
+        now: The current time, ISO 8601 UTC (``2026-12-01T10:00:00Z``).
+        expiry_days: Days an incomplete review stays open; ``None`` never expires.
+        abandon: The user stopped the review.
+
+    Returns:
+        ``{"started_at", "expires_at", "closed"}``, ``closed`` a reason of
+        :data:`REVIEW_CLOSED_REASONS` or ``None``; also ``"closed_review"`` (the earlier
+        review's start time) when a changed job or review set closed an earlier review
+        and this fold starts a new one.
+    """
+    from datetime import datetime, timedelta  # pylint: disable=import-outside-toplevel
+
+    def _at(value):
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+    def _expires(start):
+        if expiry_days is None:
+            return None
+        return (_at(start) + timedelta(days=expiry_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    prior = prior if isinstance(prior, dict) else {}
+    sc = prior.get("spot_check") if isinstance(prior.get("spot_check"), dict) else {}
+    window = prior.get("review") if isinstance(prior.get("review"), dict) else {}
+    open_before = sc.get("status") == SPOT_CHECK_INCOMPLETE and window.get("started_at")
+    if not open_before:
+        return {
+            "started_at": now,
+            "expires_at": _expires(now),
+            "closed": REVIEW_ABANDONED if abandon else None,
+        }
+    started = window["started_at"]
+    if prior.get("job_summary_sha256") != job_summary_sha256:
+        # The open review was of another labeling job (a re-run): that job's review is
+        # closed, and this fold is the first of this job's review.
+        return {
+            "started_at": now,
+            "expires_at": _expires(now),
+            "closed": REVIEW_ABANDONED if abandon else None,
+            "closed_review": {"started_at": started, "closed": REVIEW_INPUTS_CHANGED},
+        }
+    expires = window.get("expires_at") or _expires(started)
+    closed = None
+    if abandon:
+        closed = REVIEW_ABANDONED
+    elif window.get("review_sha256") != review_sha256:
+        # The same job's review set is not the one the review started on.
+        closed = REVIEW_INPUTS_CHANGED
+    elif expires is not None and _at(now) >= _at(expires):
+        closed = REVIEW_EXPIRED
+    return {"started_at": started, "expires_at": expires, "closed": closed}
 
 
 def spot_check_message(report: Mapping[str, Any]) -> str:
@@ -952,15 +1111,66 @@ def _conflict_note(sc: Mapping[str, Any]) -> str:
     )
 
 
-def _spot_check_text(  # pylint: disable=too-many-return-statements
+_CLOSED_TEXT = {
+    REVIEW_ABANDONED: "the review was stopped",
+    REVIEW_EXPIRED: "the review expired",
+    REVIEW_INPUTS_CHANGED: "the review set changed since the review started",
+}
+
+
+def _remaining_text(report: Mapping[str, Any], sc: Mapping[str, Any]) -> str:
+    """How much of the review is left: the review rows, and the spot-check rows among them."""
+    prog = report.get("review_progress") or {}
+    rows, left = prog.get("rows"), prog.get("remaining")
+    head = (
+        f"{left} of {rows} review rows not answered yet"
+        if isinstance(rows, int) and isinstance(left, int)
+        else "review rows not answered yet"
+    )
+    return f"{head} ({sc.get('not_returned')} of {sc.get('rows')} spot-check rows among them)"
+
+
+def _window_text(report: Mapping[str, Any]) -> str:
+    expires = (report.get("review") or {}).get("expires_at")
+    return f" by {expires}" if expires else ""
+
+
+def _spot_check_text(  # pylint: disable=too-many-return-statements,too-many-branches
     report: Mapping[str, Any], sc: Mapping[str, Any]
 ) -> str:
     n_of_m = f"{sc['errors']} of {sc['rows']} wrong"
     head = f"spot-check errors {report['spot_check_errors']} (fails at {sc['withdraw_at']}): "
+    status = sc.get("status")
+    closed = sc.get("withdrawn_by") if sc.get("withdrawn_by") in _CLOSED_TEXT else None
+    if status == SPOT_CHECK_INCOMPLETE:
+        finish = (
+            "Finish the same review and fold the complete export"
+            + _window_text(report)
+            + "; if the review is stopped, expires or its review set changes, the "
+            + (
+                "certificate is withdrawn."
+                if sc.get("basis") == BASIS_CALIBRATED
+                else "verdict fails."
+            )
+        )
+        if sc.get("basis") == BASIS_CALIBRATED:
+            return (
+                head + f"REVIEW INCOMPLETE ({_remaining_text(report, sc)}). The certificate is "
+                "inactive, not withdrawn: never state its accuracy figure until the review is "
+                "complete. " + finish + "\n"
+            )
+        return (
+            head + f"REVIEW INCOMPLETE ({_remaining_text(report, sc)}); no verdict yet. {finish}\n"
+        )
     if sc.get("basis") == BASIS_CALIBRATED:
         if report["spot_check_failed"]:
+            why = (
+                f"{_CLOSED_TEXT[closed]} with {sc.get('not_returned')} spot-check rows unanswered"
+                if closed
+                else n_of_m
+            )
             return (
-                head + f"CERTIFICATE WITHDRAWN ({n_of_m}). The labeling job's certificate "
+                head + f"CERTIFICATE WITHDRAWN ({why}). The labeling job's certificate "
                 "no longer holds: never state its accuracy figure. Fold the review into "
                 "the seed and run the corpus job again.\n"
             )
@@ -973,8 +1183,9 @@ def _spot_check_text(  # pylint: disable=too-many-return-statements
             "labeling_summary.json"
         )
         if report["spot_check_failed"]:
+            what = f"{_CLOSED_TEXT[closed]}, rows unanswered" if closed else n_of_m
             return (
-                head + f"SPOT-CHECK FAILED ({n_of_m}); {why}. If the run was "
+                head + f"SPOT-CHECK FAILED ({what}); {why}. If the run was "
                 "certified, the certificate is withdrawn; if not, the auto-accepted "
                 "rows do not meet the bar.\n"
             )
@@ -982,8 +1193,9 @@ def _spot_check_text(  # pylint: disable=too-many-return-statements
             return head + f"INCOMPLETE; {why}.\n"
         return head + f"the auto-accepted rows pass the spot-check; {why}.\n"
     if report["spot_check_failed"]:
+        what = f"{_CLOSED_TEXT[closed]}, rows unanswered" if closed else n_of_m
         return (
-            head + f"SPOT-CHECK FAILED THE BAR ({n_of_m}): the auto-accepted rows do not "
+            head + f"SPOT-CHECK FAILED THE BAR ({what}): the auto-accepted rows do not "
             "meet the 0.85 bar; review more rows, or fold the review into the seed, "
             "refine the spec and run the job again.\n"
         )
@@ -1012,6 +1224,7 @@ def fold_human_labels(  # noqa: C901
     job_status: Optional[str] = None,
     spot_check_reviewed: bool = True,
     known_spot_check: Optional[Mapping[str, Any]] = None,
+    review_closed: Optional[str] = None,
 ) -> Tuple[List[Dict], Dict[str, Any]]:
     """Merge the rows people reviewed with the labels they returned into seed rows.
 
@@ -1025,6 +1238,10 @@ def fold_human_labels(  # noqa: C901
     spot-check row or its side-file record carries a boolean ``calib_accepted``; else,
     for a job's review rows, ``job_status`` decides (``Certified`` is calibrated, any
     other the bar); else ``unknown`` for such rows with no routing tag; else the bar.
+    A review row with no answer yet leaves the review incomplete, not wrong: the report's
+    ``review_progress`` counts the rows, answered and remaining, and a spot-check row
+    still to come back makes the verdict incomplete unless ``review_closed`` says the
+    review is over.
 
     Example::
 
@@ -1055,6 +1272,9 @@ def fold_human_labels(  # noqa: C901
             verdict is given (``spot_check_skipped``).
         known_spot_check: Spot-check rows people had labeled already
             (``review.known_spot_check.json``), counted as returned.
+        review_closed: Why the review is over with rows unanswered
+            (:data:`REVIEW_CLOSED_REASONS`), from :func:`review_window`; ``None`` while
+            it is open.
 
     Returns:
         ``(seed_rows, report)``.
@@ -1070,6 +1290,7 @@ def fold_human_labels(  # noqa: C901
     per_prov: Dict[str, int] = defaultdict(int)
     unlabeled = unresolved = multi = 0
     spot_rows = spot_corrected = spot_missing = spot_conflicts = spot_no_answer = 0
+    spot_unresolved = review_rows = review_answered = 0
     spot_calibrated = spot_ga = spot_split = False
     joined = 0
     outcome: Dict[str, Dict[str, int]] = {}
@@ -1078,6 +1299,9 @@ def fold_human_labels(  # noqa: C901
             continue
         key = id_key(r.get(id_field))
         prov = provenance_for_review(r)
+        review_rows += 1
+        if key in label_by_id or key in conflicts or key in unresolved_ids:
+            review_answered += 1
         if prov == SPOT_CHECKED:
             spot_rows += 1
             # The model's answer: on the row (a blind row's _model_output), else in the
@@ -1107,8 +1331,10 @@ def fold_human_labels(  # noqa: C901
             )
             if key in conflicts:
                 spot_conflicts += 1  # reviewers disagreed: not verified, not missing
+            elif key in unresolved_ids:
+                spot_unresolved += 1  # came back unsure or skipped: an error
             elif key not in label_by_id:
-                spot_missing += 1
+                spot_missing += 1  # not back yet: the review is incomplete
             elif ok is None:
                 spot_no_answer += 1  # nothing to compare: neither an error nor a pass
             elif not ok:
@@ -1155,6 +1381,11 @@ def fold_human_labels(  # noqa: C901
 
     report: Dict[str, Any] = {
         "mode": "hil",
+        "review_progress": {
+            "rows": review_rows,
+            "answered": review_answered,
+            "remaining": review_rows - review_answered,
+        },
         "kept": len(seed),
         "sample_unlabeled": unlabeled,
         "sample_unresolved": unresolved,
@@ -1188,7 +1419,7 @@ def fold_human_labels(  # noqa: C901
         if spot_rows:
             report["spot_check_skipped"] = {
                 "rows": spot_rows,
-                "not_returned": spot_missing,
+                "not_returned": spot_missing + spot_unresolved,
                 "reason": "the spot-check review was turned off (review_high_confidence: "
                 "false): no verdict, and the labels carry no accuracy promise",
             }
@@ -1201,6 +1432,8 @@ def fold_human_labels(  # noqa: C901
             conflicts=spot_conflicts,
             no_model_answer=spot_no_answer,
             basis=basis,
+            unresolved=spot_unresolved,
+            closed=review_closed,
         )
     )
     return seed, report
