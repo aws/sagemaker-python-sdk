@@ -2297,6 +2297,7 @@ class TestSaveModel:
         mock_session.boto_session = mock_boto_session
         mock_session.boto_region_name = "us-west-2"
         mock_session.settings = SessionSettings()
+        mock_session.s3_owner_kwargs.return_value = {}
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Object.return_value = mock_obj
 
@@ -3326,13 +3327,11 @@ class TestDownloadFileSpotCheck:
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Bucket.return_value = mock_bucket
 
-        mock_session._get_account_id_if_default_bucket.return_value = "111111111111"
+        mock_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": "111111111111"}
 
         download_file("sagemaker-us-west-2-111111111111", "k", str(tmp_path / "f"), mock_session)
 
-        mock_session._get_account_id_if_default_bucket.assert_called_once_with(
-            "sagemaker-us-west-2-111111111111"
-        )
+        mock_session.s3_owner_kwargs.assert_called_once_with("sagemaker-us-west-2-111111111111")
         mock_bucket.download_file.assert_called_once_with(
             "k", str(tmp_path / "f"), ExtraArgs={"ExpectedBucketOwner": "111111111111"}
         )
@@ -3349,7 +3348,7 @@ class TestDownloadFileSpotCheck:
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Bucket.return_value = mock_bucket
 
-        mock_session._get_account_id_if_default_bucket.return_value = None
+        mock_session.s3_owner_kwargs.return_value = {}
 
         download_file("cross-account-bucket", "k", str(tmp_path / "f"), mock_session)
 
@@ -3376,7 +3375,7 @@ class TestSaveModelSpotCheck:
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Object.return_value = mock_obj
 
-        mock_session._get_account_id_if_default_bucket.return_value = "111111111111"
+        mock_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": "111111111111"}
 
         _save_model(
             "s3://sagemaker-us-west-2-111111111111/m.tar.gz",
@@ -3405,7 +3404,7 @@ class TestSaveModelSpotCheck:
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Object.return_value = mock_obj
 
-        mock_session._get_account_id_if_default_bucket.return_value = None
+        mock_session.s3_owner_kwargs.return_value = {}
 
         _save_model(
             "s3://marketplace-vendor-bucket/m.tar.gz",
@@ -3434,7 +3433,7 @@ class TestSaveModelSpotCheck:
         mock_boto_session.resource.return_value = mock_s3
         mock_s3.Object.return_value = mock_obj
 
-        mock_session._get_account_id_if_default_bucket.return_value = "111111111111"
+        mock_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": "111111111111"}
 
         _save_model(
             "s3://sagemaker-us-west-2-111111111111/m.tar.gz",

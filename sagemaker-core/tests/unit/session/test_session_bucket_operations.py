@@ -15,6 +15,7 @@ import pytest
 from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
 
+from sagemaker.core.exceptions import DefaultBucketOwnershipError
 from sagemaker.core.helper.session_helper import Session
 
 
@@ -401,22 +402,115 @@ class TestExpectedBucketOwnerIdIfDefaultBucket:
                 session._get_account_id_if_default_bucket("jumpstart-cache-prod-us-west-2") is None
             )
 
-    def test_returns_none_when_default_not_yet_resolved(self, mock_boto_session):
-        """Helper must be passive - not trigger default_bucket() resolution."""
+    def test_guards_derived_default_before_default_bucket_is_resolved(self, mock_boto_session):
+        """The gate must not depend on default_bucket() having run: a module that builds
+        the derived name itself and goes straight to S3 is still covered. It must also
+        not trigger bucket resolution or creation."""
         session = Session(boto_session=mock_boto_session)
         session._default_bucket = None
         session._default_bucket_name_override = None
 
-        assert session._get_account_id_if_default_bucket("sagemaker-us-west-2-123456789012") is None
+        with patch.object(session, "account_id", return_value="123456789012"):
+            assert (
+                session._get_account_id_if_default_bucket("sagemaker-us-west-2-123456789012")
+                == "123456789012"
+            )
+        # No resolution side effects.
+        assert session._default_bucket is None
+        mock_boto_session.resource.return_value.Bucket.assert_not_called()
 
-    def test_returns_none_when_account_id_fails(self, mock_boto_session):
-        """If STS call fails, fall back gracefully rather than block the S3 op."""
+    def test_unresolved_default_skips_unrelated_buckets_without_sts(self, mock_boto_session):
+        """Buckets that cannot be the derived default never cost an STS call."""
+        session = Session(boto_session=mock_boto_session)
+        session._default_bucket = None
+
+        with patch.object(session, "account_id") as account_id:
+            assert (
+                session._get_account_id_if_default_bucket("jumpstart-cache-prod-us-west-2") is None
+            )
+            assert (
+                session._get_account_id_if_default_bucket("sagemaker-us-east-1-123456789012")
+                is None
+            )
+            # Same region prefix but a different account: STS is consulted, then rejected.
+            account_id.return_value = "123456789012"
+            assert (
+                session._get_account_id_if_default_bucket("sagemaker-us-west-2-999999999999")
+                is None
+            )
+        assert account_id.call_count == 1
+
+    def test_unresolved_default_skips_user_override(self, mock_boto_session):
+        session = Session(boto_session=mock_boto_session, default_bucket="sagemaker-us-west-2-1")
+        session._default_bucket = None
+
+        with patch.object(session, "account_id") as account_id:
+            assert session._get_account_id_if_default_bucket("sagemaker-us-west-2-1") is None
+        account_id.assert_not_called()
+
+    def test_fails_closed_when_account_id_fails(self, mock_boto_session):
+        """If STS fails, the SDK must refuse the derived default bucket rather than
+        proceed without the ownership assertion (the previous fail-open behavior left
+        the sniping window open whenever STS was unreachable)."""
         session = Session(boto_session=mock_boto_session)
         session._default_bucket = "sagemaker-us-west-2-123456789012"
         session._default_bucket_set_by_sdk = True
 
         with patch.object(session, "account_id", side_effect=Exception("sts failure")):
-            assert (
+            with pytest.raises(DefaultBucketOwnershipError) as error:
                 session._get_account_id_if_default_bucket("sagemaker-us-west-2-123456789012")
-                is None
-            )
+
+        # Catchable as both the botocore and the ValueError flavour earlier releases raised.
+        assert isinstance(error.value, ClientError)
+        assert isinstance(error.value, ValueError)
+        assert error.value.response["Error"]["Code"] == "403"
+        assert error.value.bucket == "sagemaker-us-west-2-123456789012"
+        assert "sts failure" in str(error.value)
+
+    def test_fails_closed_when_account_id_fails_before_resolution(self, mock_boto_session):
+        session = Session(boto_session=mock_boto_session)
+        session._default_bucket = None
+
+        with patch.object(session, "account_id", side_effect=Exception("sts failure")):
+            with pytest.raises(DefaultBucketOwnershipError):
+                session._get_account_id_if_default_bucket("sagemaker-us-west-2-123456789012")
+
+    def test_s3_owner_kwargs_wraps_the_gate(self, mock_boto_session):
+        session = Session(boto_session=mock_boto_session)
+        session._default_bucket = "sagemaker-us-west-2-123456789012"
+        session._default_bucket_set_by_sdk = True
+
+        with patch.object(session, "account_id", return_value="123456789012"):
+            assert session.s3_owner_kwargs("sagemaker-us-west-2-123456789012") == {
+                "ExpectedBucketOwner": "123456789012"
+            }
+            assert session.s3_owner_kwargs("other-bucket") == {}
+            assert session.s3_owner_kwargs(None) == {}
+
+
+class TestAccountIdCaching:
+    def test_account_id_is_cached_per_session(self):
+        boto_session = Mock()
+        boto_session.region_name = "us-west-2"
+        sts = Mock()
+        sts.get_caller_identity.return_value = {"Account": "123456789012"}
+        boto_session.client.return_value = sts
+        boto_session.resource.return_value = Mock()
+
+        session = Session(boto_session=boto_session)
+        assert session.account_id() == "123456789012"
+        assert session.account_id() == "123456789012"
+        assert sts.get_caller_identity.call_count == 1
+
+    def test_account_id_failure_is_not_cached(self):
+        boto_session = Mock()
+        boto_session.region_name = "us-west-2"
+        sts = Mock()
+        sts.get_caller_identity.side_effect = [Exception("boom"), {"Account": "123456789012"}]
+        boto_session.client.return_value = sts
+        boto_session.resource.return_value = Mock()
+
+        session = Session(boto_session=boto_session)
+        with pytest.raises(Exception, match="boom"):
+            session.account_id()
+        assert session.account_id() == "123456789012"

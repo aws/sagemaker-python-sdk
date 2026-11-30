@@ -61,13 +61,11 @@ def _s3_client(sagemaker_session):
 def _expected_owner_args(sagemaker_session, bucket) -> dict:
     """Return ``{"ExpectedBucketOwner": <account>}`` for the SDK-generated default bucket.
 
-    Spot check: enforce ownership only on the session's default bucket. Cross-account reads
-    (JumpStart, shared buckets) stay untouched.
+    Thin alias of :meth:`Session.s3_owner_kwargs`, the single ownership gate for the
+    predictable default bucket name. Cross-account reads (JumpStart, shared buckets) stay
+    untouched.
     """
-    expected_owner = sagemaker_session._get_account_id_if_default_bucket(bucket)
-    if expected_owner:
-        return {"ExpectedBucketOwner": expected_owner}
-    return {}
+    return sagemaker_session.s3_owner_kwargs(bucket)
 
 
 def _range_header(byte_range: Tuple[int, int]) -> str:
@@ -179,10 +177,10 @@ class S3Uploader(object):
 
         # Spot check: enforce ownership only when uploading to the session's default
         # bucket. Cross-account destinations are left untouched.
-        expected_owner = sagemaker_session._get_account_id_if_default_bucket(bucket)
-        if expected_owner:
+        owner_kwargs = sagemaker_session.s3_owner_kwargs(bucket)
+        if owner_kwargs:
             extra_args = dict(extra_args) if extra_args else {}
-            extra_args["ExpectedBucketOwner"] = expected_owner
+            extra_args.update(owner_kwargs)
 
         b = b if isinstance(b, io.BytesIO) else io.BytesIO(b)
         sagemaker_session.s3_resource.Bucket(bucket).upload_fileobj(

@@ -44,7 +44,7 @@ def sagemaker_session():
         default_bucket_prefix=None,
     )
     session_mock.s3_client = Mock(name="s3_client")
-    session_mock._get_account_id_if_default_bucket = Mock(return_value=None)
+    session_mock.s3_owner_kwargs = Mock(return_value={})
     return session_mock
 
 
@@ -68,12 +68,12 @@ def test_read_bytes_with_range_sends_inclusive_range_header(sagemaker_session):
 
 
 def test_read_bytes_with_range_passes_expected_bucket_owner(sagemaker_session):
-    sagemaker_session._get_account_id_if_default_bucket.return_value = ACCOUNT_ID
+    sagemaker_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": ACCOUNT_ID}
     sagemaker_session.s3_client.get_object.return_value = _get_object_response(b"x")
 
     s3.S3Downloader.read_bytes(S3_URI, sagemaker_session, byte_range=(10, 1033))
 
-    sagemaker_session._get_account_id_if_default_bucket.assert_called_once_with("mybucket")
+    sagemaker_session.s3_owner_kwargs.assert_called_once_with("mybucket")
     sagemaker_session.s3_client.get_object.assert_called_once_with(
         Bucket="mybucket",
         Key="prefix/data.jsonl",
@@ -121,7 +121,7 @@ def test_iter_lines_streams_and_decodes_each_line(sagemaker_session):
 
 
 def test_iter_lines_uses_the_given_encoding_and_owner_check(sagemaker_session):
-    sagemaker_session._get_account_id_if_default_bucket.return_value = ACCOUNT_ID
+    sagemaker_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": ACCOUNT_ID}
     response = _get_object_response("caf\u00e9\n".encode("latin-1"))
     sagemaker_session.s3_client.get_object.return_value = response
 
@@ -157,7 +157,7 @@ def test_head_maps_head_object_fields(sagemaker_session):
 
 
 def test_head_without_content_type_and_with_owner_check(sagemaker_session):
-    sagemaker_session._get_account_id_if_default_bucket.return_value = ACCOUNT_ID
+    sagemaker_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": ACCOUNT_ID}
     sagemaker_session.s3_client.head_object.return_value = {
         "ContentLength": 0,
         "LastModified": datetime(2026, 1, 1, tzinfo=timezone.utc),
