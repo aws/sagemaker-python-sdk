@@ -804,3 +804,121 @@ class TestRecommendationDeployCapacityReservation:
 
         variant = mock_config_create.call_args.kwargs["production_variants"][0]
         assert variant.capacity_reservation_config.ml_reservation_arn == PLAN_ARN
+
+
+TRAINING_PLAN = "arn:aws:sagemaker:us-west-2:123456789012:training-plan/inference-plan"
+ML_RESERVATION = "arn:aws:sagemaker:us-west-2:123456789012:ml-reservation/odcr-1"
+
+
+class TestCapacityReservationWithFallbackInstanceTypes(unittest.TestCase):
+    """deploy(fallback_instance_types=...) with a reservation follows CreateEndpointConfig's rules."""
+
+    def _check(self, config, fallbacks=("ml.g6e.12xlarge",)):
+        from sagemaker.serve.model_builder import _check_capacity_reservation_with_fallbacks
+
+        _check_capacity_reservation_with_fallbacks(config, list(fallbacks))
+
+    def test_a_training_plan_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "training plan cannot be combined"):
+            self._check({"MlReservationArn": TRAINING_PLAN})
+
+    def test_reservations_only_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no On-Demand fallback"):
+            self._check(
+                ProductionVariantCapacityReservationConfig(
+                    capacity_reservation_preference="capacity-reservations-only",
+                    ml_reservation_arn=ML_RESERVATION,
+                )
+            )
+        with self.assertRaisesRegex(ValueError, "no On-Demand fallback"):
+            self._check({"CapacityReservationPreference": "capacity-reservations-only"})
+
+    def test_an_ml_reservation_without_a_preference_falls_back_on_demand(self):
+        self._check({"MlReservationArn": ML_RESERVATION})
+
+    def test_no_fallbacks_or_no_reservation_is_not_checked(self):
+        self._check({"MlReservationArn": TRAINING_PLAN}, fallbacks=())
+        self._check(None)
+
+    def test_deploy_refuses_before_creating_anything(self):
+        session = Mock(boto_region_name="us-west-2", config={}, sagemaker_config={})
+        builder = ModelBuilder(model=Mock(), role_arn=ROLE_ARN, sagemaker_session=session)
+        builder.built_model = Mock(model_name="m")
+        with (
+            patch("sagemaker.core.resources.EndpointConfig.create") as config_create,
+            patch("sagemaker.core.resources.Endpoint.create") as endpoint_create,
+        ):
+            with self.assertRaisesRegex(ValueError, "training plan cannot be combined"):
+                builder.deploy(
+                    endpoint_name="e",
+                    instance_type="ml.p5.48xlarge",
+                    fallback_instance_types=["ml.p5e.48xlarge"],
+                    capacity_reservation_config={"MlReservationArn": TRAINING_PLAN},
+                )
+        config_create.assert_not_called()
+        endpoint_create.assert_not_called()
+
+
+class TestShadowAndAdapterPathsGetCapacityReservation(unittest.TestCase):
+    def test_jumpstart_shadow_variant_gets_the_reservation(self):
+        builder = ModelBuilder.__new__(ModelBuilder)
+        builder._fallback_instance_types = []
+        builder.built_model = Mock(model_name="js-model")
+        builder.instance_type = "ml.p5.48xlarge"
+        builder._tags = []
+        with (
+            patch.object(ModelBuilder, "_resolve_inference_ami_version", return_value=None),
+            patch.object(ModelBuilder, "_add_shadow_variant") as add_shadow,
+        ):
+            builder._deploy_built_model_as_shadow(
+                endpoint_name="prod",
+                capacity_reservation_config={"MlReservationArn": ML_RESERVATION},
+            )
+        variant = add_shadow.call_args[1]["variant"]
+        self.assertEqual(variant["capacity_reservation_config"].ml_reservation_arn, ML_RESERVATION)
+
+    def test_jumpstart_shadow_without_a_reservation_sets_none(self):
+        builder = ModelBuilder.__new__(ModelBuilder)
+        builder._fallback_instance_types = []
+        builder.built_model = Mock(model_name="js-model")
+        builder.instance_type = "ml.p5.48xlarge"
+        builder._tags = []
+        with (
+            patch.object(ModelBuilder, "_resolve_inference_ami_version", return_value=None),
+            patch.object(ModelBuilder, "_add_shadow_variant") as add_shadow,
+        ):
+            builder._deploy_built_model_as_shadow(endpoint_name="prod")
+        self.assertNotIn("capacity_reservation_config", add_shadow.call_args[1]["variant"])
+
+    def test_recommendation_adapter_variant_gets_the_reservation(self):
+        builder = ModelBuilder.__new__(ModelBuilder)
+        builder._fallback_instance_types = []
+        reservation = ProductionVariantCapacityReservationConfig(ml_reservation_arn=ML_RESERVATION)
+        with (
+            patch("sagemaker.serve.model_builder.EndpointConfig.create") as config_create,
+            patch("sagemaker.serve.model_builder.Endpoint.create"),
+            patch("sagemaker.serve.model_builder.InferenceComponent.create"),
+            patch("sagemaker.serve.model_builder.InferenceComponent.get"),
+            patch.object(
+                ModelBuilder, "_infer_accelerator_count_from_instance_type", return_value=1
+            ),
+        ):
+            builder._deploy_recommendation_adapters(
+                adapters=[],
+                model_name="m",
+                endpoint_config_name="c",
+                endpoint_name="e",
+                role=ROLE_ARN,
+                instance_type="ml.g5.12xlarge",
+                instance_count=1,
+                copy_count=1,
+                min_memory_mb=1024,
+                inference_ami_version=None,
+                tracing_config=None,
+                tags=None,
+                wait=False,
+                session=None,
+                capacity_reservation_config=reservation,
+            )
+        (variant,) = config_create.call_args[1]["production_variants"]
+        self.assertIs(variant.capacity_reservation_config, reservation)

@@ -2187,3 +2187,17 @@ class TestDownloadDataSpotCheck:
             Bucket="jumpstart-cache-prod-us-west-2", Prefix="p/f.txt"
         )
         assert mock_s3_client.download_file.call_args[1]["ExtraArgs"] is None
+
+
+def test_production_variant_keeps_the_released_positional_order():
+    # instance_pools and variant_instance_provision_timeout were released as the 14th and 15th
+    # parameters; capacity_reservation_config comes after them so positional callers bind the same
+    # parameters.
+    import inspect
+
+    from sagemaker.core.helper.session_helper import production_variant
+
+    names = list(inspect.signature(production_variant).parameters)
+    assert names.index("instance_pools") == 13
+    assert names.index("variant_instance_provision_timeout") == 14
+    assert names[-1] == "capacity_reservation_config"

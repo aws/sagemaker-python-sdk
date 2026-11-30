@@ -192,6 +192,43 @@ SAGEMAKER_REGION_PARAM_NAME = "sagemaker_region"
 SAGEMAKER_OUTPUT_LOCATION = "sagemaker_s3_output"
 
 
+def _check_capacity_reservation_with_fallbacks(
+    capacity_reservation_config: Optional[
+        Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+    ],
+    fallback_instance_types: List[str],
+) -> None:
+    """Refuse reserved capacity that instance pools cannot use, before anything is created.
+
+    ``fallback_instance_types`` gives the variant instance pools of other instance types, and
+    ``CreateEndpointConfig`` rejects two combinations of those pools with a reservation: a
+    training plan (Capacity Blocks do not support mixed instance types), and the
+    ``capacity-reservations-only`` preference (each pool's type would need the reservation's
+    instance type, as no On-Demand fallback is allowed). An ML reservation without a preference
+    stays valid: its instance type launches into the reservation and the other pools On-Demand.
+
+    Raises:
+        ValueError: For either rejected combination.
+    """
+    resolved = _resolve_capacity_reservation_config(capacity_reservation_config)
+    if not resolved or not fallback_instance_types:
+        return
+    if ":training-plan/" in str(resolved.get("MlReservationArn", "")):
+        raise ValueError(
+            "capacity_reservation_config with a training plan cannot be combined with "
+            "fallback_instance_types: SageMaker does not support training plans with instance "
+            "pools of several instance types. Deploy on the training plan's instance type alone."
+        )
+    if resolved.get("CapacityReservationPreference") == "capacity-reservations-only":
+        raise ValueError(
+            'capacity_reservation_config with CapacityReservationPreference "capacity-'
+            'reservations-only" cannot be combined with fallback_instance_types: the fallback '
+            "instance types are not the reservation's instance type, and this preference allows "
+            "no On-Demand fallback. Remove the preference to fall back to On-Demand, or remove "
+            "fallback_instance_types."
+        )
+
+
 def _capacity_reservation_config_shape(
     capacity_reservation_config: Optional[
         Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
@@ -6549,6 +6586,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 tags=tags,
                 wait=wait,
                 session=boto_session,
+                capacity_reservation_config=_capacity_reservation_config_shape(
+                    capacity_reservation_config
+                ),
             )
 
         variant_kwargs: Dict[str, Any] = {
@@ -6643,6 +6683,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         tags: Optional[List[Dict[str, str]]],
         wait: bool,
         session: Optional[Any],
+        capacity_reservation_config: Optional[ProductionVariantCapacityReservationConfig] = None,
     ) -> Endpoint:
         """Deploy a multi-adapter recommendation as inference components.
 
@@ -6657,6 +6698,11 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     instance_type=instance_type,
                     initial_instance_count=instance_count,
                     inference_ami_version=inference_ami_version,
+                    **(
+                        {"capacity_reservation_config": capacity_reservation_config}
+                        if capacity_reservation_config is not None
+                        else {}
+                    ),
                 )
             ],
             execution_role_arn=role,
@@ -7030,6 +7076,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # Popped here so that they reach only the deployments that support instance pools, which
         # read them from these attributes; other deployments ignore them.
         self._fallback_instance_types = list(kwargs.pop("fallback_instance_types", None) or [])
+        _check_capacity_reservation_with_fallbacks(
+            kwargs.get("capacity_reservation_config"), self._fallback_instance_types
+        )
         self._variant_provision_timeout = kwargs.pop(
             "variant_instance_provision_timeout_in_seconds", None
         )
@@ -7414,6 +7463,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 shadow_variant_name=kwargs.get("shadow_variant_name"),
                 tags=tags,
                 wait=kwargs.get("wait", True),
+                capacity_reservation_config=capacity_reservation_shape,
             )
 
         # Package-backed Nova models with explicit requirements continue through
@@ -8107,6 +8157,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         shadow_variant_name: Optional[str] = None,
         tags: Optional[List[Dict[str, Any]]] = None,
         wait: bool = True,
+        capacity_reservation_config: Optional[ProductionVariantCapacityReservationConfig] = None,
     ) -> Endpoint:
         """Deploy a fine-tuned model on a production variant, with no inference components.
 
@@ -8129,6 +8180,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         served with the recipe hosting config that offers it (:meth:`_recipe_fallback_containers`)
         by a copy of the variant's model where that config's container differs
         (:meth:`_create_instance_pool_models`); a shadow ignores them.
+        ``capacity_reservation_config`` is set on the variant this deploys, the production
+        variant of a new endpoint or the shadow variant.
         """
         from sagemaker.core.shapes import ProductionVariant
 
@@ -8156,6 +8209,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     initial_instance_count=initial_instance_count,
                     **self._instance_pool_variant(self.instance_type, overrides),
                 )
+            if capacity_reservation_config is not None:
+                variant["capacity_reservation_config"] = capacity_reservation_config
             EndpointConfig.create(
                 endpoint_config_name=endpoint_name,
                 production_variants=[
@@ -8171,6 +8226,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 endpoint.wait_for_status("InService")
             return endpoint
 
+        if capacity_reservation_config is not None:
+            variant["capacity_reservation_config"] = capacity_reservation_config
         # The checks run before _create_model_based_model, which may create a model.
         return self._add_shadow_variant(
             endpoint_name=endpoint_name,
@@ -8330,6 +8387,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 inference_ami_version=kwargs.get(
                     "inference_ami_version", getattr(self, "inference_ami_version", None)
                 ),
+            ),
+            capacity_reservation_config=_capacity_reservation_config_shape(
+                kwargs.get("capacity_reservation_config")
             ),
         )
         return self._add_shadow_variant(

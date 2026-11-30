@@ -2955,9 +2955,9 @@ def production_variant(
     managed_instance_scaling=None,
     routing_config=None,
     inference_ami_version=None,
-    capacity_reservation_config=None,
     instance_pools=None,
     variant_instance_provision_timeout=None,
+    capacity_reservation_config=None,
 ):
     """Create a production variant description suitable for use in a ``ProductionVariant`` list.
 
@@ -2991,13 +2991,6 @@ def production_variant(
             https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-inference-code.html
             #your-algorithms
             -inference-algo-ping-requests
-        capacity_reservation_config (Union[dict,
-            sagemaker.core.shapes.ProductionVariantCapacityReservationConfig]): Runs the
-            variant's instances on reserved capacity, either a SageMaker training plan
-            created for the ``endpoint`` target resource or an ML reservation backed by
-            On-Demand Capacity Reservations (ODCRs). A dict must use the
-            ``CreateEndpointConfig`` request keys ``CapacityReservationPreference`` and
-            ``MlReservationArn``. Ignored for serverless variants (default: None).
         instance_pools (list[dict]): The ``InstancePools`` of this production variant: up to
             five ``{"InstanceType", "Priority", "ModelNameOverride"}`` dicts that SageMaker
             provisions from in priority order (1 is highest), falling back to the next pool when
@@ -3006,6 +2999,13 @@ def production_variant(
         variant_instance_provision_timeout (int): The total time, in seconds, that SageMaker
             spends provisioning the variant's instances across its ``instance_pools``. Only used
             with ``instance_pools`` (default: None).
+        capacity_reservation_config (Union[dict,
+            sagemaker.core.shapes.ProductionVariantCapacityReservationConfig]): Runs the
+            variant's instances on reserved capacity, either a SageMaker training plan
+            created for the ``endpoint`` target resource or an ML reservation backed by
+            On-Demand Capacity Reservations (ODCRs). A dict must use the
+            ``CreateEndpointConfig`` request keys ``CapacityReservationPreference`` and
+            ``MlReservationArn``. Ignored for serverless variants (default: None).
 
     Returns:
         dict[str, str]: An SageMaker ``ProductionVariant`` description
