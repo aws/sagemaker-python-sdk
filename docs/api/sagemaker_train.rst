@@ -93,4 +93,9 @@ Multi-Turn RL Evaluation
    :undoc-members:
    :show-inheritance:
 
+Hyperparameter Optimization (experimental)
+------------------------------------------
 
+.. automodule:: sagemaker.train.hyperparameter_optimization
+   :members:
+   :show-inheritance:

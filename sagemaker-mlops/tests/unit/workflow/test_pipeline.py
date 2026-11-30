@@ -223,6 +223,67 @@ def test_pipeline_upsert_existing_pipeline(mock_session, mock_step):
                         mock_session.sagemaker_client.add_tags.assert_called_once()
 
 
+def test_pipeline_upsert_existing_pipeline_with_lowercase_tags(mock_session, mock_step):
+    from botocore.exceptions import ClientError
+
+    pipeline = Pipeline(name="test-pipeline", steps=[mock_step], sagemaker_session=mock_session)
+    mock_session._append_sagemaker_config_tags.side_effect = lambda tags, path: tags
+    mock_session.sagemaker_client.create_pipeline.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Pipeline test-pipeline already exists",
+            }
+        },
+        "create_pipeline",
+    )
+    mock_session.sagemaker_client.update_pipeline.return_value = {"PipelineArn": "arn:pipeline"}
+    mock_session.sagemaker_client.list_tags.return_value = {
+        "Tags": [{"Key": "old", "Value": "tag"}]
+    }
+
+    # upsert() validates the role (STS/IAM); pass it through as the sibling tests do.
+    with patch(
+        "sagemaker.mlops.workflow.pipeline.resolve_and_validate_role",
+        side_effect=lambda provided_role, **kw: provided_role,
+    ), patch.object(pipeline, "definition", return_value="{}"):
+        pipeline.upsert(role_arn="role-arn", tags=[{"key": "project-id", "value": "p-1"}])
+
+    expected = [{"Key": "project-id", "Value": "p-1"}, {"Key": "old", "Value": "tag"}]
+    assert mock_session.sagemaker_client.create_pipeline.call_args.kwargs["Tags"][0] == expected[0]
+    mock_session.sagemaker_client.add_tags.assert_called_once_with(
+        ResourceArn="arn:pipeline", Tags=expected
+    )
+
+
+def test_pipeline_upsert_existing_pipeline_skips_service_managed_tags(mock_session, mock_step):
+    from botocore.exceptions import ClientError
+
+    pipeline = Pipeline(name="test-pipeline", steps=[mock_step], sagemaker_session=mock_session)
+    mock_session._append_sagemaker_config_tags.side_effect = lambda tags, path: tags
+    mock_session.sagemaker_client.create_pipeline.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Pipeline test-pipeline already exists",
+            }
+        },
+        "create_pipeline",
+    )
+    mock_session.sagemaker_client.update_pipeline.return_value = {"PipelineArn": "arn:pipeline"}
+    mock_session.sagemaker_client.list_tags.return_value = {
+        "Tags": [{"Key": "aws:tag:domain", "Value": "x"}, {"Key": "old", "Value": "tag"}]
+    }
+    with patch(
+        "sagemaker.mlops.workflow.pipeline.resolve_and_validate_role",
+        side_effect=lambda provided_role, **kw: provided_role,
+    ), patch.object(pipeline, "definition", return_value="{}"):
+        pipeline.upsert(role_arn="role-arn", tags=[{"key": "project-id", "value": "p-1"}])
+
+    sent = mock_session.sagemaker_client.add_tags.call_args.kwargs["Tags"]
+    assert {t["Key"] for t in sent} == {"project-id", "old"}
+
+
 def test_pipeline_start_with_selective_execution(mock_session, mock_step):
     from sagemaker.mlops.workflow.selective_execution_config import SelectiveExecutionConfig
 

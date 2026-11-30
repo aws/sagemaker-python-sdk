@@ -2187,3 +2187,86 @@ class TestDefaultBucketOwnershipGuard:
 
         with pytest.raises(ValueError, match="not owned by account"):
             _validate_s3_path_exists("s3://sagemaker-us-west-2-111122223333/output", mock_session)
+
+
+class TestPipelineVariableDataset:
+    """A dataset known only at pipeline execution passes through the channel builders."""
+
+    @staticmethod
+    def _variable():
+        from sagemaker.core.workflow.parameters import ParameterString
+
+        return ParameterString(name="TrainData")
+
+    @patch("sagemaker.train.common_utils.finetune_utils._validate_dataset_arn")
+    def test__extract_dataset_source_returns_a_pipeline_variable_unvalidated(self, mock_validate):
+        variable = self._variable()
+
+        assert _extract_dataset_source(variable, "training_dataset") is variable
+        mock_validate.assert_not_called()
+
+    def test__create_input_data_config_keeps_pipeline_variables(self):
+        from sagemaker.core.workflow.parameters import ParameterString
+
+        training = self._variable()
+        validation = ParameterString(name="ValidationData")
+
+        config = _create_input_data_config(training, validation)
+
+        assert [c.channel_name for c in config] == ["train", "validation"]
+        assert config[0].data_source is training
+        assert config[1].data_source is validation
+
+    @pytest.mark.parametrize("s3_data_type", ["S3Prefix", "Converse"])
+    def test__convert_input_data_to_channels_maps_a_pipeline_variable_to_s3(self, s3_data_type):
+        from sagemaker.core.utils.utils import serialize
+
+        variable = self._variable()
+        input_data = [InputData(channel_name="train", data_source=variable)]
+
+        channels = _convert_input_data_to_channels(input_data, s3_data_type=s3_data_type)
+
+        s3_source = channels[0].data_source.s3_data_source
+        assert s3_source.s3_uri is variable
+        assert s3_source.s3_data_type == s3_data_type
+        assert "DatasetSource" not in serialize(channels[0].data_source)
+
+    def test__convert_input_data_to_channels_still_maps_an_arn_to_a_dataset_source(self):
+        arn = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/Hub/DataSet/ds/1.0.0"
+        input_data = [InputData(channel_name="train", data_source=arn)]
+
+        channels = _convert_input_data_to_channels(input_data)
+
+        assert channels[0].data_source.dataset_source.dataset_arn == arn
+
+    @patch("sagemaker.train.common_utils.finetune_utils._validate_dataset_arn")
+    def test__extract_dataset_source_keeps_a_dataset_source_placeholder(self, mock_validate):
+        from sagemaker.core.training.configs import DatasetSource
+
+        dataset = DatasetSource(dataset_arn=self._variable())
+
+        assert _extract_dataset_source(dataset, "training_dataset") is dataset
+        mock_validate.assert_not_called()
+
+    def test__extract_dataset_source_unwraps_a_literal_dataset_source_arn(self):
+        from sagemaker.core.training.configs import DatasetSource
+
+        arn = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/Hub/DataSet/ds/1.0.0"
+
+        assert _extract_dataset_source(DatasetSource(dataset_arn=arn), "training_dataset") == arn
+        with pytest.raises(ValueError, match="training_dataset must be a valid"):
+            _extract_dataset_source(DatasetSource(dataset_arn="not-an-arn"), "training_dataset")
+
+    def test__convert_input_data_to_channels_maps_a_dataset_source_placeholder(self):
+        from sagemaker.core.utils.utils import serialize
+        from sagemaker.core.training.configs import DatasetSource
+
+        variable = self._variable()
+        input_data = [
+            InputData(channel_name="train", data_source=DatasetSource(dataset_arn=variable))
+        ]
+
+        channels = _convert_input_data_to_channels(input_data, s3_data_type="Converse")
+
+        assert channels[0].data_source.dataset_source.dataset_arn is variable
+        assert "S3DataSource" not in serialize(channels[0].data_source)

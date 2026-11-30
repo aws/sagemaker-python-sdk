@@ -10,6 +10,8 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
+"""AI Registry: datasets, evaluators, the data preparer, and dataset format detection."""
+
 from __future__ import absolute_import
 
 # Existing ai_registry entities
@@ -50,6 +52,11 @@ from sagemaker.ai_registry.data_preparer import (  # noqa: F401
     Scoring,
     SummarizationLabelingOptions,
 )
+from sagemaker.ai_registry.dataset_format_detector import (  # noqa: F401
+    FormatDetectionOptions,
+    FormatDetectionResult,
+    detect_dataset_format,
+)
 
 __all__ = [
     "DataSet",
@@ -85,4 +92,7 @@ __all__ = [
     "DataPreparerJobStoppedError",
     "DataPreparerJobTimeoutError",
     "DataPreparerOperatorError",
+    "FormatDetectionOptions",
+    "FormatDetectionResult",
+    "detect_dataset_format",
 ]

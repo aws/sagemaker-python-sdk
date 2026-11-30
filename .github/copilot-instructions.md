@@ -20,6 +20,11 @@ Key points from that file (see `AGENTS.md` for the authoritative, complete versi
 - **No banned v2 patterns** (e.g. `sagemaker.estimator.Estimator`, `estimator.fit(...)`,
   framework estimator classes, `sagemaker.model.Model`) in new code. See the v2 → v3
   mapping table in `AGENTS.md` and [`migration.md`](../migration.md).
+- **Experimental APIs.** Some v3 APIs are decorated with `@experimental` (from
+  `sagemaker.core.experimental`) and may change in a later minor release without a
+  deprecation cycle. Prefer stable APIs; when you use an experimental one, say so, pin the
+  exact `sagemaker` version, and do not silence its `SageMakerExperimentalWarning` unless
+  asked. See the Experimental APIs section in `AGENTS.md`.
 - **Contributing:** add/update unit tests under `tests/unit/` for code changes, run the
   configured formatters/linters, and keep `migration.md` and docstrings consistent for
   public API changes. See [`CONTRIBUTING.md`](../CONTRIBUTING.md).

@@ -12,7 +12,29 @@
 # language governing permissions and limitations under the License.
 """Shared fixtures for trainer unit tests."""
 
+import os
+
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _restore_os_environ():
+    """Isolate ``os.environ`` across trainer unit tests.
+
+    Some code paths (e.g. the HPO optimizer) and tests set process environment
+    variables such as ``AWS_ENDPOINT_URL_SAGEMAKER`` / ``AWS_REGION`` directly on
+    ``os.environ`` without using ``monkeypatch``. Without a restore, those values
+    leak into later tests in the same worker and make endpoint/region assertions
+    (e.g. the control-plane client and ``from_arn`` plane tests) fail only in the
+    full parallel run, not in isolation. Snapshot and restore ``os.environ``
+    around every test so each starts from the ambient environment.
+    """
+    saved = dict(os.environ)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
 
 
 @pytest.fixture(autouse=True)

@@ -293,6 +293,28 @@ class TestModelRegistry:
             "application/json"
         ]
 
+    def test_registration_type_reaches_request(self):
+        args = get_model_package_args(
+            model_package_group_name="test-group",
+            container_def_list=[{"Image": "test-image:latest"}],
+            model_package_registration_type="Logged",
+        )
+
+        request = get_create_model_package_request(**args)
+
+        assert request["ModelPackageRegistrationType"] == "Logged"
+
+    def test_registration_type_absent_by_default(self):
+        args = get_model_package_args(
+            model_package_group_name="test-group",
+            container_def_list=[{"Image": "test-image:latest"}],
+        )
+
+        request = get_create_model_package_request(**args)
+
+        assert "model_package_registration_type" not in args
+        assert "ModelPackageRegistrationType" not in request
+
     def test_get_create_model_package_request_validation_error_both_names(self):
         """Test get_create_model_package_request raises error with both names"""
         with pytest.raises(ValueError, match="cannot be present at the same time"):
@@ -541,3 +563,87 @@ class TestModelRegistry:
 
         mock_update.assert_called_once()
         assert mock_session.sagemaker_client.create_model_package.called
+
+    def test_get_model_package_args_tags_formatted(self):
+        """Test get_model_package_args normalizes a dict of tags"""
+        args = get_model_package_args(
+            container_def_list=[{"Image": "test-image:latest"}],
+            model_package_group_name="test-group",
+            inference_instances=["ml.m5.xlarge"],
+            tags={"project": "my-project"},
+        )
+
+        assert args["tags"] == [{"Key": "project", "Value": "my-project"}]
+
+    def test_get_create_model_package_request_with_tags(self):
+        """Test get_create_model_package_request puts tags on the request"""
+        request = get_create_model_package_request(
+            model_package_group_name="test-group",
+            containers=[{"Image": "test-image:latest"}],
+            inference_instances=["ml.m5.xlarge"],
+            tags=[{"Key": "project", "Value": "my-project"}],
+        )
+
+        assert request["Tags"] == [{"Key": "project", "Value": "my-project"}]
+
+    def test_create_model_package_from_containers_forwards_tags(self, mock_session):
+        """Test create_model_package_from_containers forwards tags onto the request"""
+        mock_session.sagemaker_client.create_model_package.return_value = {
+            "ModelPackageArn": "arn:aws:sagemaker:us-west-2:123:model-package/test/1"
+        }
+        mock_session.search.return_value = {
+            "Results": [{"ModelPackageGroup": {"ModelPackageGroupName": "test-group"}}]
+        }
+        mock_session._intercept_create_request = Mock(
+            side_effect=lambda req, submit, name: submit(req)
+        )
+
+        create_model_package_from_containers(
+            sagemaker_session=mock_session,
+            model_package_group_name="test-group",
+            containers=[{"Image": "test-image:latest"}],
+            inference_instances=["ml.m5.xlarge"],
+            tags=[{"Key": "project", "Value": "my-project"}],
+        )
+
+        submitted = mock_session.sagemaker_client.create_model_package.call_args.kwargs
+        assert submitted["Tags"] == [{"Key": "project", "Value": "my-project"}]
+
+    def test_create_model_package_from_containers_captures_tags_on_pipeline_request(
+        self, mock_session
+    ):
+        """Test the intercepted (pipeline-captured) request carries the same tags"""
+        captured = {}
+
+        def _capture(request, submit, func_name):
+            captured.update(request)
+            return None
+
+        mock_session._intercept_create_request = Mock(side_effect=_capture)
+
+        create_model_package_from_containers(
+            sagemaker_session=mock_session,
+            model_package_group_name="test-group",
+            containers=[{"Image": "test-image:latest"}],
+            inference_instances=["ml.m5.xlarge"],
+            tags=[{"Key": "project", "Value": "my-project"}],
+        )
+
+        assert captured["Tags"] == [{"Key": "project", "Value": "my-project"}]
+
+    def test_create_model_package_from_containers_omits_tags_when_absent(self, mock_session):
+        """Test no Tags key is added when tags is not supplied"""
+        captured = {}
+
+        mock_session._intercept_create_request = Mock(
+            side_effect=lambda req, submit, name: captured.update(req)
+        )
+
+        create_model_package_from_containers(
+            sagemaker_session=mock_session,
+            model_package_group_name="test-group",
+            containers=[{"Image": "test-image:latest"}],
+            inference_instances=["ml.m5.xlarge"],
+        )
+
+        assert "Tags" not in captured

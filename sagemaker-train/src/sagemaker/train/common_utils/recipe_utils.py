@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 
 import boto3
 
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
+
 from sagemaker.core.resources import HubContent
 from sagemaker.train.constants import get_sagemaker_hub_name
 from sagemaker.train.recipe_resolver import RecipeResolver
@@ -408,10 +410,13 @@ def get_resolved_recipe_from_context(
     # sole overrides so resolution still works.
     user_set = getattr(hyperparameters, "_user_set", None) if hyperparameters else None
     if isinstance(user_set, set) and user_set:
+        # A pipeline variable has no value until execution, so it cannot be resolved into the
+        # recipe; the trainer passes it through to the request as it is.
         user_values = {
-            k: getattr(hyperparameters, k)
+            k: value
             for k in user_set
-            if getattr(hyperparameters, k, None) is not None
+            if (value := getattr(hyperparameters, k, None)) is not None
+            and not isinstance(value, PipelineVariable)
         }
         if user_values:
             if overrides:

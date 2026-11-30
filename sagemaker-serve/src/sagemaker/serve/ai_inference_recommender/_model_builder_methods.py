@@ -16,7 +16,7 @@ from __future__ import absolute_import
 
 import time
 import uuid
-from typing import Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from sagemaker.core.helper.session_helper import Session, get_execution_role
 from sagemaker.core.resources import (
@@ -28,6 +28,9 @@ from sagemaker.core.resources import (
 from sagemaker.core.telemetry.constants import Feature
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.core.shapes.shapes import (
+    AIAdapterModelPackageEntry,
+    AIAdapterS3Entry,
+    AIAdapterSource,
     AIBenchmarkEndpoint,
     AIBenchmarkInferenceComponent,
     AIBenchmarkNetworkConfig,
@@ -207,6 +210,7 @@ def run_recommendation_job(
     advanced_optimization: bool = True,
     framework: Optional[Union[InferenceFramework, str]] = None,
     model_package_group: Optional[str] = None,
+    adapters: Optional[Dict[str, str]] = None,
     tags: Optional[List[Tag]] = None,
     name: Optional[str] = None,
     workload_config_name: Optional[str] = None,
@@ -235,6 +239,10 @@ def run_recommendation_job(
             equivalent string.
         model_package_group: Optional model package group identifier in
             which to register the optimized model.
+        adapters: LoRA adapters to size with the base model, as
+            {adapter_id: model package ARN or s3:// prefix of the PEFT
+            artifacts}. Up to 10. Each adapter_id becomes the inference
+            component name when the recommendation is deployed.
         tags: Optional resource tags.
         name: Optional recommendation job name. Auto-generated if omitted.
         workload_config_name: Optional name for the auto-created workload
@@ -312,6 +320,7 @@ def run_recommendation_job(
             inference_specification=inference_spec,
             optimize_model=advanced_optimization,
             compute_spec=compute_spec,
+            adapter_source=_adapter_source(adapters) if adapters else None,
             tags=tags,
             session=boto_session,
         )
@@ -333,6 +342,27 @@ def _resolve_model_s3_uri(builder) -> Optional[str]:
         if isinstance(candidate, str) and candidate.startswith("s3://"):
             return candidate
     return None
+
+
+def _adapter_source(adapters: Dict[str, str]) -> AIAdapterSource:
+    """Map ``{adapter_id: model package ARN | s3:// prefix}`` to the API's union."""
+    if not 1 <= len(adapters) <= 10:
+        raise ValueError(f"adapters takes 1 to 10 entries; got {len(adapters)}.")
+    in_s3 = [uri.startswith("s3://") for uri in adapters.values()]
+    if any(in_s3) and not all(in_s3):
+        raise ValueError(
+            "adapters must all be model package ARNs or all be s3:// prefixes, not a mix."
+        )
+    if all(in_s3):
+        return AIAdapterSource(
+            s3_uris=[AIAdapterS3Entry(adapter_id=k, s3_uri=v) for k, v in adapters.items()]
+        )
+    return AIAdapterSource(
+        model_package_arns=[
+            AIAdapterModelPackageEntry(adapter_id=k, model_package_arn=v)
+            for k, v in adapters.items()
+        ]
+    )
 
 
 def _ensure_workload_config(
