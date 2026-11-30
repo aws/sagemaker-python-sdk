@@ -21,7 +21,7 @@ import re
 import shlex
 import shutil
 from tempfile import TemporaryDirectory
-from typing import Optional, List, Union, Dict, Any, ClassVar
+from typing import Optional, List, Union, Dict, Any, Callable, ClassVar
 import yaml
 
 from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError
@@ -208,9 +208,8 @@ class ModelTrainer(BaseModel):
         )
 
         train_data = InputData(channel_name="train", data_source="s3://bucket/train")
-        model_trainer.train(input_data_config=[train_data])
-
-        training_job = model_trainer._latest_training_job
+        training_job = model_trainer.train(input_data_config=[train_data])
+        assert training_job is model_trainer.latest_training_job
 
     Parameters:
         training_mode (Mode):
@@ -382,6 +381,35 @@ class ModelTrainer(BaseModel):
         Remote jobs expose their state through ``_latest_training_job`` instead.
         """
         return self._latest_local_training_result
+
+    @property
+    def latest_training_job(self) -> Optional[resources.TrainingJob]:
+        """The ``TrainingJob`` created by the most recent ``train()`` call.
+
+        ``None`` until ``train()`` has submitted a job (a ``dry_run`` or a
+        ``PipelineSession`` capture submits nothing). The resource is bound to the
+        session and region the job was created with, so ``refresh()``, ``wait()``,
+        ``stop()`` and the ``training_job_name`` / ``training_job_arn`` attributes
+        work without a second lookup.
+
+        Assign a ``TrainingJob`` to re-attach a trainer to a job it did not create::
+
+            trainer.latest_training_job = TrainingJob.get("my-job")
+
+        Returns:
+            Optional[TrainingJob]: The latest created training job, or ``None``.
+        """
+        return self._latest_training_job
+
+    @latest_training_job.setter
+    def latest_training_job(self, training_job: Optional[resources.TrainingJob]) -> None:
+        if training_job is not None and not isinstance(training_job, resources.TrainingJob):
+            raise TypeError(
+                "latest_training_job must be a sagemaker.core.resources.TrainingJob or None, "
+                f"got {type(training_job).__name__}. Use TrainingJob.get(<name>) to attach "
+                "an existing job."
+            )
+        self._latest_training_job = training_job
 
     @property
     def output_data(self) -> str:
@@ -954,7 +982,8 @@ class ModelTrainer(BaseModel):
         wait: Optional[bool] = True,
         logs: Optional[bool] = True,
         dry_run: bool = False,
-    ):
+        on_submit: Optional[Callable[[resources.TrainingJob], None]] = None,
+    ) -> Optional[Union[resources.TrainingJob, str]]:
         """Train a model using AWS SageMaker.
 
         Args:
@@ -973,6 +1002,18 @@ class ModelTrainer(BaseModel):
                 If True, runs all validation (configuration, input resolution, hyperparameters)
                 without submitting a job. Returns None on success, raises on validation failure.
                 Defaults to False.
+            on_submit (Optional[Callable[[TrainingJob], None]]):
+                Called once with the created ``TrainingJob`` as soon as the service accepts
+                it, before any wait. Use it to record the job name or ARN of a long run. Not
+                called for a ``dry_run``, a ``PipelineSession`` capture, or local mode.
+
+        Returns:
+            Optional[Union[TrainingJob, str]]: The created ``sagemaker.core.resources.TrainingJob``
+                for a SageMaker training job, bound to the trainer's session and region; the
+                same object is available afterwards as ``latest_training_job``. For
+                ``Mode.LOCAL_CONTAINER`` training, the local model artifact path (see
+                ``latest_local_training_result``). ``None`` for a ``dry_run`` and a
+                ``PipelineSession`` capture (the step runs the job later).
         """
         training_request = self._create_training_job_args(input_data_config=input_data_config)
 
@@ -1014,12 +1055,14 @@ class ModelTrainer(BaseModel):
                 )
                 raise
             self._latest_training_job = training_job
+            if on_submit is not None:
+                on_submit(training_job)
 
             if wait:
                 training_job.wait(logs=logs)
             if logs and not wait:
                 logger.warning(
-                    "Not displaing the training container logs as 'wait' is set to False."
+                    "Not displaying the training container logs as 'wait' is set to False."
                 )
 
         else:
@@ -1061,6 +1104,8 @@ class ModelTrainer(BaseModel):
             self._temp_code_dir.cleanup()
         if self.training_mode == Mode.LOCAL_CONTAINER and self._latest_local_training_result:
             return self._latest_local_training_result.model_artifact_path
+        if self.training_mode == Mode.SAGEMAKER_TRAINING_JOB:
+            return self._latest_training_job
         return None
 
     def _resolve_staging_bucket(self) -> tuple[str, str]:
@@ -1570,14 +1615,23 @@ class ModelTrainer(BaseModel):
                 SourceModelPackageArn and ModelPackageGroupArn. If also specified in recipe,
                 direct param wins on conflict.
         """
-        if getattr(compute, "instance_preferences", None):
-            raise ValueError(
-                "Training recipes do not support ``instance_preferences``. "
-                "Set a single ``instance_type`` in Compute when using training recipes."
+        # With ``instance_preferences`` the recipe is rendered from the first entry (its
+        # instance type and, when the entries carry counts, its count). The request still
+        # carries the whole ordered list, so the service picks the entry with capacity.
+        instance_preferences = getattr(compute, "instance_preferences", None)
+        recipe_compute = compute
+        if instance_preferences:
+            first = instance_preferences[0]
+            first_count = getattr(first, "instance_count", None)
+            if not isinstance(first_count, int):
+                first_count = None
+            recipe_compute = Compute(
+                instance_type=first.instance_type,
+                instance_count=first_count or compute.instance_count,
             )
-        if compute.instance_type is None:
+        if recipe_compute.instance_type is None:
             raise ValueError("Must set ``instance_type`` in Compute when using training recipes.")
-        device_type = _determine_device_type(compute.instance_type)
+        device_type = _determine_device_type(recipe_compute.instance_type)
         recipe = _load_base_recipe(
             training_recipe=training_recipe, recipe_overrides=recipe_overrides
         )
@@ -1607,18 +1661,32 @@ class ModelTrainer(BaseModel):
             training_recipe=recipe,
             recipe_overrides=recipe_overrides,
             requirements=requirements,
-            compute=compute,
+            compute=recipe_compute,
             region_name=sagemaker_session.boto_region_name,
             role=role,
         )
+        if instance_preferences:
+            model_trainer_args["compute"] = compute
         if training_image is not None:
             model_trainer_args["training_image"] = training_image
 
         if hyperparameters and not is_nova:
-            logger.warning(
-                "Hyperparameters are not supported for general and LLMFT training recipes. "
-                + "Ignoring hyperparameters input."
+            # ``SageMaker.*`` hyperparameters (the MLflow link) are job-level settings the
+            # service and container read, so they are kept. Everything else lives in the recipe.
+            passthrough = (
+                {k: v for k, v in hyperparameters.items() if str(k).startswith("SageMaker.")}
+                if isinstance(hyperparameters, dict)
+                else {}
             )
+            if not is_llmft:
+                passthrough = {}
+            if passthrough:
+                model_trainer_args["hyperparameters"] = passthrough
+            if len(passthrough) < len(hyperparameters):
+                logger.warning(
+                    "Hyperparameters are not supported for general and LLMFT training recipes. "
+                    + "Ignoring hyperparameters input."
+                )
         if is_nova:
             if hyperparameters and isinstance(hyperparameters, str):
                 hyperparameters = cls._validate_and_fetch_hyperparameters_file(hyperparameters)

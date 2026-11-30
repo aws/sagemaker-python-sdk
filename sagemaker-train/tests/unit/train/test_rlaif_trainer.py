@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 from sagemaker.train.rlaif_trainer import RLAIFTrainer
 from sagemaker.train.common import TrainingType
 from sagemaker.core.resources import ModelPackage
+from sagemaker.core.workflow.pipeline_context import PipelineSession
 
 
 class TestRLAIFTrainer:
@@ -1322,3 +1323,180 @@ class TestRLAIFTrainerPipelineSession:
         result = trainer.train(wait=False)
         mock_training_job_create.assert_called_once()
         assert result == mock_training_job
+
+
+class TestRLAIFTrainerPipelineSessionCapture:
+    """Capture behaviour under a PipelineSession. See test_sft_trainer for the rationale.
+
+    `caller_name` resolves via `train` + `input_data_config`; RLAIFTrainer carries no
+    `training_image`, so before the train branch was widened this was None and
+    `TrainingStep` rejected the step_args at construction.
+    """
+
+    @staticmethod
+    def _wire(
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        pipeline_session = Mock(spec=PipelineSession)
+        pipeline_session.boto_session = Mock()
+        pipeline_session.boto_session.region_name = "us-west-2"
+        pipeline_session._intercept_create_request = Mock(return_value=None)
+
+        mock_validate_group.return_value = "test-group"
+        mock_resolve_model.return_value = ("test-model", "test-model")
+        mock_get_sagemaker_session.return_value = pipeline_session
+        opts = Mock()
+        opts.to_dict.return_value = {"learning_rate": "0.001"}
+        mock_get_options.return_value = (opts, "model-arn", False)
+        mock_get_role.return_value = "test-role"
+        mock_unique_name.return_value = "test-job-name"
+        # Plain dicts, not bare Mocks: `serialize` walks nested values and a Mock
+        # auto-creates attributes on access, so it recurses until RecursionError.
+        mock_input_config.return_value = [{"channel_name": "train"}]
+        mock_convert_channels.return_value = [{"channel_name": "train"}]
+        mock_output_config.return_value = {"s3_output_path": "s3://bucket/out"}
+        mock_serverless_config.return_value = {"job_type": "fine-tuning"}
+        mock_mlflow_config.return_value = {"tracking_server_name": "t"}
+        mock_model_package_config.return_value = {"model_package_group_name": "test-group"}
+        return pipeline_session
+
+    @patch("sagemaker.train.rlaif_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.rlaif_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.rlaif_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.rlaif_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.rlaif_trainer._get_unique_name")
+    @patch("sagemaker.train.rlaif_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.rlaif_trainer._create_input_data_config")
+    @patch("sagemaker.train.rlaif_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.rlaif_trainer._create_output_config")
+    @patch("sagemaker.train.rlaif_trainer._create_serverless_config")
+    @patch("sagemaker.train.rlaif_trainer._create_mlflow_config")
+    @patch("sagemaker.train.rlaif_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
+    def test_train_under_pipeline_session_returns_step_arguments(
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        from sagemaker.core.workflow.pipeline_context import _StepArguments
+
+        pipeline_session = self._wire(
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_serverless_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
+
+        trainer = RLAIFTrainer(
+            model="test-model",
+            training_type=TrainingType.FULL,
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
+        result = trainer.train(wait=False)
+
+        assert isinstance(result, _StepArguments)
+        assert result.caller_name == "train"
+        assert result.func is not None
+        assert result.func_args[0] is trainer
+        mock_training_job_create.assert_not_called()
+        pipeline_session._intercept_create_request.assert_not_called()
+
+    @patch("sagemaker.train.rlaif_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.rlaif_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.rlaif_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.rlaif_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.rlaif_trainer._get_unique_name")
+    @patch("sagemaker.train.rlaif_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.rlaif_trainer._create_input_data_config")
+    @patch("sagemaker.train.rlaif_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.rlaif_trainer._create_output_config")
+    @patch("sagemaker.train.rlaif_trainer._create_serverless_config")
+    @patch("sagemaker.train.rlaif_trainer._create_mlflow_config")
+    @patch("sagemaker.train.rlaif_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
+    def test_re_executing_the_captured_func_intercepts_a_normalised_request(
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_serverless_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        """Drives the path TrainingStep.arguments takes, which is what fires the block."""
+        pipeline_session = self._wire(
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_serverless_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
+
+        trainer = RLAIFTrainer(
+            model="test-model",
+            training_type=TrainingType.FULL,
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
+        step_args = trainer.train(wait=False)
+        step_args.func(*step_args.func_args, **step_args.func_kwargs)
+
+        pipeline_session._intercept_create_request.assert_called_once()
+        request, _second, func_name = pipeline_session._intercept_create_request.call_args[0]
+
+        assert func_name == "train"
+        assert "InputDataConfig" in request
+        assert "input_data_config" not in request
+        assert "Session" not in request and "Region" not in request
+        assert "TrainingJobName" not in request
+        assert request["Tags"] and all(
+            set(t) == {"Key", "Value"} for t in request["Tags"]
+        ), request["Tags"]
+        mock_training_job_create.assert_not_called()

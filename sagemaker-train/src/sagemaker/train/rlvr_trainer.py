@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from sagemaker.train.base_trainer import BaseTrainer
 from sagemaker.train.common import TrainingType, CustomizationTechnique, JOB_TYPE
@@ -13,6 +13,8 @@ from sagemaker.core.resources import (
     ModelPackage,
 )
 from sagemaker.core.shapes import VpcConfig
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
+from sagemaker.core.shapes import DatasetSource
 from sagemaker.core.workflow.pipeline_capture import capture_training_request
 from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_by_pipeline
 from sagemaker.train.defaults import TrainDefaults
@@ -122,9 +124,25 @@ class RLVRTrainer(BaseTrainer):
             (e.g., "arn:aws:lambda:us-east-1:123456789012:function:my-reward"), an Evaluator
             will be automatically created in the AI Registry.
             Required for RLVR training to provide reward signals.
+        compute (Optional[Union[TrainingJobCompute, HyperPodCompute]]):
+            Where to run: ``TrainingJobCompute`` for serverful SageMaker Training Job
+            instances, ``HyperPodCompute`` for HyperPod, or None (default) for serverless.
+            The verl RL recipes need an instance with 8 or more GPUs, because the recipe
+            fixes ``trainer.n_gpus_per_node`` at 8.
+            With ``instance_preferences`` the recipe is rendered once, from the first entry, and
+            the whole ordered list is sent to the service, which may place the job on any entry.
+            The recipe's node and GPU counts are fixed in the recipe (``trainer.num_nodes``,
+            ``devices``, ``n_gpus_per_node``), not taken from the entry the job lands on, and
+            the container reads the real topology at run time. The verl SFT and DPO recipes
+            adapt to it; other families are not verified. A mixed list is therefore safe only
+            for recipes that adapt.
         mlflow_resource_arn (Optional[Union[str, MlflowTrackingServer]]):
             The MLflow tracking server ARN for experiment tracking.
             If not specified, uses default MLflow experience.
+            Serverful (SMTJ) compute: the job is linked to an MLflow run only when you also
+            pass ``mlflow_experiment_id`` and ``mlflow_run_id`` of a run created in advance in
+            this app. With the app and names alone, the container logs to the run its recipe
+            names and nothing ties that run to the job.
         mlflow_experiment_name (Optional[str]):
             The MLflow experiment name for organizing runs.
         mlflow_run_name (Optional[str]):
@@ -157,6 +175,27 @@ class RLVRTrainer(BaseTrainer):
             Configuration for SNS notifications on job status changes. Requires 'sns_topic_arn'.
             Optional keys: 'events' ["Completed", "Failed", "Stopped"], 'event_bus_arn',
             and 'job_name_prefix'. If not specified, no notifications are sent.
+        recipe_name (Optional[str]):
+            Serverful (SMTJ) compute only. Name of the Hub recipe to use, as listed by
+            ``list_serverful_recipes``. Without it the recipe is chosen from the model,
+            technique and training type, never from the instance. The named instance(s) must
+            fit the recipe's supported instances.
+        mlflow_experiment_id (Optional[str]):
+            Serverful (SMTJ) compute only. ID of the experiment that holds ``mlflow_run_id``.
+            Needs ``mlflow_resource_arn`` and ``mlflow_run_id``.
+        mlflow_run_id (Optional[str]):
+            Serverful (SMTJ) compute only. ID of an MLflow run created in advance in the app
+            ``mlflow_resource_arn``. The job is linked to it through the
+            ``SageMaker.Mlflow*`` hyperparameters, so its metrics land in that run. Needs
+            ``mlflow_resource_arn`` and ``mlflow_experiment_id``.
+            Under a ``PipelineSession`` the id is written into the pipeline definition, so every
+            execution of that pipeline logs to the same run.
+        enforce_sequence_length (bool):
+            Serverful (SMTJ) compute only. By default length options (``dataset_max_len``,
+            ``max_prompt_length``, ``max_response_length``) are not capped at the recipe's
+            sequence length, so a larger value is sent as given and the instance must hold it.
+            Set True to keep the recipe's sequence length as the ceiling (the fine-tuning
+            use case does this). Serverless always keeps the ceiling.
     """
 
     _customization_technique = CustomizationTechnique.RLVR.value
@@ -186,12 +225,20 @@ class RLVRTrainer(BaseTrainer):
         base_model_name: Optional[str] = None,
         disable_output_compression: Optional[bool] = False,
         notifications: Optional[Dict[str, Any]] = None,
+        recipe_name: Optional[str] = None,
+        mlflow_experiment_id: Optional[str] = None,
+        mlflow_run_id: Optional[str] = None,
+        enforce_sequence_length: bool = False,
         **kwargs,
     ):
         super().__init__(
             base_model_name=base_model_name,
             disable_output_compression=disable_output_compression,
             notifications=notifications,
+            recipe_name=recipe_name,
+            mlflow_experiment_id=mlflow_experiment_id,
+            mlflow_run_id=mlflow_run_id,
+            enforce_sequence_length=enforce_sequence_length,
             **kwargs,
         )
 
@@ -244,6 +291,7 @@ class RLVRTrainer(BaseTrainer):
                 or TrainDefaults.get_sagemaker_session(sagemaker_session=self.sagemaker_session),
                 sequence_length=self.sequence_length,
                 compute=self.compute,
+                recipe_name=recipe_name if isinstance(compute, TrainingJobCompute) else None,
             )
         )
 
@@ -419,6 +467,7 @@ class RLVRTrainer(BaseTrainer):
         wait_timeout: Optional[int] = None,
         poll: int = 5,
         dry_run: bool = False,
+        on_submit: Optional[Callable[[TrainingJob], None]] = None,
     ):
         """Execute the RLVR training job.
 
@@ -440,6 +489,10 @@ class RLVRTrainer(BaseTrainer):
                 If True, runs all validation (IAM, hyperparameters, infrastructure, data paths)
                 without submitting a job. Returns None on success, raises on validation failure.
                 Defaults to False.
+            on_submit (Optional[Callable[[TrainingJob], None]]):
+                Called once with the created ``TrainingJob`` as soon as the service accepts
+                it, before any wait. Use it to record the job name or ARN of a long run.
+                Not called for a ``dry_run``.
 
         Returns:
             TrainingJob: The SageMaker training job object, or None if dry_run=True.
@@ -468,6 +521,7 @@ class RLVRTrainer(BaseTrainer):
                 wait_timeout=wait_timeout,
                 poll=poll,
                 dry_run=dry_run,
+                on_submit=on_submit,
             )
         if isinstance(self.compute, TrainingJobCompute):
             return self._train_serverful_smtj(
@@ -477,6 +531,7 @@ class RLVRTrainer(BaseTrainer):
                 wait_timeout=wait_timeout,
                 poll=poll,
                 dry_run=dry_run,
+                on_submit=on_submit,
             )
 
         # Default: serverless compute (None)
@@ -570,7 +625,14 @@ class RLVRTrainer(BaseTrainer):
         # Verify reward function before submitting training job
         if self.custom_reward_function and not self.skip_reward_validation:
             effective_dataset = training_dataset or self.training_dataset
-            if effective_dataset is not None:
+            if isinstance(effective_dataset, DatasetSource):
+                effective_dataset = effective_dataset.dataset_arn
+            if isinstance(effective_dataset, PipelineVariable):
+                logger.info(
+                    "Skipping reward function verification: the training dataset is a "
+                    "pipeline variable with no samples to read before execution."
+                )
+            elif effective_dataset is not None:
                 logger.info("Verifying reward function before submitting training job...")
                 self._verify_reward_function(training_dataset=effective_dataset)
 
@@ -627,6 +689,7 @@ class RLVRTrainer(BaseTrainer):
         except Exception as e:
             logger.error("Error: %s", e)
             raise e
+        self._record_submitted_job(training_job, on_submit)
 
         if wait:
             from sagemaker.train.common_utils.trainer_wait import wait as _wait
@@ -641,7 +704,6 @@ class RLVRTrainer(BaseTrainer):
             except TimeoutExceededError as e:
                 logger.error("Error: %s", e)
 
-        self._latest_training_job = training_job
         return training_job
 
     def _get_extra_smtj_hyperparameters(self) -> Dict[str, Any]:

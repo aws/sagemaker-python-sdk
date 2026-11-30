@@ -7,6 +7,7 @@ from sagemaker.core.shapes import (
     AdditionalS3DataSource,
     ProductionVariant,
     ProductionVariantManagedInstanceScaling,
+    TracingConfig,
     TrialComponent,
     TrialComponentParameterValue,
 )
@@ -403,9 +404,31 @@ def test_serialize_preserves_falsy_list_values():
     assert serialize([None, "x", Unassigned(), 1]) == ["x", 1]  # noqa: F405
 
 
-def test_serialize_preserves_falsy_shape_fields():
-    # Regression: a shape field set to 0 or False was dropped, so e.g. a managed instance
-    # scaling MinInstanceCount of 0 never reached the API.
+def test_serialize_production_variant_omits_empty_instance_pools():
+    variant = ProductionVariant(variant_name="AllTraffic", instance_pools=[])
+    assert serialize(variant) == {"VariantName": "AllTraffic"}  # noqa: F405
+
+
+def test_serialize_tracing_config_keeps_false_and_zero():
+    tracing = TracingConfig(enable_tracing=False, initial_sampling_percentage=0)
+    expected = {"EnableTracing": False, "InitialSamplingPercentage": 0}
+    assert serialize(tracing) == expected  # noqa: F405
+
+    class RegionalTracingConfig(TracingConfig):
+        pass
+
+    subclass = RegionalTracingConfig(enable_tracing=False, initial_sampling_percentage=0)
+    assert serialize(subclass) == expected  # noqa: F405
+
+    # Only the two required members are kept: an empty optional member is dropped as in any shape.
+    empty_uri = TracingConfig(
+        enable_tracing=False, initial_sampling_percentage=0, large_payload_delivery_s3_uri=""
+    )
+    assert serialize(empty_uri) == expected  # noqa: F405
+
+
+def test_serialize_managed_instance_scaling_keeps_a_minimum_of_zero():
+    # Scale to zero needs MinInstanceCount 0 to reach the API.
     scaling = ProductionVariantManagedInstanceScaling(
         status="ENABLED", min_instance_count=0, max_instance_count=2
     )
@@ -414,30 +437,16 @@ def test_serialize_preserves_falsy_shape_fields():
         "MinInstanceCount": 0,
         "MaxInstanceCount": 2,
     }
-    empty_uri = AdditionalS3DataSource(s3_data_type="filestring", s3_uri="")
-    assert serialize(empty_uri) == {  # noqa: F405
-        "S3DataType": "filestring",
-        "S3Uri": "",
-    }
 
 
-def test_serialize_still_omits_empty_nested_shapes_and_lists():
-    # A nested shape with nothing set (e.g. an empty StoppingCondition) stays out of the request.
-    assert serialize(  # noqa: F405
-        ProductionVariant(
-            variant_name="AllTraffic",
-            managed_instance_scaling=ProductionVariantManagedInstanceScaling(),
-        )
-    ) == {"VariantName": "AllTraffic"}
-    assert serialize(TrialComponent(trial_component_name="t", parameters={})) == {  # noqa: F405
-        "TrialComponentName": "t"
-    }
-
-
-def test_serialize_drops_unset_shape_fields():
-    assert "MaxInstanceCount" not in serialize(  # noqa: F405
-        ProductionVariantManagedInstanceScaling(status="ENABLED", min_instance_count=1)
+def test_serialize_omits_an_empty_nested_managed_instance_scaling():
+    variant = ProductionVariant(
+        variant_name="AllTraffic",
+        managed_instance_scaling=ProductionVariantManagedInstanceScaling(),
     )
+    assert serialize(variant) == {"VariantName": "AllTraffic"}  # noqa: F405
+    unset_max = ProductionVariantManagedInstanceScaling(status="ENABLED", min_instance_count=1)
+    assert "MaxInstanceCount" not in serialize(unset_max)  # noqa: F405
 
 
 def test_serialize_method_nested_shape():

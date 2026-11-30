@@ -1,5 +1,38 @@
 # Changelog
 
+## v3.31.0 (2026-11-29)
+
+### New Features
+
+- feat(evaluate): GenAIEvaluator GA on the GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2552)
+- feat(prompt-opt): Prompt Optimization (APO), experimental: PromptOptimizer, per-step APO pipeline step, BaseTrainer.from_prompt, from_hub_model hosting config name (#2333, #2366, #2384, #2473, #2482, #2525)
+- feat(train): experimental HPO for serverless fine-tunes; require an HPO evaluation and pass GenAIEvaluator options through (#2485, #2519)
+- feat(train): Serverful SMTJ recipe selection, instance preferences, MLflow link (#2491)
+- feature: Leaderboard API: Leaderboard and Candidate resources and the launch model (#2387, #2432, #2553)
+- feat(core): ModelMonitorConfig resource (#2328); experimental API marker that warns on every use (#2445, #2464)
+- feat(serve): instance pools, LoRA adapter pooling and sizing, shadow and single-model deployments for fine-tuned models, TracingConfig (#2241, #2252, #2255, #2292, #2342, #2421)
+- feature: register a fine-tuned model package with a base model from ModelBuilder.register (#2419)
+- feat: hub catalog search and caching, trainer job handles, endpoint diagnostics and SDK helpers (#2351)
+- change: update image_uri_configs 11-19-2026
+- change: add missing regions to TensorFlow inference 2.20.0 image URI config (#6566)
+
+### Bug Fixes
+
+- fix(telemetry): resolve SDK version dynamically in user agent (#6546)
+- fix(prompt-opt): multi-variable eval row fill, APO eval row base model labels, grader Lambda without a resource policy, and other APO fixes (#2392, #2397, #2436, #2439, #2448, #2471, #2494, #2549)
+- fix(evaluate): bare judge id resolution and Evaluator.create gaps (#2380, #2443)
+- fix(train): pipeline variables on fine-tunes, serverful pipeline steps, HPO eval job project tag (#2403, #2404, #2406, #2408, #2409, #2552)
+- fix(train): use the verl length budget when it rounds down to SequenceLength (#6573)
+- fix(serve): shadow deploys for JumpStart models, instance pool and tag forwarding fixes (#2212, #2242, #2318, #2372, #2440)
+- fix(core): TracingConfig CreateEndpointConfig contract, JumpStart config entry tolerance, tools data files, tag key casing (#2278, #2287, #2495, #2560, #2562)
+- fix(data_preparer): default one output-location field; read SDG progress from S3OutputPath (#2552)
+
+### Tests
+
+- test(train): sagemaker-mlops on the unit-test PYTHONPATH, unit-test isolation (#2558, #2561); placeholder endpoint in HPO trailing slash test (#2503)
+- test(integ): look up reused fixtures by account-derived name (#6588)
+
+
 ## v3.30.0 (2026-11-16)
 
 ### New Features

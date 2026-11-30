@@ -15,6 +15,7 @@
 from __future__ import absolute_import
 
 import os
+import shlex
 import io
 import logging
 import shutil
@@ -272,3 +273,57 @@ def test_set_env_hyperparameter_value_survives_source_verbatim(tmp_path, payload
 
     assert result.stdout == payload
     assert not marker.exists()
+
+
+@patch(
+    "sagemaker.train.container_drivers.scripts.environment.read_source_code_json",
+    return_value=None,
+)
+@patch(
+    "sagemaker.train.container_drivers.scripts.environment.read_distributed_json",
+    return_value=None,
+)
+@patch("sagemaker.train.container_drivers.scripts.environment.num_cpus", return_value=8)
+@patch("sagemaker.train.container_drivers.scripts.environment.num_gpus", return_value=0)
+@patch("sagemaker.train.container_drivers.scripts.environment.num_neurons", return_value=0)
+def test_set_env_dotted_hyperparameter_names_export_valid_shell_variables(
+    mock_num_neurons, mock_num_gpus, mock_num_cpus, mock_distributed, mock_source_code, tmp_path
+):
+    """A name like ``SageMaker.MlflowRunId`` must not break ``source sm_training.env``.
+
+    Only the exported shell variable is sanitized; ``SM_HPS`` (and the job's
+    hyperparameters.json it is read from) keep the original name.
+    """
+    import subprocess
+
+    output_file = str(tmp_path / "sm_training.env")
+    hyperparameters = {
+        "SageMaker.MlflowRunId": "abc123",
+        "SageMaker.MlflowResourceArn": "arn:aws:sagemaker:us-west-2:123456789012:mlflow-app/app-X",
+        "learning-rate": 0.001,
+    }
+
+    with patch.dict(os.environ, {"TRAINING_JOB_NAME": "test-job"}):
+        set_env(
+            resource_config=RESOURCE_CONFIG,
+            input_data_config=INPUT_DATA_CONFIG,
+            hyperparameters_config=hyperparameters,
+            output_file=output_file,
+        )
+
+    with open(output_file) as f:
+        env_file = f.read()
+    # Values are shell-quoted with shlex.quote, which leaves safe strings bare.
+    assert f"export SM_HP_SAGEMAKER_MLFLOWRUNID={shlex.quote('abc123')}\n" in env_file
+    assert f"export SM_HP_LEARNING_RATE={shlex.quote('0.001')}\n" in env_file
+    assert "export SM_HP_SAGEMAKER.MLFLOWRUNID" not in env_file
+    # Original names survive in the combined hyperparameters variable.
+    assert '"SageMaker.MlflowRunId": "abc123"' in env_file
+
+    sourced = subprocess.run(
+        ["bash", "-c", f"set -e; source '{output_file}'; echo \"$SM_HP_SAGEMAKER_MLFLOWRUNID\""],
+        capture_output=True,
+        text=True,
+    )
+    assert sourced.returncode == 0, sourced.stderr
+    assert sourced.stdout.strip() == "abc123"

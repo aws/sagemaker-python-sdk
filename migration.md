@@ -479,6 +479,7 @@ pipeline = Pipeline(
 | Fine-tuning SDK (SFT, RLVR, RLAIF) | Not available | V3.1.0: Standardized fine-tuning techniques | 🆕 NEW IN V3 |
 | Model customization | Manual training scripts | model-customization-examples/ | 🆕 NEW IN V3 |
 | Nova recipe training | Not available | V3.4.0: Nova recipe support in ModelTrainer | 🆕 NEW IN V3 |
+| Attach a trainer to an existing job | `Estimator.attach(job_name)` | `trainer.latest_training_job = TrainingJob.get(job_name)`. The property accepts a `TrainingJob` or `None` and raises `TypeError` for a job name string. `trainer.train()` returns the created `TrainingJob` | 🆕 NEW IN V3 |
 
 ### Data Processing
 
@@ -532,6 +533,9 @@ pipeline = Pipeline(
 | Fine-tune foundation models | `JumpStartEstimator(model_id=...).fit()` | V3: jumpstart-training-example.ipynb | 🔄 REPLACED |
 | E2E training + inference | Separate steps | jumpstart-e2e-training-example.ipynb | 🔄 REPLACED |
 | Marketplace algorithms | `sagemaker.algorithm.AlgorithmEstimator` | `sagemaker.core.resources.Algorithm` (13 classes) | 🔄 REPLACED |
+| List hub models | `list_jumpstart_models()` (manifest) | `HubContent.get_all(hub_name, hub_content_type)` serves the hub from an `LRUCache` with the JumpStart cache defaults (20 hubs, 6 hour horizon), backed by a JSON file per hub. It describes only the models whose version changed, on a thread pool, and applies the `ListHubContents` filters to the cached catalog | 🆕 NEW IN V3 |
+| Read model metadata | `JumpStartModelSpecs` fields | `HubContent.license`, `.provider`, `.model_size`, `.tasks`, `.capabilities`, `.recipes`, `.supports_technique("sft")` read from the hub keywords and document | 🆕 NEW IN V3 |
+| Search hub models server side | None (`search_public_hub_models` filters client side) | `HubContent.search(hub_name, filters=[HubContentFilter.metadata("license", "Apache-2.0")])` runs `Search(Resource="HubContent")` | 🆕 NEW IN V3 |
 
 ## Configuration Management
 
@@ -560,8 +564,7 @@ compute = Compute(
     instance_type="ml.m5.xlarge",
     instance_count=1,
     volume_size_in_gb=30,
-    use_spot_instances=True,
-    max_wait_time_in_seconds=7200
+    enable_managed_spot_training=True
 )
 networking = Networking(
     subnets=["subnet-12345"],
@@ -569,7 +572,8 @@ networking = Networking(
     enable_inter_container_traffic_encryption=True
 )
 stopping_condition = StoppingCondition(
-    max_runtime_in_seconds=3600
+    max_runtime_in_seconds=3600,
+    max_wait_time_in_seconds=7200
 )
 model_trainer = ModelTrainer(
     training_image="...",

@@ -474,6 +474,84 @@ class TestS3OutputPathFallback:
         assert result["OutputDataConfig"]["S3OutputPath"] == "s3://bucket/sdg/"
 
 
+# SDG 2.0.0 declares both spellings of the output location and requires neither.
+SDG_V2_SCHEMA = {
+    "properties": {
+        "OutputDataConfig": {
+            "type": "object",
+            "properties": {
+                "OutputS3Uri": {"type": "string"},
+                "S3OutputPath": {"type": "string"},
+            },
+        },
+    },
+}
+# SDG 1.0.0 only knows the legacy spelling.
+SDG_V1_SCHEMA = {
+    "properties": {
+        "OutputDataConfig": {
+            "type": "object",
+            "properties": {"OutputS3Uri": {"type": "string"}},
+        },
+    },
+}
+
+
+class TestOutputLocationSpellingsAreExclusive:
+    """The fallback fills one output-location spelling, never both."""
+
+    def _resolve(self, payload, schema, mock_session, mock_config_mgr):
+        return DataPreparerDefaults.resolve_into_payload(
+            payload,
+            schema,
+            JobCategory.SYNTHETIC_DATA_GENERATION,
+            sagemaker_session=mock_session,
+            config_mgr=mock_config_mgr,
+        )
+
+    @patch("sagemaker.train.utils._default_s3_uri")
+    def test_v2_with_user_s3_output_path_sends_no_output_s3_uri(
+        self, mock_default_uri, mock_session, mock_config_mgr
+    ):
+        mock_default_uri.return_value = "s3://bucket/default/"
+        result = self._resolve(
+            {"OutputDataConfig": {"S3OutputPath": "s3://mine/out/"}},
+            SDG_V2_SCHEMA,
+            mock_session,
+            mock_config_mgr,
+        )
+        assert result["OutputDataConfig"] == {"S3OutputPath": "s3://mine/out/"}
+
+    @patch("sagemaker.train.utils._default_s3_uri")
+    def test_v2_with_no_output_defaults_only_s3_output_path(
+        self, mock_default_uri, mock_session, mock_config_mgr
+    ):
+        mock_default_uri.return_value = "s3://bucket/default/"
+        result = self._resolve({}, SDG_V2_SCHEMA, mock_session, mock_config_mgr)
+        assert result["OutputDataConfig"] == {"S3OutputPath": "s3://bucket/default/"}
+
+    @patch("sagemaker.train.utils._default_s3_uri")
+    def test_v2_with_user_output_s3_uri_does_not_add_s3_output_path(
+        self, mock_default_uri, mock_session, mock_config_mgr
+    ):
+        mock_default_uri.return_value = "s3://bucket/default/"
+        result = self._resolve(
+            {"OutputDataConfig": {"OutputS3Uri": "s3://mine/out/"}},
+            SDG_V2_SCHEMA,
+            mock_session,
+            mock_config_mgr,
+        )
+        assert result["OutputDataConfig"] == {"OutputS3Uri": "s3://mine/out/"}
+
+    @patch("sagemaker.train.utils._default_s3_uri")
+    def test_v1_legacy_schema_still_defaults_output_s3_uri(
+        self, mock_default_uri, mock_session, mock_config_mgr
+    ):
+        mock_default_uri.return_value = "s3://bucket/default/"
+        result = self._resolve({}, SDG_V1_SCHEMA, mock_session, mock_config_mgr)
+        assert result["OutputDataConfig"] == {"OutputS3Uri": "s3://bucket/default/"}
+
+
 class TestFallbackRoleArnA1:
     """A1 (P0): _fallback_role_arn must not leak internal exception text.
 

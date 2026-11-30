@@ -1202,6 +1202,79 @@ class ActionSummary(Base):
     last_modified_time: Optional[datetime.datetime] = Unassigned()
 
 
+class LeaderboardCandidateDimension(Base):
+    """
+    LeaderboardCandidateDimension
+      A key-value pair that, together with the other fields of the customer model configuration, defines a leaderboard candidate.
+
+    Attributes
+    ----------------------
+    key: The dimension key.
+    value: The dimension value. The required format depends on the key.
+    """
+
+    key: StrPipeVar
+    value: StrPipeVar
+
+
+class LeaderboardCustomerModelConfig(Base):
+    """
+    LeaderboardCustomerModelConfig
+
+    Attributes
+    ----------------------
+    model_ref
+    dataset_arn: The dataset the candidate was evaluated on: the ARN of a SageMaker hub content DataSet, or the S3 URI of the dataset. Optional.
+    eval_criteria_arn
+    prompt_template_arn
+    dimensions: Additional key-value pairs that define the candidate, such as the retrieval-augmented generation (RAG) Knowledge Base, RAG prompt template, and RAG number of results. Dimensions are part of the candidate's identity: two candidates that differ only in their dimensions are distinct candidates. Each key can appear at most once.
+    """
+
+    model_ref: StrPipeVar
+    eval_criteria_arn: StrPipeVar
+    dataset_arn: Optional[StrPipeVar] = Unassigned()
+    prompt_template_arn: Optional[StrPipeVar] = Unassigned()
+    dimensions: Optional[List[LeaderboardCandidateDimension]] = Unassigned()
+
+
+class LeaderboardCandidateConfig(Base):
+    """
+    LeaderboardCandidateConfig
+
+    Attributes
+    ----------------------
+    customer_model_config
+    """
+
+    customer_model_config: Optional[LeaderboardCustomerModelConfig] = Unassigned()
+
+
+class LeaderboardEvaluationResult(Base):
+    """
+    LeaderboardEvaluationResult
+
+    Attributes
+    ----------------------
+    criterion_name
+    metrics
+    producer
+    source_id
+    source_url
+    references
+    recorded_at
+    ingested_at
+    """
+
+    criterion_name: StrPipeVar
+    metrics: Dict[StrPipeVar, float]
+    recorded_at: datetime.datetime
+    producer: Optional[StrPipeVar] = Unassigned()
+    source_id: Optional[StrPipeVar] = Unassigned()
+    source_url: Optional[StrPipeVar] = Unassigned()
+    references: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
+    ingested_at: Optional[datetime.datetime] = Unassigned()
+
+
 class AddClusterNodeSpecification(Base):
     """
     AddClusterNodeSpecification
@@ -2685,7 +2758,7 @@ class AutoMLCandidate(Base):
     inference_container_definitions: The mapping of all supported processing unit (CPU, GPU, etc...) to inference container definitions for the candidate. This field is populated for the AutoML jobs V2 (for example, for jobs created by calling CreateAutoMLJobV2) related to image or text classification problem types only.
     """
 
-    candidate_name: StrPipeVar
+    candidate_name: Union[StrPipeVar, object]
     objective_status: StrPipeVar
     candidate_steps: List[AutoMLCandidateStep]
     candidate_status: StrPipeVar
@@ -7376,6 +7449,25 @@ class MetricsConfig(Base):
     metric_publish_frequency_in_seconds: Optional[int] = Unassigned()
 
 
+class TracingConfig(Base):
+    """
+    TracingConfig
+      The configuration for trace capture on the endpoint.
+
+    Attributes
+    ----------------------
+    enable_tracing: Whether to enable tracing. When enabled, traces capture both request and response payloads.
+    initial_sampling_percentage: The percentage of requests to trace, from 0 to 100.
+    large_payload_delivery_s3_uri: The Amazon S3 destination for large trace payloads.
+    kms_key_id: The AWS KMS key used to encrypt large payloads delivered to Amazon S3. Specify a large payload delivery destination when supplying a key.
+    """
+
+    enable_tracing: bool
+    initial_sampling_percentage: int
+    large_payload_delivery_s3_uri: Optional[StrPipeVar] = Unassigned()
+    kms_key_id: Optional[StrPipeVar] = Unassigned()
+
+
 class RollingUpdatePolicy(Base):
     """
     RollingUpdatePolicy
@@ -8656,6 +8748,20 @@ class HumanTaskConfig(Base):
     max_concurrent_task_count: Optional[int] = Unassigned()
     annotation_consolidation_config: Optional[AnnotationConsolidationConfig] = Unassigned()
     public_workforce_task_price: Optional[PublicWorkforceTaskPrice] = Unassigned()
+
+
+class LeaderboardRequiredMetric(Base):
+    """
+    LeaderboardRequiredMetric
+
+    Attributes
+    ----------------------
+    criterion_name
+    metric_names
+    """
+
+    criterion_name: StrPipeVar
+    metric_names: List[StrPipeVar]
 
 
 class ModelBiasBaselineConfig(Base):
@@ -13887,6 +13993,91 @@ class LambdaStepMetadata(Base):
     output_parameters: Optional[List[OutputParameter]] = Unassigned()
 
 
+class LeaderboardCandidateEvaluationResult(Base):
+    """
+    LeaderboardCandidateEvaluationResult
+
+    Attributes
+    ----------------------
+    criterion_name
+    metrics
+    source_id
+    recorded_at
+    """
+
+    criterion_name: Optional[StrPipeVar] = Unassigned()
+    metrics: Optional[Dict[StrPipeVar, float]] = Unassigned()
+    source_id: Optional[StrPipeVar] = Unassigned()
+    recorded_at: Optional[datetime.datetime] = Unassigned()
+
+
+class LeaderboardCandidateFilters(Base):
+    """
+    LeaderboardCandidateFilters
+
+    Attributes
+    ----------------------
+    dataset_arn
+    eval_criteria_arn
+    """
+
+    dataset_arn: Optional[StrPipeVar] = Unassigned()
+    eval_criteria_arn: Optional[StrPipeVar] = Unassigned()
+
+
+class LeaderboardCandidateSummary(Base):
+    """
+    LeaderboardCandidateSummary
+
+    Attributes
+    ----------------------
+    candidate_id
+    display_name
+    labels
+    candidate_config
+    evaluation_results
+    """
+
+    candidate_id: Optional[StrPipeVar] = Unassigned()
+    display_name: Optional[StrPipeVar] = Unassigned()
+    labels: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
+    candidate_config: Optional[LeaderboardCandidateConfig] = Unassigned()
+    evaluation_results: Optional[List[LeaderboardCandidateEvaluationResult]] = Unassigned()
+
+
+class LeaderboardSortMetric(Base):
+    """
+    LeaderboardSortMetric
+
+    Attributes
+    ----------------------
+    criterion_name
+    metric_name
+    """
+
+    criterion_name: StrPipeVar
+    metric_name: StrPipeVar
+
+
+class LeaderboardSummary(Base):
+    """
+    LeaderboardSummary
+      A leaderboard in a ListLeaderboards response.
+
+    Attributes
+    ----------------------
+    arn: The ARN of the leaderboard.
+    name: The name of the leaderboard.
+    creation_time: When the leaderboard was created.
+    last_modified_time: When the leaderboard was last modified.
+    """
+
+    arn: Optional[StrPipeVar] = Unassigned()
+    name: Optional[StrPipeVar] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+    last_modified_time: Optional[datetime.datetime] = Unassigned()
+
+
 class LineageGroupSummary(Base):
     """
     LineageGroupSummary
@@ -15835,6 +16026,19 @@ class ReservedCapacityOffering(Base):
     extension_end_time: Optional[datetime.datetime] = Unassigned()
 
 
+class ResourceAlreadyExists(Base):
+    """
+    ResourceAlreadyExists
+      The resource that you are trying to create already exists. Use a different resource name, or delete the existing resource before retrying.
+
+    Attributes
+    ----------------------
+    message
+    """
+
+    message: Optional[StrPipeVar] = Unassigned()
+
+
 class ResourceConfigForUpdate(Base):
     """
     ResourceConfigForUpdate
@@ -16316,3 +16520,219 @@ class UpdateTemplateProvider(Base):
     """
 
     cfn_template_provider: Optional[CfnUpdateTemplateProvider] = Unassigned()
+
+
+class BedrockModelSource(Base):
+    """
+    BedrockModelSource
+
+    Attributes
+    ----------------------
+    model_id
+    request_metadata: Narrows the monitoring run to invocations carrying these Bedrock request-metadata entries. See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
+    """
+
+    model_id: StrPipeVar
+    request_metadata: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
+
+
+class SageMakerEndpointSource(Base):
+    """
+    SageMakerEndpointSource
+
+    Attributes
+    ----------------------
+    endpoint_name
+    variant_name
+    """
+
+    endpoint_name: Union[StrPipeVar, object]
+    variant_name: Optional[StrPipeVar] = Unassigned()
+
+
+class MonitoringSource(Base):
+    """
+    MonitoringSource
+      The source of the monitored requests. Exactly one member is set.
+
+    Attributes
+    ----------------------
+    sage_maker_endpoint
+    bedrock_model
+    """
+
+    sage_maker_endpoint: Optional[SageMakerEndpointSource] = Unassigned()
+    bedrock_model: Optional[BedrockModelSource] = Unassigned()
+
+
+class ModelMonitorSampling(Base):
+    """
+    ModelMonitorSampling
+
+    Attributes
+    ----------------------
+    sampling_percentage
+    max_records
+    """
+
+    sampling_percentage: float
+    max_records: Optional[int] = Unassigned()
+
+
+class EvalCriteriaConfig(Base):
+    """
+    EvalCriteriaConfig
+      An evaluation criteria applied to the sampled requests: the Hub EvaluationCriteria content to score with, and the sampling that applies to every evaluator in it.
+
+    Attributes
+    ----------------------
+    eval_criteria_arn
+    eval_criteria_version
+    sampling
+    """
+
+    eval_criteria_arn: StrPipeVar
+    sampling: ModelMonitorSampling
+    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
+
+
+class EvaluationConfig(Base):
+    """
+    EvaluationConfig
+      The evaluation settings of the configuration. Currently, only EvalCriteria is supported.
+
+    Attributes
+    ----------------------
+    eval_criteria
+    """
+
+    eval_criteria: Optional[EvalCriteriaConfig] = Unassigned()
+
+
+class ModelMonitorScheduleConfig(Base):
+    """
+    ModelMonitorScheduleConfig
+
+    Attributes
+    ----------------------
+    schedule_expression
+    """
+
+    schedule_expression: StrPipeVar
+
+
+class ModelMonitorScorerStat(Base):
+    """
+    ModelMonitorScorerStat
+
+    Attributes
+    ----------------------
+    evaluator_arn
+    scorer_invocations_run
+    scorer_invocations_succeeded
+    scorer_invocations_failed
+    failure_kind
+    """
+
+    evaluator_arn: Optional[StrPipeVar] = Unassigned()
+    scorer_invocations_run: Optional[int] = Unassigned()
+    scorer_invocations_succeeded: Optional[int] = Unassigned()
+    scorer_invocations_failed: Optional[int] = Unassigned()
+    failure_kind: Optional[StrPipeVar] = Unassigned()
+
+
+class GetModelMonitorExecutionResponse(Base):
+    """
+    GetModelMonitorExecutionResponse
+
+    Attributes
+    ----------------------
+    model_monitor_config_arn
+    model_monitor_config_name
+    config_version
+    scheduled_at
+    started_at
+    ended_at
+    status
+    failure_reason
+    traces_read
+    traces_sampled
+    scorer_count
+    scorer_invocations_run
+    scorer_invocations_succeeded
+    scorer_invocations_failed
+    per_scorer
+    eval_criteria_version
+    """
+
+    model_monitor_config_arn: StrPipeVar
+    model_monitor_config_name: Union[StrPipeVar, object]
+    scheduled_at: datetime.datetime
+    status: StrPipeVar
+    config_version: Optional[int] = Unassigned()
+    started_at: Optional[datetime.datetime] = Unassigned()
+    ended_at: Optional[datetime.datetime] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+    traces_read: Optional[int] = Unassigned()
+    traces_sampled: Optional[int] = Unassigned()
+    scorer_count: Optional[int] = Unassigned()
+    scorer_invocations_run: Optional[int] = Unassigned()
+    scorer_invocations_succeeded: Optional[int] = Unassigned()
+    scorer_invocations_failed: Optional[int] = Unassigned()
+    per_scorer: Optional[List[ModelMonitorScorerStat]] = Unassigned()
+    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
+
+
+class ModelMonitorTarget(Base):
+    """
+    ModelMonitorTarget
+      A monitored target: one endpoint or Bedrock model.
+
+    Attributes
+    ----------------------
+    target_type
+    target_name
+    """
+
+    target_type: StrPipeVar
+    target_name: StrPipeVar
+
+
+class ModelMonitorConfigSummary(Base):
+    """
+    ModelMonitorConfigSummary
+
+    Attributes
+    ----------------------
+    model_monitor_config_arn
+    model_monitor_config_name
+    status
+    target
+    created_at
+    """
+
+    model_monitor_config_arn: StrPipeVar
+    model_monitor_config_name: Union[StrPipeVar, object]
+    status: StrPipeVar
+    target: ModelMonitorTarget
+    created_at: datetime.datetime
+
+
+class ModelMonitorExecutionSummary(Base):
+    """
+    ModelMonitorExecutionSummary
+
+    Attributes
+    ----------------------
+    scheduled_at
+    status
+    started_at
+    ended_at
+    traces_sampled
+    """
+
+    scheduled_at: datetime.datetime
+    status: StrPipeVar
+    started_at: Optional[datetime.datetime] = Unassigned()
+    ended_at: Optional[datetime.datetime] = Unassigned()
+    traces_sampled: Optional[int] = Unassigned()
