@@ -843,22 +843,20 @@ def _calibration_block(f, cal):
     rows[6:6] = extra
     if isinstance(sc, dict):
         rate = _num(sc.get("agreement_rate"))
-        rows.insert(
-            3,
-            [
-                "Spot-check agreement (people vs. model)",
-                (
-                    (
-                        f"{_pct(rate)} ({sc.get('confirmed')} confirmed, {sc.get('errors')} "
-                        f"errors of {sc.get('rows')}"
-                        + ("" if sc.get("complete", True) else "; incomplete")
-                        + ")"
-                    )
-                    if rate is not None
-                    else f"not compared ({sc.get('no_model_answer')} rows with no model answer)"
-                ),
-            ],
-        )
+        if sc.get("status") == "incomplete":
+            # The spot-check rows are blind: counts that change as they are answered would
+            # let a reviewer who folds after each answer pick them out.
+            agreement = "pending: the review is not finished"
+        elif rate is not None:
+            agreement = (
+                f"{_pct(rate)} ({sc.get('confirmed')} confirmed, {sc.get('errors')} "
+                f"errors of {sc.get('rows')}"
+                + ("" if sc.get("complete", True) else "; incomplete")
+                + ")"
+            )
+        else:
+            agreement = f"not compared ({sc.get('no_model_answer')} rows with no model answer)"
+        rows.insert(3, ["Spot-check agreement (people vs. model)", agreement])
     bar_failed = (
         f.warn(
             f"Spot-check failed the bar: {sc.get('errors')} of {sc.get('rows')} "
@@ -907,7 +905,7 @@ def _calibration_block(f, cal):
             + f.warn(
                 "Certificate inactive: the review is incomplete, "
                 f"{prog.get('remaining', '?')} of {prog.get('rows', '?')} review rows not "
-                f"answered yet ({sc.get('not_returned')} of {sc.get('rows')} spot-check rows). "
+                "answered yet. "
                 "Do not state the certified figure until the review is finished. Finish "
                 "the same review and fold the complete export"
                 + (f" by {expires}" if expires else "")

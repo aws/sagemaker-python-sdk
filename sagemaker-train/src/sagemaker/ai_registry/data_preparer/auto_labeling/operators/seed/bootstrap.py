@@ -1118,16 +1118,19 @@ _CLOSED_TEXT = {
 }
 
 
-def _remaining_text(report: Mapping[str, Any], sc: Mapping[str, Any]) -> str:
-    """How much of the review is left: the review rows, and the spot-check rows among them."""
+def _remaining_text(report: Mapping[str, Any]) -> str:
+    """How much of the review is left, in review rows only.
+
+    The spot-check rows are blind. A count of the spot-check rows left, or of their errors
+    so far, changes exactly when a spot-check row is answered, so a reviewer who folds after
+    each answer could pick those rows out. Until the review is complete the message names
+    only the review rows.
+    """
     prog = report.get("review_progress") or {}
     rows, left = prog.get("rows"), prog.get("remaining")
-    head = (
-        f"{left} of {rows} review rows not answered yet"
-        if isinstance(rows, int) and isinstance(left, int)
-        else "review rows not answered yet"
-    )
-    return f"{head} ({sc.get('not_returned')} of {sc.get('rows')} spot-check rows among them)"
+    if isinstance(rows, int) and isinstance(left, int):
+        return f"{left} of {rows} review rows not answered yet"
+    return "review rows not answered yet"
 
 
 def _window_text(report: Mapping[str, Any]) -> str:
@@ -1153,14 +1156,15 @@ def _spot_check_text(  # pylint: disable=too-many-return-statements,too-many-bra
                 else "verdict fails."
             )
         )
+        # No spot-check counts here (see _remaining_text): only the review rows left.
         if sc.get("basis") == BASIS_CALIBRATED:
             return (
-                head + f"REVIEW INCOMPLETE ({_remaining_text(report, sc)}). The certificate is "
-                "inactive, not withdrawn: never state its accuracy figure until the review is "
-                "complete. " + finish + "\n"
+                f"spot-check: REVIEW INCOMPLETE ({_remaining_text(report)}). The certificate "
+                "is inactive, not withdrawn: never state its accuracy figure until the review "
+                "is complete. " + finish + "\n"
             )
         return (
-            head + f"REVIEW INCOMPLETE ({_remaining_text(report, sc)}); no verdict yet. {finish}\n"
+            f"spot-check: REVIEW INCOMPLETE ({_remaining_text(report)}); no verdict yet. {finish}\n"
         )
     if sc.get("basis") == BASIS_CALIBRATED:
         if report["spot_check_failed"]:

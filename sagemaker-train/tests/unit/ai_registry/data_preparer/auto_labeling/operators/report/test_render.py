@@ -176,7 +176,10 @@ def test_an_incomplete_review_leaves_the_certificate_inactive(job_proj):
     _fold(job_proj, not_returned=20)
     md = _md(job_proj)
     assert "Certificate inactive: the review is incomplete, 159 of 179 review rows" in md
-    assert "20 of 29 spot-check rows" in md and "by 2026-12-31T10:00:00Z" in md
+    assert "by 2026-12-31T10:00:00Z" in md
+    # the spot-check rows are blind: no spot-check count or error count until it is finished
+    assert "20 of 29" not in md and "spot-check rows" not in md.split("Certificate inactive")[1]
+    assert "pending: the review is not finished" in md and "errors of 29" not in md
     assert "Certified by the job" not in md and "Certificate withdrawn" not in md
     assert "92.0% (95% one-sided, Clopper-Pearson, " not in md or "inactive until the review" in md
     assert "inactive until the review is finished: do not state it" in md

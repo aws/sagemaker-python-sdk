@@ -136,8 +136,9 @@ class TestIncompleteReview:
         )
         assert rep["certificate_withdrawn"] is False and rep["certificate_active"] is False
         msg = B.spot_check_message(rep)
-        assert "REVIEW INCOMPLETE (46 of 56 review rows not answered yet" in msg
-        assert "15 of 19 spot-check rows among them" in msg
+        assert "REVIEW INCOMPLETE (46 of 56 review rows not answered yet)" in msg
+        # blind: neither the spot-check rows left nor their errors so far are named
+        assert "15 of 19" not in msg and "1 of 19" not in msg and "spot-check errors" not in msg
         assert "inactive, not withdrawn" in msg
         # the same review, finished later
         full = [{"id": f"c{i}", "gt_label": "pos"} for i in range(19)] + labels[4:]
