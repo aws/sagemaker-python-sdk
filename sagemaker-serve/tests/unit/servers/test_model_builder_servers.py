@@ -1629,6 +1629,28 @@ class TestBuildForJumpStart(unittest.TestCase):
 
         mock_create.assert_called_once()
 
+    @patch("sagemaker.core.jumpstart.factory.utils.get_init_kwargs")
+    @patch.object(MockModelBuilderServers, "_prepare_for_mode")
+    @patch.object(MockModelBuilderServers, "_create_model")
+    def test_build_without_an_image(self, mock_create, mock_prepare, mock_init):
+        """No image raises a ValueError naming model, instance type and config; image_uri works."""
+        mock_init.return_value = Mock(
+            image_uri=None, env={}, instance_type="ml.g7.12xlarge", config_name="lmi"
+        )
+        self.builder.mode = Mode.SAGEMAKER_ENDPOINT
+        self.builder.image_uri = None
+
+        with self.assertRaisesRegex(
+            ValueError, "'huggingface-llm-falcon-7b'.*'ml.g7.12xlarge'.*'lmi'"
+        ):
+            self.builder._build_for_jumpstart()
+        mock_create.assert_not_called()
+
+        self.builder.image_uri = "custom-image:1"
+        self.builder._build_for_jumpstart()
+        self.assertEqual(mock_init.call_args[1]["image_uri"], "custom-image:1")
+        mock_create.assert_called_once()
+
 
 class TestJumpStartAdditionalModelDataSourcesUserFlow(unittest.TestCase):
     """End-to-end tests for additional model data sources, asserting the
