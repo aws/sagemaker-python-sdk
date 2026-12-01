@@ -72,6 +72,7 @@ from sagemaker.train.configs import (
     InfraCheckConfig,
     RemoteDebugConfig,
     SessionChainingConfig,
+    DetailedObservabilityConfig,
     InputData,
     MetricDefinition,
 )
@@ -330,6 +331,9 @@ class ModelTrainer(BaseModel):
     _infra_check_config: Optional[InfraCheckConfig] = PrivateAttr(default=None)
     _session_chaining_config: Optional[SessionChainingConfig] = PrivateAttr(default=None)
     _remote_debug_config: Optional[RemoteDebugConfig] = PrivateAttr(default=None)
+    _detailed_observability_config: Optional[DetailedObservabilityConfig] = PrivateAttr(
+        default=None
+    )
     _metric_definitions: Optional[List[MetricDefinition]] = PrivateAttr(default=None)
 
     _is_nova_recipe: Optional[bool] = PrivateAttr(default=None)
@@ -944,6 +948,9 @@ class ModelTrainer(BaseModel):
         if self.model_package_config:
             training_request["model_package_config"] = self.model_package_config
 
+        if self._detailed_observability_config is not None:
+            training_request["detailed_observability_config"] = self._detailed_observability_config
+
         if boto3 or isinstance(self.sagemaker_session, PipelineSession):
             # Keep training_job_name in the request. The TrainingStep strips it via
             # trim_request_dict, which drops it by default but preserves the base_job_name
@@ -972,6 +979,7 @@ class ModelTrainer(BaseModel):
             ("distributed", TelemetryParamType.ATTR_EXISTS),
             ("source_code", TelemetryParamType.ATTR_EXISTS),
             ("checkpoint_config", TelemetryParamType.ATTR_EXISTS),
+            ("_detailed_observability_config", TelemetryParamType.ATTR_EXISTS),
         ],
     )
     @runnable_by_pipeline
@@ -1015,6 +1023,16 @@ class ModelTrainer(BaseModel):
                 ``latest_local_training_result``). ``None`` for a ``dry_run`` and a
                 ``PipelineSession`` capture (the step runs the job later).
         """
+        # Checked before the request is built, so that dry_run reports it and nothing is staged.
+        if (
+            self.training_mode == Mode.LOCAL_CONTAINER
+            and self._detailed_observability_config is not None
+        ):
+            raise ValueError(
+                "Local mode training does not support 'detailed_observability_config'. "
+                "Remove with_detailed_observability_config() to train in local mode."
+            )
+
         training_request = self._create_training_job_args(input_data_config=input_data_config)
 
         job_name = training_request.get("training_job_name")
@@ -2114,6 +2132,36 @@ class ModelTrainer(BaseModel):
         self._remote_debug_config = remote_debug_config or RemoteDebugConfig(
             enable_remote_debug=True
         )
+        return self
+
+    def with_detailed_observability_config(
+        self, detailed_observability_config: DetailedObservabilityConfig
+    ) -> "ModelTrainer":  # noqa: D412
+        """Set the detailed observability configuration for the training job.
+
+        Example:
+
+        .. code:: python
+
+            from sagemaker.train import ModelTrainer
+            from sagemaker.core.training.configs import DetailedObservabilityConfig, HostMetrics
+
+            detailed_observability_config = DetailedObservabilityConfig(
+                host_metrics=HostMetrics(metric_level="BASIC")
+            )
+
+            model_trainer = ModelTrainer(
+                ...
+            ).with_detailed_observability_config(detailed_observability_config)
+
+        Args:
+            detailed_observability_config (DetailedObservabilityConfig):
+                The detailed observability configuration for the training job. A metric group
+                that it doesn't specify is disabled. See
+                :class:`~sagemaker.core.shapes.DetailedObservabilityConfig` for the metric
+                groups and their levels.
+        """
+        self._detailed_observability_config = detailed_observability_config
         return self
 
     def with_checkpoint_config(

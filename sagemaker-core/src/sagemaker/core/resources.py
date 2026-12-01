@@ -32932,6 +32932,7 @@ class TrainingJob(Base):
         mlflow_details:  The MLflow details of this job.
         progress_info:  The Serverless training job progress information.
         output_model_package_arn:  The Amazon Resource Name (ARN) of the output model package containing model weights or checkpoints.
+        detailed_observability_config: The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
 
     """
 
@@ -32985,6 +32986,7 @@ class TrainingJob(Base):
     mlflow_details: Optional[MlflowDetails] = Unassigned()
     progress_info: Optional[TrainingProgressInfo] = Unassigned()
     output_model_package_arn: Optional[StrPipeVar] = Unassigned()
+    detailed_observability_config: Optional[DetailedObservabilityConfig] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -33064,6 +33066,7 @@ class TrainingJob(Base):
         serverless_job_config: Optional[ServerlessJobConfig] = Unassigned(),
         mlflow_config: Optional[MlflowConfig] = Unassigned(),
         model_package_config: Optional[ModelPackageConfig] = Unassigned(),
+        detailed_observability_config: Optional[DetailedObservabilityConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["TrainingJob"]:
@@ -33099,6 +33102,7 @@ class TrainingJob(Base):
             serverless_job_config:  The configuration for serverless training jobs.
             mlflow_config:  The MLflow configuration using SageMaker managed MLflow.
             model_package_config:  The configuration for the model package.
+            detailed_observability_config: The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
             session: Boto3 session.
             region: Region name.
 
@@ -33157,6 +33161,7 @@ class TrainingJob(Base):
             "ServerlessJobConfig": serverless_job_config,
             "MlflowConfig": mlflow_config,
             "ModelPackageConfig": model_package_config,
+            "DetailedObservabilityConfig": detailed_observability_config,
         }
 
         operation_input_args = Base.populate_chained_attributes(

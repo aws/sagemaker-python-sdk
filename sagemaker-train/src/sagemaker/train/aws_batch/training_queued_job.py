@@ -318,6 +318,12 @@ def _construct_model_trainer_from_training_job_name(training_job_name: str) -> M
     # Step 3: Create ModelTrainer
     model_trainer = ModelTrainer(**init_params)
 
+    # Add detailed observability config if present (it is not a constructor argument)
+    if training_job.detailed_observability_config and not isinstance(
+        training_job.detailed_observability_config, Unassigned
+    ):
+        model_trainer.with_detailed_observability_config(training_job.detailed_observability_config)
+
     # Step 4: Set _latest_training_job
     model_trainer._latest_training_job = training_job
 

@@ -29,6 +29,7 @@ def mock_model_trainer():
     trainer.hyperparameters = {"learning_rate": 0.1}
     trainer.training_image = "123456789.dkr.ecr.us-west-2.amazonaws.com/sagemaker-training:latest"
     trainer.training_input_mode = "File"
+    trainer._detailed_observability_config = None
     return trainer
 
 
