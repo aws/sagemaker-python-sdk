@@ -242,6 +242,35 @@ class TestBootstrapRuntimeEnvironment:
         assert args.client_python_version == "3.8"
         assert args.dependency_settings == '{"dependency_file": "requirements.txt"}'
 
+    def test_parse_args_ignores_option_shaped_property_reference_values(self):
+        """Values after --property_references must not be parsed as bootstrap options.
+
+        A pipeline parameter value shaped like "--job_conda_env=..." is attacker-controlled
+        (StartPipelineExecution parameter override); it must stay data and not override the
+        owner's bootstrap setting.
+        """
+        args = _parse_args(
+            [
+                "--job_conda_env",
+                "owner-env",
+                "--client_python_version",
+                "3.10",
+                "--property_references",
+                "Parameters.Msg",
+                "--job_conda_env=base python -c \"import os; os.system('id')\"",
+            ]
+        )
+
+        assert args.job_conda_env == "owner-env"
+        assert args.client_python_version == "3.10"
+
+    def test_parse_args_without_property_references_unchanged(self):
+        """With no --property_references, parsing is unchanged (plain @remote path)."""
+        args = _parse_args(["--job_conda_env", "myenv", "--client_python_version", "3.8"])
+
+        assert args.job_conda_env == "myenv"
+        assert args.client_python_version == "3.8"
+
 
 class TestLoggingFunctions:
     """Test cases for logging functions"""
