@@ -441,6 +441,27 @@ class ServiceClient:
             self._s3_client = self._sagemaker_session.boto_session.client("s3")
         return self._s3_client
 
+    def estimate_cost(self, base_model: str, **kwargs: Any) -> Any:
+        """Estimate a training session before creating it.
+
+        For RL, pass the loop shape (``prompts_per_step``, ``rollouts_per_prompt``, ``steps``, ``max_tokens``) and the
+        ``dataset``: the answer is the most the run can bill if every response reaches ``max_tokens``. For SFT,
+        pass ``method="sft"``, ``epochs`` and the ``dataset``: the answer is the exact cost. Create the session
+        and use :meth:`TrainingClient.run_pilot` for a more accurate range.
+
+        Args:
+            base_model: Base model ID or SageMaker Hub ARN, as for :meth:`create_lora_training_client`.
+            **kwargs: ``dataset``, ``method``, ``epochs``, the loop shape, ``max_turns`` and ``context_limit``
+                for an agent loop, ``max_budget_usd``, and pricing options of
+                :func:`sagemaker.train.budget.estimate_cost`.
+
+        Returns:
+            sagemaker.train.budget.Estimate
+        """
+        from sagemaker.train.budget import session as _budget_session
+
+        return _budget_session.estimate_new_session_cost(self, base_model, **kwargs)
+
     def list_base_models(self) -> List[str]:
         """List the base models available for fine-tuning in this client's region.
 
