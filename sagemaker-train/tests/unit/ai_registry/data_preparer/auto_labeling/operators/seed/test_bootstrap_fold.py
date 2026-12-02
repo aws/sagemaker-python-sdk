@@ -139,6 +139,9 @@ class TestIncompleteReview:
         assert "REVIEW INCOMPLETE (46 of 56 review rows not answered yet)" in msg
         # blind: neither the spot-check rows left nor their errors so far are named
         assert "15 of 19" not in msg and "1 of 19" not in msg and "spot-check errors" not in msg
+        # nor the spot-check conflict count, which also moves as spot-check rows come back
+        conflicted = dict(rep, spot_check=dict(rep["spot_check"], conflicts=2))
+        assert "conflicting" not in B.spot_check_message(conflicted)
         assert "inactive, not withdrawn" in msg
         # the same review, finished later
         full = [{"id": f"c{i}", "gt_label": "pos"} for i in range(19)] + labels[4:]

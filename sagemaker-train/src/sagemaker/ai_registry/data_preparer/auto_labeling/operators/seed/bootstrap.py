@@ -1086,6 +1086,10 @@ def spot_check_message(report: Mapping[str, Any]) -> str:
         The message, ending in a newline.
     """
     sc = report["spot_check"]
+    if sc.get("status") == SPOT_CHECK_INCOMPLETE:
+        # Blind until the review is complete: the spot-check conflict count, like the
+        # error count, changes when a spot-check row is answered (see _remaining_text).
+        return _spot_check_text(report, sc)
     return (
         _spot_check_text(report, sc).rstrip("\n") + _conflict_note(sc) + _no_answer_note(sc) + "\n"
     )
