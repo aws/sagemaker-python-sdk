@@ -18,8 +18,8 @@ from sagemaker.core.telemetry.telemetry_logging import FEATURE_TO_CODE, _failure
 
 
 def test_hyperparameter_optimization_feature_code():
-    assert Feature.HYPERPARAMETER_OPTIMIZATION.value == 25
-    assert FEATURE_TO_CODE[str(Feature.HYPERPARAMETER_OPTIMIZATION)] == 25
+    assert Feature.HYPERPARAMETER_OPTIMIZATION.value == 26
+    assert FEATURE_TO_CODE[str(Feature.HYPERPARAMETER_OPTIMIZATION)] == 26
 
 
 def test_hyperparameter_optimization_run_resource_arn():
