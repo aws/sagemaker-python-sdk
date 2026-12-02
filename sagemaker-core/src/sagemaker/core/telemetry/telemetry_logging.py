@@ -100,7 +100,7 @@ FEATURE_TO_CODE = {
     str(Feature.INFERENCE_RECOMMENDER): 21,
     str(Feature.DATA_PREPARATION): 22,
     str(Feature.PROMPT_OPTIMIZATION): 24,
-    str(Feature.HYPERPARAMETER_OPTIMIZATION): 25,
+    str(Feature.HYPERPARAMETER_OPTIMIZATION): 26,
 }
 
 # Features whose exception messages can carry customer data (for prompt
