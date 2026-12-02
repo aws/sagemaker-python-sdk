@@ -15,6 +15,8 @@
 from __future__ import absolute_import
 
 import importlib
+from types import SimpleNamespace
+
 import pytest
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
@@ -333,3 +335,88 @@ class TestDefaultsMatchThePriorDecision:
         d = ss.select(doc, **kw)
         assert (d.ship, d.reason, d.selection_mode) == (ship, reason, "gold-gate")
         assert len(d.warnings) == n_warnings
+
+
+def _doc_dev(initial_val, initial_dev, iter_val, iter_dev):
+    return {
+        "initial": {"spec": "work/labeling_spec_iter_0.md", "val": initial_val, "dev": initial_dev},
+        "iters": [{"spec": "work/labeling_spec_iter_1.md", "val": iter_val, "dev": iter_dev}],
+    }
+
+
+class TestDevGuard:
+    """require_dev_gain is off by default and, on, confirms a val win on dev."""
+
+    def test_off_by_default_ships_the_val_winner(self):
+        # Val gain, but dev did NOT improve: default (guard off) still ships refined.
+        d = ss.select(_doc_dev(0.60, 0.80, 0.90, 0.80), min_gain=0.02)
+        assert d.ship == "refined" and d.selection_mode == "gold-gate"
+
+    def test_guard_ships_initial_when_dev_does_not_confirm(self):
+        d = ss.select(_doc_dev(0.60, 0.80, 0.90, 0.80), min_gain=0.02, require_dev_gain=True)
+        assert d.ship == "initial" and d.selection_mode == "gold-gate+dev-guard"
+        assert "dev did not confirm" in d.reason and d.best_refined_val == 0.90
+
+    def test_guard_ships_refined_when_dev_confirms(self):
+        d = ss.select(_doc_dev(0.60, 0.60, 0.90, 0.90), min_gain=0.02, require_dev_gain=True)
+        assert d.ship == "refined" and d.selection_mode == "gold-gate+dev-guard"
+
+    def test_guard_warns_and_keeps_val_decision_when_dev_missing(self):
+        d = ss.select(_doc(0.60, 0.90), min_gain=0.02, require_dev_gain=True)
+        assert d.ship == "refined" and any("dev gain unchecked" in w for w in d.warnings)
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), True])
+    def test_non_finite_dev_does_not_pass_the_guard(self, bad):
+        d = ss.select(_pair_doc(0.70, 0.75, 0.70, bad), require_dev_gain=True)
+        assert d.ship == "refined" and d.selection_mode == "gold-gate"
+        assert any("dev gain unchecked" in w for w in d.warnings)
+
+    def test_guard_keeps_the_per_type_rejected_record(self):
+        doc = {
+            "initial": {
+                "spec": "s0.md",
+                "val": 0.70,
+                "dev": 0.7,
+                "breakdown": {"a": 0.9, "b": 0.5},
+            },
+            "iters": [
+                {"spec": "s1.md", "val": 0.80, "dev": 0.6, "breakdown": {"a": 0.5, "b": 0.9}},
+                {"spec": "s2.md", "val": 0.75, "dev": 0.6, "breakdown": {"a": 0.9, "b": 0.6}},
+            ],
+        }
+        d = ss.select(doc, per_type_tol=0.05, require_dev_gain=True)
+        assert d.ship == "initial" and d.selection_mode == "gold-gate+dev-guard"
+        assert [r["spec"] for r in d.per_type_rejected] == ["s1.md"]
+
+    def test_guard_never_flips_an_initial_decision(self):
+        d = ss.select(_pair_doc(0.70, 0.71, 0.5, 0.9), require_dev_gain=True)
+        assert d.ship == "initial" and d.selection_mode == "gold-gate"
+
+    def test_dev_gain_uses_the_same_float_compare_as_val(self):
+        # 0.57 - 0.55 is 0.01999... in float, under min_gain 0.02: the guard ships initial,
+        # the same raw compare the val floor makes on 0.55 to 0.57.
+        d = ss.select(_doc_dev(0.70, 0.55, 0.80, 0.57), min_gain=0.02, require_dev_gain=True)
+        assert d.ship == "initial" and d.selection_mode == "gold-gate+dev-guard"
+        assert ss.select(_doc(0.55, 0.57), min_gain=0.02).ship == "initial"
+
+    def test_select_labeling_spec_passes_each_rounds_dev_score(self, tmp_path):
+        # Before, the list path wrote no ``dev``, so the guard never ran.
+        # Val 0.60 -> 0.70, dev 0.80 -> 0.60: the guard ships initial.
+        (tmp_path / "work").mkdir()
+        rounds = []
+        for i, (val, dev) in enumerate([(0.60, 0.80), (0.70, 0.60)]):
+            spec = tmp_path / "work" / f"labeling_spec_iter_{i}.md"
+            spec.write_text(f"spec {i}\n")
+            rounds.append(
+                SimpleNamespace(
+                    spec=str(spec),
+                    val_accuracy=val,
+                    val_macro_f1=None,
+                    val=SimpleNamespace(breakdown=None),
+                    dev=SimpleNamespace(accuracy=dev),
+                )
+            )
+        d = ss.select_labeling_spec(str(tmp_path), rounds, require_dev_gain=True)
+        assert d.ship == "initial" and d.selection_mode == "gold-gate+dev-guard"
+        assert "dev did not confirm" in d.reason
+        assert (tmp_path / "labeling_spec.md").read_text() == "spec 0\n"

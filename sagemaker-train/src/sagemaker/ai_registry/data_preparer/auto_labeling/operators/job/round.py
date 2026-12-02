@@ -2832,6 +2832,7 @@ class RefinementRounds:
                 "val": r.val_accuracy,
                 "val_macro_f1": r.val_macro_f1,
                 "breakdown": r.val.breakdown or None,
+                "dev": r.dev.accuracy if r.dev is not None else None,
             }
             for r in self.rounds
         ]
