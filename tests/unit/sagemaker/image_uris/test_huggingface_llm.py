@@ -27,6 +27,8 @@ TEI_VERSIONS_MAPPING = {
         "1.7.0": "2.0.1-tei1.7.0-gpu-py310-cu122-ubuntu22.04",
         "1.8.0": "2.0.1-tei1.8.0-gpu-py310-cu122-ubuntu22.04",
         "1.8.2": "2.0.1-tei1.8.2-gpu-py310-cu122-ubuntu22.04",
+        "1.9.3": "2.0.1-tei1.9.3-gpu-py310-cu129-ubuntu24.04",
+        "1.9.4": "2.0.1-tei1.9.4-gpu-py310-cu129-ubuntu24.04",
     },
     "cpu": {
         "1.2.3": "2.0.1-tei1.2.3-cpu-py310-ubuntu22.04",
@@ -35,6 +37,8 @@ TEI_VERSIONS_MAPPING = {
         "1.7.0": "2.0.1-tei1.7.0-cpu-py310-ubuntu22.04",
         "1.8.0": "2.0.1-tei1.8.0-cpu-py310-ubuntu22.04",
         "1.8.2": "2.0.1-tei1.8.2-cpu-py310-ubuntu22.04",
+        "1.9.3": "2.0.1-tei1.9.3-cpu-py310-ubuntu24.04",
+        "1.9.4": "2.0.1-tei1.9.4-cpu-py310-ubuntu24.04",
     },
 }
 HF_VLLM_VERSIONS_MAPPING = {
