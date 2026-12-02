@@ -988,6 +988,79 @@ def _juror_response_block(f, project):
     return body
 
 
+def _deliverable_run(project, output):
+    """The newest labeling run whose output is ``output`` at the project root, or None."""
+    want = os.path.normpath(os.path.join(os.path.abspath(project), output))
+    for m in _job_manifests(project):
+        out = m.get("output") if isinstance(m, dict) else None
+        if out and os.path.normpath(os.path.join(os.path.abspath(project), str(out))) == want:
+            return m
+    return None
+
+
+def _tokens(x):
+    """A token count with thousands separators, or a dash for a missing or non-integer one."""
+    return f"{x:,}" if isinstance(x, int) and not isinstance(x, bool) else DASH
+
+
+# The token_usage_report.json counts the report shows, in column order.
+_TOKEN_COLUMNS = (
+    ("Input", "input_tokens"),
+    ("Output", "output_tokens"),
+    ("Cache read", "cache_read_input_tokens"),
+    ("Cache write", "cache_write_input_tokens"),
+)
+
+
+def _token_usage_block(f, project):
+    """The corpus run's Bedrock tokens, from the job entries of its run-log record.
+
+    Each job card carries the job's ``token_usage_report.json``: ``tokens`` (the
+    ``aggregate``), ``per_model`` and ``token_usage_report`` (its S3 URI). One table per
+    job, a row per model and a row for all models, then the total. Empty when the run log
+    holds no record of the corpus run; a job card with no ``tokens`` says so.
+    """
+    run = _deliverable_run(project, CORPUS_OUTPUT)
+    jobs = [j for j in (run or {}).get("jobs") or [] if isinstance(j, dict)]
+    if not jobs:
+        return ""
+    body = ""
+    for job in jobs:
+        name = job.get("job_name") or job.get("arn") or "the labeling job"
+        agg = job.get("tokens")
+        if not isinstance(agg, dict):
+            body += f.p(
+                f"The run log records no Bedrock tokens for the labeling job `{name}`: the "
+                "job wrote no readable `token_usage_report.json`, or an SDK that did not "
+                "read it recorded the run."
+            )
+            continue
+        body += f.p(
+            f"Bedrock tokens the labeling job `{name}` used, from its "
+            "`token_usage_report.json`. The service reports tokens, not cost."
+        )
+        rows = [
+            [m.get("model_id"), m.get("region")] + [_tokens(m.get(k)) for _, k in _TOKEN_COLUMNS]
+            for m in job.get("per_model") or []
+            if isinstance(m, dict)
+        ]
+        rows.append(["All models", ""] + [_tokens(agg.get(k)) for _, k in _TOKEN_COLUMNS])
+        body += f.table(["Model", "Region"] + [h for h, _ in _TOKEN_COLUMNS], rows)
+        body += f.p(f"Total: **{_tokens(agg.get('total_tokens'))}** tokens.")
+        uri = job.get("token_usage_report")
+        if uri:
+            body += f.table(
+                ["Source", "Where"],
+                [
+                    [
+                        "Token usage report (S3)",
+                        ("raw", f'<span class="mono">{_esc(uri)}</span>', f"`{_md_escape(uri)}`"),
+                    ]
+                ],
+            )
+    return body
+
+
 def _review_split_counts(project, summary=None):
     """``({split: rows}, total)`` of the review set.
 
@@ -1125,6 +1198,9 @@ def _build_job_sections(f, project, calibration=None):
     if os.path.exists(os.path.join(project, "job_report.html")):
         handoff += f.p("The job's own report: `job_report.html`.")
     sections = [("Performance", perf), ("Review set", review), ("Handoff", handoff)]
+    tokens = _token_usage_block(f, project)
+    if tokens:
+        sections.append(("Bedrock tokens", tokens))
     jury = _juror_response_block(f, project)
     if jury:
         sections.append(("Jury", jury))
