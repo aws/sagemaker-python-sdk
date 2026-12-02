@@ -796,3 +796,196 @@ class TestLabelSetTable:
             rows, task="ner", labels=["PER"], gt_field="gt_entities", invoke=lambda p, m, r: ner
         ).spec
         assert out == ner
+
+
+class TestFenceAndPlaceholders:
+    """induce_spec strips one outer ```fence``` and warns on leftover placeholders."""
+
+    _FENCED = (
+        "```markdown\n"
+        "## Use Case Context\nLabel listings.\n\n"
+        "## Labelling Configuration\n\n### Label Set\n"
+        "| Label | Definition |\n|---|---|\n| AGREE | belongs. |\n| DISAGREE | not. |\n\n"
+        "## Output Schema\n```json\n{}\n```\n"
+        "```"
+    )
+
+    def test_outer_fence_is_stripped_inner_json_kept(self):
+        spec = _induce_cls(self._FENCED)
+        assert spec.startswith("## Use Case Context")
+        assert not spec.rstrip().endswith("```markdown")
+        assert "```json\n{}\n```" in spec  # the inner Output Schema block survives
+        assert [n for n, _ in parse_label_set(spec)] == ["AGREE", "DISAGREE"]
+
+    def test_strip_outer_fence_leaves_an_unfenced_spec_alone(self):
+        assert ind._strip_outer_fence("## Use Case Context\nx\n") == "## Use Case Context\nx\n"
+
+    def test_placeholder_tokens_warn(self):
+        reply = (
+            "## Use Case Context\nExact downstream use is [placeholder]; source [unknown].\n"
+            "### Label Set\n| L | D |\n|---|---|\n| AGREE | belongs. |\n"
+        )
+        res = ind.induce_spec(
+            [{"text": "x", "gt_label": "AGREE"}],
+            task="classification",
+            labels=["AGREE"],
+            text_fields=["text"],
+            invoke=lambda p, m, r: reply,
+        )
+        assert (
+            res.warnings and "[placeholder]" in res.warnings[0] and "[unknown]" in res.warnings[0]
+        )
+
+    def test_no_placeholder_no_warning(self):
+        reply = (
+            "## Use Case Context\nClear.\n### Label Set\n| L | D |\n|---|---|\n| AGREE | ok. |\n"
+        )
+        res = ind.induce_spec(
+            [{"text": "x", "gt_label": "AGREE"}],
+            labels=["AGREE"],
+            text_fields=["text"],
+            invoke=lambda p, m, r: reply,
+        )
+        assert res.warnings == []
+
+    def test_prompt_no_longer_asks_for_placeholders(self):
+        rows = _cls_rows()
+        p = ind.build_induction_prompt(rows, ["a", "b"], "Hint.", ["text"])
+        assert "placeholder" in p.lower()  # it is mentioned, as "rather than ... a placeholder"
+        assert "Use a placeholder where" not in p
+        rp = ind.build_rubric_induction_prompt({1.0: []}, [1.0], "", ["text"], 1, 3)
+        assert "Use a placeholder where" not in rp
+
+    # The body of a spec whose Output Schema json block sits in the middle.
+    _BODY = (
+        "## Use Case Context\nctx\n## Labelling Configuration\n### Label Set\n"
+        "| Label | Definition |\n|---|---|\n| AGREE | yes |\n| DISAGREE | no |\n"
+        '### Output Schema\n```json\n{"label": "AGREE"}\n```\n## Checks\n- last check'
+    )
+
+    @staticmethod
+    def _balanced(text):
+        return sum(1 for ln in text.splitlines() if ln.strip().startswith("```")) % 2 == 0
+
+    @pytest.mark.parametrize("tail", ["\n", "\n\n", "  \n"])
+    def test_whitespace_after_the_closing_fence_is_stripped(self, tail):
+        # A caller-supplied invoke need not .strip(); "```\n" at the end is the norm.
+        spec = _induce_cls("```markdown\n" + self._BODY + "\n```" + tail)
+        assert spec == self._BODY
+
+    @pytest.mark.parametrize("tail", ["", "\n"])
+    def test_crlf_reply_is_stripped(self, tail):
+        spec = _induce_cls(("```markdown\n" + self._BODY + "\n```" + tail).replace("\n", "\r\n"))
+        assert spec.startswith("## Use Case Context") and "\r" not in spec
+        assert [n for n, _ in parse_label_set(spec)] == ["AGREE", "DISAGREE"]
+
+    def test_unclosed_wrapper_keeps_the_inner_json_block_closed(self):
+        # The model opened ```markdown and never closed it; the reply ends with the inner
+        # ```json block's closer, which must not be read as the wrapper's.
+        reply = "```markdown\n## Use Case Context\nctx\n### Output Schema\n```json\n{}\n```"
+        spec = _induce_cls(reply)
+        assert spec == "## Use Case Context\nctx\n### Output Schema\n```json\n{}\n```"
+        assert self._balanced(spec)
+
+    def test_unclosed_wrapper_without_any_closer(self):
+        assert ind._strip_outer_fence("```markdown\n## A\nx\n") == "## A\nx\n"
+
+    def test_leading_example_block_is_not_a_wrapper(self):
+        # Starts with an example block and ends with prose: no wrapper.
+        reply = "```text\nexample row\n```\n" + self._BODY
+        assert _induce_cls(reply) == reply
+
+    def test_leading_example_block_and_trailing_json_block_are_not_a_wrapper(self):
+        # The first block closes before the last line, so the last fence closes the json
+        # block, not a wrapper.
+        reply = "```text\nexample row\n```\n## Use Case Context\nctx\n```json\n{}\n```"
+        assert ind._strip_outer_fence(reply) == reply
+
+    def test_ordinal_branch_strips_and_warns(self):
+        rows = [{"text": "a", "gt_score": 1}, {"text": "b", "gt_score": 5}]
+        out = ind.induce_spec(
+            rows,
+            task="ordinal",
+            gt_field="gt_score",
+            text_fields=["text"],
+            score_min=1,
+            score_max=5,
+            invoke=lambda p, m, r: "```markdown\n## Use Case Context\n[unknown]\n```",
+        )
+        assert out.spec.startswith("## Use Case Context") and out.warnings
+
+    def test_placeholder_match_is_case_insensitive_in_unicode_text(self):
+        reply = self._BODY + "\nTarget: [Placeholder] f\u00fcr [TBD], \u672a\u77e5 [unspecified]\n"
+        res = ind.induce_spec(
+            [{"text": "x", "gt_label": "AGREE"}],
+            labels=["AGREE", "DISAGREE"],
+            text_fields=["text"],
+            invoke=lambda p, m, r: reply,
+        )
+        assert any(
+            "[placeholder]" in w and "[tbd]" in w and "[unspecified]" in w for w in res.warnings
+        )
+
+
+class TestFenceWalk:
+    """The fence walk on replies wrapped in a fence that also hold inner code blocks."""
+
+    def test_wrapper_with_bare_inner_code_block(self):
+        # An explicit ```markdown wrapper around a spec with a bare ``` example block.
+        reply = "```markdown\n## Use Case Context\nctx\n```\nexample\n```\n## Rules\n- r\n```\n"
+        out = ind._strip_outer_fence(reply)
+        assert out == "## Use Case Context\nctx\n```\nexample\n```\n## Rules\n- r"
+
+    def test_wrapper_with_two_bare_inner_blocks(self):
+        reply = "```markdown\n## A\n```\nx\n```\n## B\n```\ny\n```\n```\n"
+        assert ind._strip_outer_fence(reply) == "## A\n```\nx\n```\n## B\n```\ny\n```"
+
+    def test_wrapper_with_an_info_string_inner_block(self):
+        reply = "```markdown\n## A\n```python\nx\n```\n```\n"
+        assert ind._strip_outer_fence(reply) == "## A\n```python\nx\n```"
+
+    def test_wrapper_whose_inner_bare_block_is_unclosed_keeps_all_text(self):
+        # One bare fence inside: the ```markdown block closes on line 3, so this is not a
+        # whole-reply wrapper and no text may be lost.
+        reply = "```markdown\n## A\n```\nx\n```\n"
+        assert ind._strip_outer_fence(reply) == reply
+
+    def test_bare_wrapper_with_a_bare_inner_block_is_unchanged(self):
+        # Without an explicit markdown/md opener the shape is ambiguous, so it is kept.
+        reply = "```\n## A\n```\nx\n```\n```\n"
+        assert ind._strip_outer_fence(reply) == reply
+
+    def test_four_backtick_md_wrapper_with_a_bare_inner_block(self):
+        reply = "````md\n## A\n```\nx\n```\n````\n"
+        assert ind._strip_outer_fence(reply) == "## A\n```\nx\n```"
+
+    def test_whitespace_only_and_a_lone_opener(self):
+        assert ind._strip_outer_fence("  \n\n") == "  \n\n"
+        assert ind._strip_outer_fence("```md\n") == ""
+
+    def test_md_block_closed_early_then_more_text_is_not_a_wrapper(self):
+        # The fences inside do not pair up (a bare block, then a json opener), so the
+        # first ```md block is a block, not a wrapper.
+        reply = "```md\n## A\n```\n## B\n```json\n{}\n```\n"
+        assert ind._strip_outer_fence(reply) == reply
+
+    def test_four_backtick_wrapper(self):
+        reply = "````markdown\n## Ctx\n```json\n{}\n```\n````\n"
+        assert ind._strip_outer_fence(reply) == "## Ctx\n```json\n{}\n```"
+
+    def test_unclosed_bare_wrapper_with_json_tail(self):
+        reply = "```\n## Ctx\n### Output Schema\n```json\n{}\n```"
+        out = ind._strip_outer_fence(reply)
+        assert out == "## Ctx\n### Output Schema\n```json\n{}\n```", out
+
+    def test_leading_example_block_not_stripped(self):
+        reply = "```text\nexample\n```\n## Ctx\n```json\n{}\n```"
+        assert ind._strip_outer_fence(reply) == reply
+
+    def test_crlf_wrapper(self):
+        reply = "```markdown\r\n## Ctx\r\n- a\r\n```\r\n"
+        assert ind._strip_outer_fence(reply) == "## Ctx\r\n- a"
+
+    def test_empty_and_none(self):
+        assert ind._strip_outer_fence("") == ""
+        assert ind._strip_outer_fence(None) is None

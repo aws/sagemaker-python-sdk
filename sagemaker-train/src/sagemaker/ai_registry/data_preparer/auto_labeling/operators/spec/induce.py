@@ -127,6 +127,96 @@ _LABEL_BULLET = re.compile(
     r"^\s*[-*+]\s+(?P<name>\S(?:.*?\S)??)\s*(?::|\s[\u2013\u2014-]\s)\s*(?P<definition>.*)$"
 )
 
+# A fence line: three or more backticks, then an optional info string (```json).
+# A reply the model wrapped in one outer ```lang ... ``` fence keeps working, since the
+# job's parsers read headings inside a fence, but the fence (and the inner ```json
+# Output Schema block) is noise in every labeler prompt and in the delivered spec.
+_FENCE_LINE = re.compile(r"^[ \t]*`{3,}[ \t]*(?P<info>[^`\s]*)")
+# The info strings of a wrapper the model may open and never close.
+_WRAPPER_INFO = ("", "markdown", "md")
+# Literal placeholder tokens the induction prompt used to ask for; they land in the
+# spec's context sections and, when the induced spec ships, in the delivered spec.
+_PLACEHOLDER = re.compile(r"\[(?:placeholder|unknown|unspecified|tbd)\]", re.IGNORECASE)
+
+
+def _fences_pair_up(lines):
+    """Whether the fence lines in ``lines`` close every block they open, in order.
+
+    The same rule as :func:`_strip_outer_fence`: a fence with an info string opens a
+    block, and a bare fence closes the innermost open block or opens one when none is.
+    """
+    depth = 0
+    for line in lines:
+        fence = _FENCE_LINE.match(line)
+        if fence:
+            depth += 1 if fence.group("info") or depth == 0 else -1
+    return depth == 0
+
+
+def _strip_outer_fence(spec):
+    """Return ``spec`` with one wrapping ```lang ... ``` fence removed; inner blocks kept.
+
+    The fence lines are walked in order. A fence with an info string (```json) opens a
+    block; a bare fence closes the innermost open block, or opens one when none is open.
+    The reply is unwrapped only when its first non-blank line opens a block that closes
+    on its last non-blank line, so an Output Schema's inner ```json block is kept and a
+    leading example block is not mistaken for a wrapper. Whitespace (a trailing newline
+    or CRLF) may follow the closing fence. An explicit ```markdown or ```md opener closed
+    by a bare fence on the last non-blank line is a wrapper even when the spec inside it
+    has a bare ``` code block, provided the fences inside pair up as blocks on their
+    own. When the first block never closes and it opened as ```markdown, ```md or a bare
+    fence, the model opened a wrapper and did not close it: only that opening line is
+    dropped, so the inner blocks stay balanced. Anything else is returned unchanged.
+    """
+    lines = (spec or "").splitlines(keepends=True)
+    filled = [i for i, line in enumerate(lines) if line.strip()]
+    opener = _FENCE_LINE.match(lines[filled[0]]) if filled else None
+    if not opener:
+        return spec
+    first, last = filled[0], filled[-1]
+    closer = _FENCE_LINE.match(lines[last])
+    if (
+        last != first
+        and opener.group("info").lower() in ("markdown", "md")
+        and closer
+        and not closer.group("info")
+        and _fences_pair_up(lines[first + 1 : last])
+    ):
+        # An explicit ```markdown / ```md wrapper closed by a bare fence on the last line,
+        # with the fences inside pairing up: a wrapper even when an inner block is bare.
+        return re.sub(r"\r?\n\Z", "", "".join(lines[first + 1 : last]))
+    depth = 0
+    for i in range(first, last + 1):
+        fence = _FENCE_LINE.match(lines[i])
+        if not fence:
+            continue
+        depth += 1 if fence.group("info") or depth == 0 else -1
+        if depth == 0:
+            if i != last:
+                return spec  # the first block closed early: it is not a wrapper
+            return re.sub(r"\r?\n\Z", "", "".join(lines[first + 1 : last]))
+    if opener.group("info").lower() in _WRAPPER_INFO:
+        return "".join(lines[first + 1 :])
+    return spec
+
+
+def _placeholder_warnings(spec):
+    """Return a one-item list naming the placeholder tokens left in ``spec``, else ``[]``.
+
+    The tokens are ``[placeholder]``, ``[unknown]``, ``[unspecified]`` and ``[tbd]``.
+
+    These sit in the context sections, not the rules, so they do not fail the job; the
+    warning lets the caller resolve them before the spec is delivered.
+    """
+    found = sorted({m.group(0).lower() for m in _PLACEHOLDER.finditer(spec or "")})
+    if not found:
+        return []
+    return [
+        "induce_spec WARNING: the spec still has placeholder token(s) "
+        + ", ".join(found)
+        + "; fill these context details (or delete the clause) before delivering the spec"
+    ]
+
 
 def _bullet_definition(raw_name, definition):
     """A Label Set bullet's definition, with the name's bold or italic marks removed.
@@ -265,15 +355,17 @@ directly above it - never leave a `###` section between two `##` sections withou
 its parent):
 1. `## Use Case Context` - one or two lines describing the labeling task from the \
 task description above: what data is being labeled and how the labels will be used \
-(e.g. fine-tuning, evaluation, analytics). Use a placeholder where a detail is unknown.
+(e.g. fine-tuning, evaluation, analytics). Omit a detail you do not know rather than \
+writing a placeholder.
 2. `## Quality Standards` - one or two lines of high-level quality criteria (e.g. \
 label accuracy, consistency across similar inputs, coverage of the confusable pairs \
 below). Keep it brief.
 3. `## Input Data` - one line describing the corpus being labeled (input field, \
-domain) from the task description; use a placeholder where a detail is unknown.
+domain) from the task description; omit a detail you do not know rather than writing \
+a placeholder.
 4. `### Labelled Seed` (nested under `## Input Data`) - one line noting the labeled \
-seed these rules were induced from (ground-truth field, approximate size); use a \
-placeholder where unknown.
+seed these rules were induced from (ground-truth field, approximate size); omit a \
+detail you do not know rather than writing a placeholder.
 5. `## Labelling Configuration` - the parent section holding the label set and rules \
 below; no prose of its own is required.
 6. `### Label Set` (nested under `## Labelling Configuration`) - restate the label \
@@ -389,7 +481,7 @@ Write a markdown labeling spec with EXACTLY these sections, in this order, using
 these exact headers AND heading levels (each `###` section MUST be nested under the \
 `##` section shown directly above it):
 1. `## Use Case Context` - one or two lines on what is being scored and how the \
-scores will be used. Use a placeholder where a detail is unknown.
+scores will be used. Omit a detail you do not know rather than writing a placeholder.
 2. `## Quality Standards` - one or two lines (rank agreement with expert scores, \
 consistent use of the whole scale).
 3. `## Input Data` - one line describing the input field(s) and domain.
@@ -661,7 +753,8 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             task=task,
             gt_key=gt_field,
         )
-        spec = _safe_spec_text(call(prompt, model_id, region))
+        spec = _strip_outer_fence(_safe_spec_text(call(prompt, model_id, region)))
+        notes.extend(_placeholder_warnings(spec))
         summary = {
             "task": task,
             "levels": [format_level(v) for v in anchors],
@@ -709,9 +802,10 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             label_key=gt_field,
             reply_keys_line=reply_keys_line,
         )
-    spec = _safe_spec_text(call(prompt, model_id, region))
+    spec = _strip_outer_fence(_safe_spec_text(call(prompt, model_id, region)))
     if task != "ner":
         spec = _label_set_as_table(spec, labels)
+    notes.extend(_placeholder_warnings(spec))
     summary = {"labels": labels, "induce_rows": len(rows), "chars": len(spec)}
     return InducedSpec(spec=spec, prompt=prompt, summary=summary, warnings=notes)
 
