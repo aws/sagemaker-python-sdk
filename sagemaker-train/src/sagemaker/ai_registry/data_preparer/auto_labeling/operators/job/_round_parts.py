@@ -735,8 +735,11 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
     """The run's record for the run log (:func:`~.run_records.labeling_run_record`).
 
     One ``job`` card (the labeling job: ARN, region, models, S3 paths, the labeled DataSet
-    ARN), the planning run-report contract (``report_s3_paths``, ``run_report``) and the
-    job's summary numbers.
+    ARN, and its Bedrock tokens: ``tokens`` is the ``aggregate`` and ``per_model`` the
+    ``per_model`` list of the job's ``token_usage_report.json``, whose URI is
+    ``token_usage_report``; all three ``None`` when the job wrote no readable report), the
+    planning run-report contract (``report_s3_paths``, ``run_report``) and the job's
+    summary numbers.
     """
     summary = (results or {}).get("summary") or {}
     paths = s3_paths(
@@ -750,6 +753,7 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
         (results or {}).get("artifact_uris") or {},
     )
     models = request.get("models") or []
+    usage = (results or {}).get("token_usage") or {}
     card = {
         "type": "Labeling (scratch)" if scratch else "Labeling",
         "description": (
@@ -764,8 +768,11 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
         "dataset_arn": (results or {}).get("labeled_dataset_arn"),
         "review_dataset_arn": (results or {}).get("review_dataset_arn"),
         "job_name": job.get("job_name"),
-        "tokens": None,
-        "cost_usd": None,
+        # The job's Bedrock tokens, from its token_usage_report.json (None when absent).
+        # The service reports tokens, not dollars, so the card carries no cost.
+        "tokens": usage.get("aggregate"),
+        "per_model": usage.get("per_model"),
+        "token_usage_report": (results or {}).get("token_usage_uri") if usage else None,
         "s3_paths": paths,
     }
     run_report = {
