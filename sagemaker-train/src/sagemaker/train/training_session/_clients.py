@@ -150,16 +150,18 @@ def _runtime_client(
     _, endpoint = _endpoint_overrides()
     session = boto_session or boto3.Session()
     try:
-        return session.client(
-            _RUNTIME_SERVICE_NAME,
-            region_name=resolved_region,
-            endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
-            config=Config(
-                retries={"mode": "standard", "max_attempts": _RUNTIME_RETRIES},
-                max_pool_connections=max_pool_connections,
-                connect_timeout=_CONNECT_TIMEOUT,
-                read_timeout=_READ_TIMEOUT,
-            ),
+        return register_created_by_user_agent(
+            session.client(
+                _RUNTIME_SERVICE_NAME,
+                region_name=resolved_region,
+                endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
+                config=Config(
+                    retries={"mode": "standard", "max_attempts": _RUNTIME_RETRIES},
+                    max_pool_connections=max_pool_connections,
+                    connect_timeout=_CONNECT_TIMEOUT,
+                    read_timeout=_READ_TIMEOUT,
+                ),
+            )
         )
     except UnknownServiceError as error:
         raise RuntimeError(

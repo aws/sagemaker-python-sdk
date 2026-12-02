@@ -10,12 +10,18 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""get_session_from_role's clients carry set_attribution()'s tag on real requests."""
+"""get_session_from_role's Session sends set_attribution()'s tag on real requests.
+
+End to end through the Session that feature-store helpers use. Session also
+registers the hook on clients passed into it, so this checks the path rather than
+any single wrap; test_created_by_user_agent_ratchet.py checks the wraps statically.
+"""
 
 from __future__ import absolute_import
 
 import os
 
+import boto3
 import pytest
 
 from sagemaker.core.telemetry.attribution import (
@@ -40,6 +46,7 @@ def _env(monkeypatch):
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
     yield
     os.environ.pop(_CREATED_BY_ENV_VAR, None)
 

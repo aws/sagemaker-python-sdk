@@ -48,6 +48,9 @@ def _env(monkeypatch):
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+    # Sites call boto3.client(), which caches a default session built from the fake
+    # environment above; restore the original so later tests do not inherit it.
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
     yield
     os.environ.pop(_CREATED_BY_ENV_VAR, None)
 
