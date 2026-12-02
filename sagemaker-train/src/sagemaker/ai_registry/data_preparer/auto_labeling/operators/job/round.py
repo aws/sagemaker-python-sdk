@@ -2207,6 +2207,12 @@ KEEP_RUN_SCOPES = 10
 DEFAULT_GATE = {"classification": 0.85}
 VAL_ROWS_PER_CLASS_FLOOR = 5
 CONFUSED_VAL_ROWS_TO_REFINE = 5
+# With dev_counts, the least dev rows each confused class needs before a refine. The refiner
+# edits from that class's dev failures and confusion pairs; under 5 rows one row moves the
+# class's dev accuracy by 0.2 or more, so a single failure reads as a pattern. 5 is
+# refinement-routing.md's "about 5 rows per class" (VAL_ROWS_PER_CLASS_FLOOR), applied to
+# each confused class's dev rows, not to an average or a sum over classes.
+MIN_ROWS_PER_CONFUSED_CLASS = 5
 # full-loop.md Step 6: a test score this far below the selecting val score is a review flag.
 HELDOUT_REVIEW_TOL = 0.10
 
@@ -2479,29 +2485,92 @@ def _pair(pair):
 
 
 def _val_rows_per_class(val_path, label_field):
+    """Rows per gold class in a split file; a row with no gold (missing or null) is skipped.
+
+    A row with no gold is not a class of the split, so it adds to neither a class's count
+    nor the number of classes the average floor divides by.
+    """
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _rows
 
     counts: Dict[Any, int] = {}
     for row in _rows.read_jsonl(val_path):
         if isinstance(row, dict):
             key = row.get(label_field)
+            if key is None:
+                continue
             counts[key] = counts.get(key, 0) + 1
     return counts
 
 
+def _rows_for(short, split):
+    """``groups_under_floor``'s list as text: ``"1 dev row for a, 3 dev rows for d"``."""
+    return ", ".join(f"{n} {split} row{'' if n == 1 else 's'} for {c}" for c, n in short)
+
+
 def route_refinement(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    val_accuracy, breakdown, confusion_pairs, val_counts, gate, previous_val_accuracy, iteration
+    val_accuracy,
+    breakdown,
+    confusion_pairs,
+    val_counts,
+    gate,
+    previous_val_accuracy,
+    iteration,
+    dev_counts=None,
 ):
     """refinement-routing.md's decision for one round: ``(decision, reason)``.
 
     The val-size floor first (fewer than ``VAL_ROWS_PER_CLASS_FLOOR`` rows per class on
     average: never refine); then accept when val is at the gate and no class is below
-    it; refine when a class is below the gate and the confused classes hold at least
-    ``CONFUSED_VAL_ROWS_TO_REFINE`` val rows between them; surface it when they do not;
-    stop when a refined spec did not improve val.
+    it; stop when a refined spec did not improve val; refine when a class is below the
+    gate and the confused classes hold at least ``CONFUSED_VAL_ROWS_TO_REFINE`` val rows
+    between them, and each confused class holds at least ``VAL_ROWS_PER_CLASS_FLOOR``
+    val rows; surface it when they do not.
+
+    The average floor is the one ``select(val_counts=)`` applies, so whenever this
+    returns ``refine``, ``select`` ranks the specs on the same val counts. The per-class
+    val floor covers only the confused classes (the classes below the gate and both
+    sides of each confusion pair), as the dev floor does, and runs after accept and
+    stop: a thin class that takes no part in the refinement does not block it, and a
+    passing spec accepts. A confused class in ``dev_counts`` but not ``val_counts`` has 0
+    val rows. The short classes are named fewest first.
+
+    When ``dev_counts`` (the dev split's rows per class) is given, a refine is also held
+    back to ``surface`` if the confused classes hold fewer than
+    ``CONFUSED_VAL_ROWS_TO_REFINE`` dev rows between them: the refiner grounds its edits
+    in dev failures and confusion pairs, so too few dev rows in the confused classes is
+    too little evidence to refine from. ``dev_counts=None`` (the default) keeps the prior
+    behavior (no dev-size check). An empty ``dev_counts`` means 0 dev rows, the same as
+    an empty ``val_counts`` here. With ``dev_counts``, each confused class also needs at
+    least ``MIN_ROWS_PER_CONFUSED_CLASS`` dev rows, so one thin class next to large ones
+    does not refine from a single failure; the reason names the short class. A confused
+    label in neither ``val_counts`` nor ``dev_counts`` (a prediction outside the label set)
+    is not a class of the split and is not checked.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+            route_refinement,
+        )
+
+        decision, reason = route_refinement(
+            0.82,  # val accuracy
+            {"billing": 0.70, "other": 0.91},  # val accuracy per class
+            [],  # confusion pairs
+            {"billing": 12, "other": 30},  # val rows per class
+            0.85,  # gate
+            None,  # the previous round's val accuracy
+            1,  # iteration
+            dev_counts={"billing": 20, "other": 40},  # dev rows per class
+        )
+        decision  # "accept", "refine", "surface" or "stop"
     """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec._floor import (
+        groups_under_floor,
+    )
+
     n_classes = max(1, len(val_counts))
     total = sum(val_counts.values())
+    # The same average floor select(val_counts=) applies: when this passes, select ranks.
     if total / n_classes < VAL_ROWS_PER_CLASS_FLOOR:
         return "surface", (
             f"val has {total} rows for {n_classes} classes (< {VAL_ROWS_PER_CLASS_FLOOR} per class): "
@@ -2530,12 +2599,57 @@ def route_refinement(  # pylint: disable=too-many-arguments,too-many-positional-
     confused.update(below)
     confused_rows = sum(n for c, n in val_counts.items() if str(c) in confused)
     what = ", ".join(below) if below else f"val {val_accuracy:.3f} < gate {gate}"
-    if confused_rows >= CONFUSED_VAL_ROWS_TO_REFINE:
-        return "refine", f"{what} below gate; {confused_rows} val rows in the confused classes"
-    return "surface", (
-        f"{what} below gate but only {confused_rows} val rows in the confused classes "
-        f"(< {CONFUSED_VAL_ROWS_TO_REFINE}): too little signal; label more rows or merge classes"
+    # Too little evidence to refine from: the dev check (when dev_counts is given) comes
+    # first, so when both splits are small the reason names dev.
+    too_little = None
+    confused_dev = (
+        sum(n for c, n in dev_counts.items() if str(c) in confused)
+        if dev_counts is not None
+        else None
     )
+    short_dev = (
+        _rows_for(
+            groups_under_floor(
+                dev_counts, MIN_ROWS_PER_CONFUSED_CLASS, among=confused, known=val_counts
+            ),
+            "dev",
+        )
+        if dev_counts is not None
+        else None
+    )
+    # The per-class val floor, scoped to the confused classes like the dev floor. A class
+    # outside the refinement moves overall val by at most its share of the rows, which the
+    # average floor and select's min_gain bound, so it does not block a refine.
+    short_val = groups_under_floor(
+        val_counts, VAL_ROWS_PER_CLASS_FLOOR, among=confused, known=dev_counts or ()
+    )
+    if confused_dev is not None and confused_dev < CONFUSED_VAL_ROWS_TO_REFINE:
+        too_little = (
+            f"{what} below gate but only {confused_dev} dev rows in the confused classes "
+            f"(< {CONFUSED_VAL_ROWS_TO_REFINE}): too little dev evidence to refine from; "
+            "label more dev rows or merge classes"
+        )
+    elif confused_dev is not None and short_dev:
+        too_little = (
+            f"{what} below gate but only {short_dev} (< {MIN_ROWS_PER_CONFUSED_CLASS} per "
+            "confused class): too little dev evidence to refine from; label more dev rows or "
+            "merge classes"
+        )
+    elif confused_rows < CONFUSED_VAL_ROWS_TO_REFINE:
+        too_little = (
+            f"{what} below gate but only {confused_rows} val rows in the confused classes "
+            f"(< {CONFUSED_VAL_ROWS_TO_REFINE}): too little signal; label more rows or merge "
+            "classes"
+        )
+    elif short_val:
+        too_little = (
+            f"{what} below gate but only {_rows_for(short_val, 'val')} "
+            f"(< {VAL_ROWS_PER_CLASS_FLOOR} per confused class): too little val evidence to "
+            "refine from; label more val rows or merge classes"
+        )
+    if too_little:
+        return "surface", too_little
+    return "refine", f"{what} below gate; {confused_rows} val rows in the confused classes"
 
 
 class RefinementRounds:
@@ -2649,8 +2763,24 @@ class RefinementRounds:
         val_counts = _val_rows_per_class(
             os.path.join(self.project_dir, "splits", "val.jsonl"), self.data.label_field
         )
+        # The refiner edits from the dev round's failures, so a refine also needs enough dev
+        # rows in the confused classes. The dev round just read splits/dev.jsonl; if the file
+        # is gone, dev_counts=None keeps the val-only routing instead of blocking refinement.
+        dev_path = os.path.join(self.project_dir, "splits", "dev.jsonl")
+        dev_counts = (
+            _val_rows_per_class(dev_path, self.data.label_field)
+            if os.path.isfile(dev_path)
+            else None
+        )
         decision, reason = route_refinement(
-            val.accuracy, val.breakdown, val.confusion_pairs, val_counts, self.gate, previous, n
+            val.accuracy,
+            val.breakdown,
+            val.confusion_pairs,
+            val_counts,
+            self.gate,
+            previous,
+            n,
+            dev_counts=dev_counts,
         )
         below = sorted(
             c

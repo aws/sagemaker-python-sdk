@@ -51,6 +51,9 @@ EXPECTED_SHAPE = (
 )
 # Finer gains are within the noise a small val split can resolve.
 DEFAULT_MIN_GAIN = 0.02
+# Mirrors operators/job/round.py: below this many val rows per class on average, the val
+# split is too small to rank specs, so a refined spec is not shipped over the initial one.
+VAL_ROWS_PER_CLASS_FLOOR = 5
 ITERS_ALIAS_WARNING = (
     "select_best_spec: warning: top-level 'iterations' is a deprecated "
     "alias for 'iters'; rename the key to 'iters'."
@@ -258,7 +261,10 @@ def _decision(initial, res, min_gain, per_type_tol) -> SpecDecision:
 
 
 def select(
-    data: Any, min_gain: float = DEFAULT_MIN_GAIN, per_type_tol: Optional[float] = None
+    data: Any,
+    min_gain: float = DEFAULT_MIN_GAIN,
+    per_type_tol: Optional[float] = None,
+    val_counts: Optional[Dict[Any, int]] = None,
 ) -> SpecDecision:
     """Pick which spec ships: the gold gate (val + the do-no-harm floor).
 
@@ -278,6 +284,12 @@ def select(
         per_type_tol: When set and breakdowns are present, reject a refined spec that
             regresses any initially-passing type by more than this, even if aggregate
             val improved.
+        val_counts: The val split's rows per class. When given and the split averages
+            fewer than ``VAL_ROWS_PER_CLASS_FLOOR`` rows per class, the val scores are
+            too noisy to rank specs, so the initial spec ships (do no harm). ``None``
+            (the default) keeps the prior behavior: rank on val regardless of size. An
+            empty mapping (for example, counts read from a missing val file) means the
+            counts are unknown and is treated like ``None``.
 
     Returns:
         A :class:`SpecDecision`: ``ship`` is ``refined`` or ``initial``, ``spec`` the
@@ -300,6 +312,26 @@ def select(
     data, notes = validate_scores(data)
     initial = data["initial"]
     iters = data.get("iters", [])
+
+    if val_counts and iters:
+        n_classes = max(1, len(val_counts))
+        total = sum(val_counts.values())
+        if total / n_classes < VAL_ROWS_PER_CLASS_FLOOR:
+            spec = initial["spec"]
+            decision = SpecDecision(
+                ship="initial",
+                spec=spec,
+                val=initial["val"],
+                min_gain=min_gain,
+                reason=(
+                    f"val too small to rank specs: {total} rows for {n_classes} class(es) "
+                    f"(< {VAL_ROWS_PER_CLASS_FLOOR} per class); shipping initial (do no harm)"
+                ),
+                per_type_tol=per_type_tol,
+                shipped_spec_file=os.path.basename(spec) if spec else None,
+            )
+            decision.warnings = notes
+            return decision
 
     def _skip(cand):
         if per_type_tol is None:
@@ -325,6 +357,7 @@ def select_labeling_spec(
     scores: Optional[Dict[str, Any]] = None,
     min_gain: float = DEFAULT_MIN_GAIN,
     per_type_tol: Optional[float] = None,
+    val_counts: Optional[Dict[Any, int]] = None,
     out: Optional[str] = None,
 ) -> SpecDecision:
     """Pick the spec that ships from the refinement rounds, and write it as the project's spec.
@@ -353,6 +386,8 @@ def select_labeling_spec(
         min_gain: The do-no-harm floor: the val gain a refined spec needs to ship.
         per_type_tol: With per-class breakdowns, reject a refined spec that regresses a
             passing class by more than this.
+        val_counts: The val split's rows per class; when the split is below the
+            per-class floor, the initial spec ships. ``None`` keeps the prior behavior.
         out: Where the shipped spec is copied; ``<project_dir>/labeling_spec.md`` when ``None``.
 
     Returns:
@@ -393,7 +428,7 @@ def select_labeling_spec(
     scores_path = os.path.join(project_dir, "scores.json")
     with open(scores_path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps(scores, indent=2) + "\n")
-    decision = select(scores, min_gain=min_gain, per_type_tol=per_type_tol)
+    decision = select(scores, min_gain=min_gain, per_type_tol=per_type_tol, val_counts=val_counts)
     decision_path = os.path.join(project_dir, "work", "decision.json")
     os.makedirs(os.path.dirname(decision_path), exist_ok=True)
     with open(decision_path, "w", encoding="utf-8") as fh:

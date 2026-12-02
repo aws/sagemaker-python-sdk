@@ -142,3 +142,20 @@ class TestHeldoutReviewFlag:
         assert selection.heldout_review_flag(0.9, 0.79)["flag"] is True
         assert selection.heldout_review_flag(0.9, 0.85, tol=0.04)["gap"] == 0.05
         assert selection.heldout_review_flag(None, 0.5)["gap"] == -0.5
+
+
+class TestGroupsUnderFloor:
+    def test_every_group_or_only_among_fewest_first(self):
+        counts = {"a": 1, "b": 20, "c": 3}
+        assert selection.groups_under_floor(counts, 5) == [("a", 1), ("c", 3)]
+        assert selection.groups_under_floor(counts, 5, among={"a", "b"}) == [("a", 1)]
+        assert selection.groups_under_floor(counts, 1) == []  # the floor is exclusive
+
+    def test_keys_compare_as_strings_and_add_up(self):
+        assert selection.groups_under_floor({1: 2, "1": 2, 2: 9}, 5) == [("1", 4)]
+        assert selection.groups_under_floor({1: 2, 2: 9}, 5, among=["1", 2]) == [("1", 2)]
+
+    def test_among_checks_only_known_groups(self):
+        # A name only in `known` has 0 rows; a name in neither is not a group.
+        got = selection.groups_under_floor({"b": 9}, 5, among={"a", "b", "zz"}, known={"a": 3})
+        assert got == [("a", 0)]

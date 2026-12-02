@@ -14,8 +14,10 @@
 
 from __future__ import absolute_import
 
+import importlib
 import json
 import os
+import random
 import re
 from pathlib import Path
 
@@ -1019,3 +1021,581 @@ def test_round_summary_places_the_run_log_entry():
         "run_log_entry",
     ]
     assert R.round_summary(R.RoundOutputs(summary={"stage": "dev"})) == {"stage": "dev"}
+
+
+class TestRouteRefinementDevFloor:
+    """[small dev] route_refinement holds back a refine when the dev evidence is too thin."""
+
+    def _route(self, **kw):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        base = dict(
+            val_accuracy=0.70,
+            breakdown={"a": 0.9, "b": 0.5},
+            confusion_pairs=[("a", "b", 3)],
+            val_counts={"a": 50, "b": 50},
+            gate=0.85,
+            previous_val_accuracy=None,
+            iteration=0,
+        )
+        base.update(kw)
+        return rnd.route_refinement(**base)
+
+    def test_refines_with_enough_dev_rows_or_no_dev_counts(self):
+        assert self._route()[0] == "refine"
+        assert self._route(dev_counts={"a": 20, "b": 20})[0] == "refine"
+
+    def test_surfaces_when_confused_dev_rows_below_floor(self):
+        decision, reason = self._route(dev_counts={"a": 2, "b": 2})
+        assert decision == "surface" and "dev rows in the confused classes" in reason
+
+    def test_default_none_matches_no_keyword(self):
+        assert self._route() == self._route(dev_counts=None)
+
+    def test_int_class_keys_match_str_confusion_pairs(self):
+        decision, _ = self._route(
+            breakdown={"0": 0.9, "1": 0.5},
+            confusion_pairs=[("0", "1", 3)],
+            val_counts={0: 50, 1: 50},
+            dev_counts={0: 20, 1: 20},
+        )
+        assert decision == "refine"
+
+    def test_empty_dev_counts_is_zero_dev_rows(self):
+        # Like route_refinement's val_counts, an empty dev_counts means 0 rows.
+        decision, reason = self._route(dev_counts={})
+        assert decision == "surface" and "only 0 dev rows" in reason
+
+    def test_small_val_confused_rows_still_surface(self):
+        # The refactored tail keeps the val confused-rows check after the dev one. With
+        # every class at the val floor, it is reached when the confused classes hold no
+        # val rows: here c is below the gate in the breakdown but not in val_counts.
+        decision, reason = self._route(
+            breakdown={"a": 0.9, "b": 0.9, "c": 0.5},
+            confusion_pairs=[],
+            val_counts={"a": 50, "b": 50},
+            dev_counts={"a": 20, "b": 20, "c": 20},
+        )
+        assert (decision, reason) == (
+            "surface",
+            "c below gate but only 0 val rows in the confused classes (< 5): too little "
+            "signal; label more rows or merge classes",
+        )
+
+    def test_a_thin_confused_val_class_surfaces_after_the_dev_check(self):
+        # b is below the gate with 2 val rows. With enough dev rows the val check names
+        # it; with too few dev rows too, the dev check comes first and its reason wins.
+        kw = dict(
+            breakdown={"a": 0.9, "b": 0.5, "c": 0.9},
+            confusion_pairs=[],
+            val_counts={"a": 50, "b": 2, "c": 50},
+        )
+        assert self._route(**kw, dev_counts={"a": 20, "b": 20, "c": 20}) == (
+            "surface",
+            "b below gate but only 2 val rows in the confused classes (< 5): too little "
+            "signal; label more rows or merge classes",
+        )
+        decision, reason = self._route(**kw, dev_counts={"a": 20, "b": 2, "c": 20})
+        assert decision == "surface" and "only 2 dev rows in the confused classes" in reason
+
+
+class TestRefinementRoundsDevFloor:
+    """[small dev] RefinementRounds passes the dev split's rows per class to route_refinement."""
+
+    # Val is large and a is below the gate, confused with b: with no dev check this refines.
+    VAL = dict(accuracy=0.70, breakdown={"a": 0.9, "b": 0.5}, confusion_pairs=[("a", "b", 3)])
+
+    def _first_round(self, tmp_path, monkeypatch, dev_rows, val_rows=None):
+        from types import SimpleNamespace
+
+        root = tmp_path / "proj"
+        (root / "splits").mkdir(parents=True)
+        (root / "labeling_spec.md").write_text(SPEC)
+        val = [{"id": f"v{i}", "gt_label": "a" if i % 2 else "b"} for i in range(100)]
+        _jsonl(root / "splits" / "val.jsonl", val + list(val_rows or []))
+        if dev_rows is not None:
+            _jsonl(root / "splits" / "dev.jsonl", dev_rows)
+
+        def fake_round(project_dir, data, *, stage, spec, iteration, **kw):
+            scores = self.VAL if stage == "val" else dict(accuracy=0.7)
+            return R.RoundResult(
+                stage=stage,
+                iteration=iteration,
+                spec=spec,
+                out=os.path.join(project_dir, "work", f"{stage}_pred.jsonl"),
+                run_id=f"{stage}-run",
+                **scores,
+            )
+
+        monkeypatch.setattr(R, "run_labeling_round", fake_round)
+        data = SimpleNamespace(task="classification", label_field="gt_label")
+        rounds = R.RefinementRounds(
+            str(root),
+            data,
+            spec=str(root / "labeling_spec.md"),
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            gate=0.85,
+        )
+        return rounds.run_round()
+
+    @staticmethod
+    def _dev(n_a, n_b):
+        return [{"id": f"da{i}", "gt_label": "a"} for i in range(n_a)] + [
+            {"id": f"db{i}", "gt_label": "b"} for i in range(n_b)
+        ]
+
+    def test_holds_a_refine_at_surface_with_too_few_confused_dev_rows(self, tmp_path, monkeypatch):
+        # a and b hold 4 dev rows between them, under CONFUSED_VAL_ROWS_TO_REFINE (5).
+        assert R.CONFUSED_VAL_ROWS_TO_REFINE == 5
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(2, 2))
+        assert findings.decision == "surface"
+        assert "only 4 dev rows in the confused classes" in findings.decision_reason
+
+    def test_refines_with_enough_dev_rows(self, tmp_path, monkeypatch):
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(20, 20))
+        assert findings.decision == "refine"
+        assert findings.decision_reason == "b below gate; 100 val rows in the confused classes"
+
+    def test_an_empty_dev_split_is_zero_dev_rows(self, tmp_path, monkeypatch):
+        findings = self._first_round(tmp_path, monkeypatch, [])
+        assert findings.decision == "surface"
+        assert "only 0 dev rows" in findings.decision_reason
+
+    def test_a_missing_dev_file_keeps_the_val_only_routing(self, tmp_path, monkeypatch):
+        # No splits/dev.jsonl: dev_counts is None, so the routing is the val-only one.
+        findings = self._first_round(tmp_path, monkeypatch, None)
+        assert findings.decision == "refine"
+
+    def test_holds_a_refine_when_one_confused_class_is_short_on_dev(self, tmp_path, monkeypatch):
+        # 23 dev rows in the confused classes pass the sum floor, but a has 3, under
+        # MIN_ROWS_PER_CONFUSED_CLASS (5): the per-class floor reaches RefinementRounds.
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(3, 20))
+        assert findings.decision == "surface"
+        assert findings.decision_reason == (
+            "b below gate but only 3 dev rows for a (< 5 per confused class): too little dev "
+            "evidence to refine from; label more dev rows or merge classes"
+        )
+        findings = self._first_round(tmp_path / "at_floor", monkeypatch, self._dev(5, 20))
+        assert findings.decision == "refine"
+        assert R.MIN_ROWS_PER_CONFUSED_CLASS == 5
+
+    def test_a_thin_val_class_outside_the_refinement_still_refines(self, tmp_path, monkeypatch):
+        # c takes no part in the a/b refinement, so its 3 val rows do not block it: the
+        # per-class val floor covers the confused classes only, and select ranks on the
+        # average floor, which 103 rows for 3 classes pass.
+        thin = [{"id": f"vc{i}", "gt_label": "c"} for i in range(3)]
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(20, 20), thin)
+        assert findings.decision == "refine"
+        assert findings.decision_reason == "b below gate; 100 val rows in the confused classes"
+
+    def test_val_and_dev_rows_with_no_gold_are_not_a_class(self, tmp_path, monkeypatch):
+        # A row with the gold field missing or null counts toward no class, so neither
+        # split gains a class None.
+        seen = {}
+        route = R.route_refinement
+
+        def spy(*args, **kw):
+            seen["val"], seen["dev"] = args[3], kw.get("dev_counts")
+            return route(*args, **kw)
+
+        monkeypatch.setattr(R, "route_refinement", spy)
+        no_gold = [{"id": "vn0", "gt_label": None}, {"id": "vn1"}]
+        dev = self._dev(20, 20) + [{"id": "dn0", "gt_label": None}, {"id": "dn1"}]
+        findings = self._first_round(tmp_path, monkeypatch, dev, no_gold)
+        assert seen == {"val": {"a": 50, "b": 50}, "dev": {"a": 20, "b": 20}}
+        assert findings.decision == "refine"
+
+
+class TestRouteRefinementPerClassDevFloor:
+    """[small dev] each confused class needs MIN_ROWS_PER_CONFUSED_CLASS dev rows to refine."""
+
+    # The one-row class: a has 1 dev row, b and c 20 each; a is below the gate and confused
+    # with b, so the confused classes hold 21 dev rows between them and the sum floor
+    # passes. a has 5 val rows, the val floor, so the val checks pass and the dev floor
+    # decides.
+    ONE_ROW = dict(
+        val_accuracy=0.5,
+        breakdown={"a": 0.4, "b": 0.9, "c": 0.9},
+        confusion_pairs=[{"gt": "a", "pred": "b", "n": 1}],
+        val_counts={"a": 5, "b": 20, "c": 20},
+        gate=0.85,
+        previous_val_accuracy=None,
+        iteration=0,
+    )
+
+    def _route(self, **kw):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        return rnd.route_refinement(**{**self.ONE_ROW, **kw})
+
+    def test_floor_value(self):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.MIN_ROWS_PER_CONFUSED_CLASS == rnd.VAL_ROWS_PER_CLASS_FLOOR == 5
+
+    def test_one_row_class_is_not_refined(self):
+        decision, reason = self._route(dev_counts={"a": 1, "b": 20, "c": 20})
+        assert decision == "surface"
+        assert reason == (
+            "a below gate but only 1 dev row for a (< 5 per confused class): too little dev "
+            "evidence to refine from; label more dev rows or merge classes"
+        )
+
+    def test_exactly_the_floor_refines(self):
+        assert self._route(dev_counts={"a": 5, "b": 20, "c": 20}) == (
+            "refine",
+            "a below gate; 25 val rows in the confused classes",
+        )
+        decision, reason = self._route(dev_counts={"a": 4, "b": 20, "c": 20})
+        assert decision == "surface" and "only 4 dev rows for a" in reason
+
+    def test_classification_names_every_short_class_fewest_first(self):
+        decision, reason = self._route(
+            breakdown={"a": 0.4, "b": 0.5, "c": 0.9},
+            confusion_pairs=[{"gt": "a", "pred": "b", "n": 1}, {"gt": "b", "pred": "c", "n": 2}],
+            dev_counts={"a": 3, "b": 2, "c": 20},
+        )
+        assert decision == "surface"
+        assert "only 2 dev rows for b, 3 dev rows for a (< 5 per confused class)" in reason
+
+    def test_ordinal_int_scores(self):
+        # Ordinal counts are keyed by int scores; the job's pairs and breakdown may carry
+        # either form, and both name the same class.
+        ordinal = dict(
+            val_accuracy=0.7,
+            breakdown={"1": 0.9, "2": 0.5, "3": 0.9},
+            confusion_pairs=[{"gt": 2, "pred": 3, "n": 2}],
+            val_counts={1: 20, 2: 20, 3: 20},
+        )
+        decision, reason = self._route(**ordinal, dev_counts={1: 20, 2: 4, 3: 20})
+        assert decision == "surface" and "only 4 dev rows for 2 (< 5 per confused class)" in reason
+        assert self._route(**ordinal, dev_counts={1: 20, 2: 5, 3: 20})[0] == "refine"
+
+    def test_a_class_only_in_val_has_zero_dev_rows(self):
+        decision, reason = self._route(dev_counts={"b": 20, "c": 20})
+        assert decision == "surface" and "only 0 dev rows for a" in reason
+
+    def test_a_prediction_outside_the_label_set_is_not_checked(self):
+        decision, _ = self._route(
+            confusion_pairs=[{"gt": "a", "pred": "unknown", "n": 1}],
+            val_counts={"a": 20, "b": 20, "c": 20},
+            dev_counts={"a": 20, "b": 20, "c": 20},
+        )
+        assert decision == "refine"
+
+    def test_unconfused_small_class_does_not_block(self):
+        decision, _ = self._route(
+            breakdown={"a": 0.4, "b": 0.9, "c": 0.9},
+            val_counts={"a": 20, "b": 20, "c": 20},
+            dev_counts={"a": 20, "b": 20, "c": 1},
+        )
+        assert decision == "refine"
+
+    # route_refinement's output before the per-class floors, for inputs where every
+    # class has at least VAL_ROWS_PER_CLASS_FLOOR val rows (or the average check fires):
+    # the default (dev_counts=None) must still decide byte for byte the same way.
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (
+                (0.7, {"a": 0.9, "b": 0.9, "c": 0.5}, [], {"a": 50, "b": 50}, 0.85, None, 0),
+                (
+                    "surface",
+                    "c below gate but only 0 val rows in the confused classes (< 5): "
+                    "too little signal; label more rows or merge classes",
+                ),
+            ),
+            (
+                (0.9, {"a": 0.9, "b": 0.9}, [], {"a": 10, "b": 10}, 0.85, None, 0),
+                ("accept", "val 0.900 >= gate 0.85 and no class below it"),
+            ),
+            (
+                (0.7, {"a": 0.9}, [], {"a": 2, "b": 2}, 0.85, None, 0),
+                (
+                    "surface",
+                    "val has 4 rows for 2 classes (< 5 per class): too noisy to rank "
+                    "specs; ship the initial spec, or label more val rows",
+                ),
+            ),
+            (
+                (0.7, {"a": 0.5}, [], {"a": 30, "b": 30}, 0.85, 0.75, 2),
+                ("stop", "val did not improve (0.750 -> 0.700); ship the best-seen spec"),
+            ),
+        ],
+    )
+    def test_no_dev_counts_is_byte_identical_to_before(self, args, expected):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.route_refinement(*args) == expected
+        assert rnd.route_refinement(*args, dev_counts=None) == expected
+
+    # Inputs where one class has fewer than 5 val rows, with the parent commit's output:
+    # ("refine", "a below gate; 21 val rows in the confused classes"), ("refine",
+    # "2 below gate; 24 val rows in the confused classes"), ("surface", "b below gate
+    # but only 2 val rows in the confused classes (< 5): too little signal; ...") and
+    # ("refine", "b below gate; 60 val rows in the confused classes"). With or without
+    # dev_counts, the first two (a confused class under the val floor) now surface at the
+    # per-class val floor, the third keeps the confused-rows reason, and the fourth (the
+    # thin class c is not confused) still refines.
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (
+                (
+                    0.5,
+                    {"a": 0.4, "b": 0.9, "c": 0.9},
+                    [{"gt": "a", "pred": "b", "n": 1}],
+                    {"a": 1, "b": 20, "c": 20},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "a below gate but only 1 val row for a (< 5 per confused class): too "
+                    "little val evidence to refine from; label more val rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"1": 0.9, "2": 0.5, "3": 0.9},
+                    [{"gt": 2, "pred": 3, "n": 2}],
+                    {1: 20, 2: 4, 3: 20},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "2 below gate but only 4 val rows for 2 (< 5 per confused class): too "
+                    "little val evidence to refine from; label more val rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"a": 0.9, "b": 0.5, "c": 0.9},
+                    [],
+                    {"a": 50, "b": 2, "c": 50},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "b below gate but only 2 val rows in the confused classes (< 5): too "
+                    "little signal; label more rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"a": 0.9, "b": 0.5, "c": 0.9},
+                    [{"gt": "b", "pred": "a", "n": 3}],
+                    {"a": 30, "b": 30, "c": 3},
+                    0.85,
+                    None,
+                    0,
+                ),
+                ("refine", "b below gate; 60 val rows in the confused classes"),
+            ),
+        ],
+    )
+    def test_a_class_under_the_val_floor_routes_by_whether_it_is_confused(self, args, expected):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.route_refinement(*args) == expected
+        assert rnd.route_refinement(*args, dev_counts=None) == expected
+
+
+class TestRouteRefinementPerClassValFloor:
+    """[small val] each confused class needs VAL_ROWS_PER_CLASS_FLOOR val rows to refine."""
+
+    # TREC-like val and dev counts: ABBR has 3 rows, the five other classes 30 each.
+    # DESC is below the gate and confused with ENTY; ABBR plays no part in the refinement.
+    CLASSES = ("ABBR", "DESC", "ENTY", "HUM", "LOC", "NUM")
+    TREC = dict(
+        val_accuracy=0.88,
+        breakdown={"ABBR": 1.0, "DESC": 0.70, "ENTY": 0.90, "HUM": 0.95, "LOC": 0.95, "NUM": 0.95},
+        confusion_pairs=[{"gt": "DESC", "pred": "ENTY", "n": 6}],
+        gate=0.85,
+        previous_val_accuracy=None,
+        iteration=0,
+    )
+    REFINE_DESC = ("refine", "DESC below gate; 60 val rows in the confused classes")
+    # ABBR itself below the gate and confused with DESC; DESC passes.
+    THIN_CONFUSED = dict(
+        breakdown={"ABBR": 0.33, "DESC": 0.90, "ENTY": 0.90, "HUM": 0.95, "LOC": 0.95, "NUM": 0.95},
+        confusion_pairs=[{"gt": "ABBR", "pred": "DESC", "n": 2}],
+    )
+    SHORT_ABBR = (
+        "ABBR below gate but only 3 val rows for ABBR (< 5 per confused class): too little "
+        "val evidence to refine from; label more val rows or merge classes"
+    )
+
+    def _counts(self, abbr, other=30):
+        return {c: (abbr if c == "ABBR" else other) for c in self.CLASSES}
+
+    def _route(self, abbr, **kw):
+        args = {**self.TREC, "val_counts": self._counts(abbr), "dev_counts": self._counts(abbr)}
+        return R.route_refinement(**{**args, **kw})
+
+    @staticmethod
+    def _select():
+        return importlib.import_module(
+            "sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec.select"
+        )
+
+    def test_a_short_class_outside_the_refinement_refines(self):
+        # 153 val rows for 6 classes average 25.5, so the average check passes, and ABBR
+        # is neither below the gate nor in a confusion pair.
+        assert self._route(3) == self.REFINE_DESC
+        assert self._route(3, dev_counts=None) == self.REFINE_DESC
+
+    def test_a_passing_spec_with_an_uninvolved_3_row_class_accepts(self):
+        assert self._route(3, val_accuracy=0.95, breakdown={c: 0.95 for c in self.CLASSES}) == (
+            "accept",
+            "val 0.950 >= gate 0.85 and no class below it",
+        )
+
+    def test_the_sequence_refines_accepts_and_ships_refined(self):
+        # iter0 refines on DESC, iter1 passes the gate, and select ranks the specs on the
+        # same val counts, so the +0.05 val gain ships.
+        val, dev = self._counts(3), self._counts(3)
+        iter0 = R.route_refinement(
+            0.88,
+            self.TREC["breakdown"],
+            self.TREC["confusion_pairs"],
+            val,
+            0.85,
+            None,
+            0,
+            dev_counts=dev,
+        )
+        assert iter0 == self.REFINE_DESC
+        iter1 = R.route_refinement(
+            0.93, {c: 0.93 for c in self.CLASSES}, [], val, 0.85, 0.88, 1, dev_counts=dev
+        )
+        assert iter1 == ("accept", "val 0.930 >= gate 0.85 and no class below it")
+        doc = {
+            "initial": {"spec": "iter_0.md", "val": 0.88},
+            "iters": [{"spec": "iter_1.md", "val": 0.93}],
+        }
+        decision = self._select().select(doc, val_counts=val)
+        assert decision.ship == "refined" and decision.spec == "iter_1.md"
+        assert decision.gain == pytest.approx(0.05)
+
+    def test_a_thin_class_that_is_itself_confused_surfaces(self):
+        assert self._route(3, dev_counts=self._counts(20), **self.THIN_CONFUSED) == (
+            "surface",
+            self.SHORT_ABBR,
+        )
+        assert self._route(3, dev_counts=None, **self.THIN_CONFUSED) == ("surface", self.SHORT_ABBR)
+
+    def test_the_dev_reason_wins_when_dev_is_thin_too(self):
+        decision, reason = self._route(3, **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 3 dev rows for ABBR (< 5 per confused class)" in reason
+
+    def test_boundary_5_refines_4_surfaces(self):
+        assert R.VAL_ROWS_PER_CLASS_FLOOR == 5
+        assert self._route(5, dev_counts=self._counts(20), **self.THIN_CONFUSED) == (
+            "refine",
+            "ABBR below gate; 35 val rows in the confused classes",
+        )
+        decision, reason = self._route(4, dev_counts=self._counts(20), **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 4 val rows for ABBR (< 5 per confused class)" in reason
+
+    def test_several_short_confused_classes_are_named_fewest_first(self):
+        # 7 val rows in the confused classes pass the sum floor; each is under 5.
+        counts = {**self._counts(4), "DESC": 3}
+        decision, reason = self._route(4, val_counts=counts, dev_counts=None, **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 3 val rows for DESC, 4 val rows for ABBR (< 5 per confused class)" in reason
+
+    def test_ordinal_int_keys(self):
+        decision, reason = self._route(
+            3,
+            breakdown={"1": 0.9, "2": 0.5, "3": 0.9},
+            confusion_pairs=[{"gt": 2, "pred": 3, "n": 2}],
+            val_counts={1: 20, 2: 20, 3: 2},
+            dev_counts=None,
+        )
+        assert decision == "surface" and "only 2 val rows for 3 (< 5 per confused class)" in reason
+
+    def test_a_confused_class_only_in_dev_has_zero_val_rows(self):
+        decision, reason = self._route(
+            3,
+            confusion_pairs=[{"gt": "DESC", "pred": "OTHER", "n": 2}],
+            dev_counts={**self._counts(20), "OTHER": 20},
+        )
+        assert decision == "surface" and "only 0 val rows for OTHER" in reason
+
+    def test_the_average_reason_comes_first(self):
+        decision, reason = self._route(3, val_counts={"a": 1, "b": 1}, dev_counts=None)
+        assert decision == "surface" and reason.startswith("val has 2 rows for 2 classes")
+
+    def test_stop_comes_before_the_per_class_val_floor(self):
+        decision, _ = self._route(
+            3, val_accuracy=0.80, previous_val_accuracy=0.84, iteration=1, **self.THIN_CONFUSED
+        )
+        assert decision == "stop"
+
+    def test_a_val_row_with_no_gold_is_not_a_class(self, tmp_path):
+        # {a: 6, b: 6} plus one row with no gold: counted as a class None, 13 rows for 3
+        # classes would fail the average floor in route_refinement and in select.
+        path = tmp_path / "val.jsonl"
+        rows = [{"gt_label": "a"}] * 6 + [{"gt_label": "b"}] * 6 + [{"gt_label": None}, {}]
+        _jsonl(path, rows)
+        counts = R._val_rows_per_class(str(path), "gt_label")
+        assert counts == {"a": 6, "b": 6}
+        assert R.route_refinement(0.9, {"a": 0.9, "b": 0.9}, [], counts, 0.85, None, 0) == (
+            "accept",
+            "val 0.900 >= gate 0.85 and no class below it",
+        )
+        doc = {"initial": {"spec": "s0.md", "val": 0.5}, "iters": [{"spec": "s1.md", "val": 0.9}]}
+        assert self._select().select(doc, val_counts=counts).ship == "refined"
+
+    def test_select_never_refuses_on_size_when_route_refines(self):
+        # A seeded sweep over random val and dev counts, breakdowns, confusion pairs and
+        # round state: whenever route_refinement says refine, select ranks on the same val
+        # counts; and route surfaces at the average floor exactly when
+        # select refuses on size.
+        ss = self._select()
+        rng = random.Random(20261210)
+        doc = {"initial": {"spec": "s0.md", "val": 0.5}, "iters": [{"spec": "s1.md", "val": 0.9}]}
+        refines = 0
+        for _ in range(6000):
+            names = [f"c{i}" for i in range(rng.randint(1, 7))]
+            if rng.random() < 0.3:
+                names = list(range(1, len(names) + 1))
+            val_counts = {c: rng.randint(0, 15) for c in names}
+            dev_counts = None if rng.random() < 0.3 else {c: rng.randint(0, 15) for c in names}
+            breakdown = {str(c): round(rng.random(), 2) for c in names if rng.random() < 0.8}
+            pairs = [
+                {"gt": rng.choice(names), "pred": rng.choice(names + ["zz"]), "n": 1}
+                for _ in range(rng.randint(0, 3))
+            ]
+            iteration = rng.randint(0, 3)
+            previous = None if iteration == 0 or rng.random() < 0.2 else round(rng.random(), 2)
+            decision, reason = R.route_refinement(
+                round(rng.uniform(0.3, 1.0), 2),
+                breakdown,
+                pairs,
+                val_counts,
+                0.85,
+                previous,
+                iteration,
+                dev_counts=dev_counts,
+            )
+            refused = ss.select(doc, val_counts=val_counts).reason.startswith("val too small")
+            if decision == "refine":
+                refines += 1
+                assert not refused, (val_counts, dev_counts, breakdown, pairs)
+            at_average_floor = decision == "surface" and reason.startswith("val has")
+            assert at_average_floor == refused, (val_counts, reason)
+        assert refines > 500
+

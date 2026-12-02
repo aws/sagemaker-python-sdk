@@ -294,6 +294,27 @@ class TestOperatorExports:
         assert ":undoc-members:" not in operators_section
 
 
+class TestSkillTemplateImports:
+    """The names the auto-labeling skill's templates import from ``operators.job`` are public."""
+
+    @staticmethod
+    def _assert_public(name, obj):
+        job = importlib.import_module(f"{_OPERATORS}.job")
+        assert name in job.__all__, f"{name} is not in operators.job.__all__"
+        assert obj is getattr(job, name)
+
+    def test_refinement_floor_names(self):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+            route_refinement,
+        )
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+            round as run_round,
+        )
+
+        self._assert_public("route_refinement", route_refinement)
+        assert route_refinement is run_round.route_refinement
+
+
 class TestPublicImportSurface:
     @pytest.mark.parametrize("name", PUBLIC_NAMES)
     def test_importable_from_data_preparer(self, name):
