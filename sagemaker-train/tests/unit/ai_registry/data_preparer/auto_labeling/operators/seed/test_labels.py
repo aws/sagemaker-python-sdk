@@ -582,3 +582,17 @@ def test_fill_missing_ids():
     assert S.fill_missing_ids(rows) == 2
     assert rows == [{"text": "a", "id": "0"}, {"id": "1"}, {"id": "x"}, "junk", {"id": 0}]
     assert S.fill_missing_ids([{"text": "a"}], "rid") == 0
+
+
+def test_a_ner_review_verdict_counts_mentions_and_the_two_annotator_check_does_not():
+    """The verdict follows the job's multiset row rule: a person's [Paris] against the model's
+    [Paris, Paris] corrects the model, so such a spot-check row counts against the certificate.
+    review_export.same_answer still compares two people's answers as sets."""
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed import review_export
+
+    paris = {"type": "LOC", "text": "Paris"}
+    record = {"pred_field": "entities", "model_output": {"entities": [paris, paris]}}
+    assert S.review_verdict(record, [paris]) is False
+    assert S.review_verdict(record, [paris, paris]) is True
+    assert S.spot_check_confirms({"entities": [paris, paris]}, "entities", [paris]) is False
+    assert review_export.same_answer([paris, paris], [paris]) is True
