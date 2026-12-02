@@ -5368,6 +5368,17 @@ class Session(object):  # pylint: disable=too-many-public-methods
         response = self.sagemaker_client.describe_endpoint(EndpointName=endpoint_name)
         return response
 
+    def describe_endpoint_config(self, endpoint_config_name):
+        """Describe an Amazon SageMaker ``EndpointConfig``.
+
+        Args:
+            endpoint_config_name (str): Name of the Amazon SageMaker ``EndpointConfig`` to describe.
+        """
+        response = self.sagemaker_client.describe_endpoint_config(
+            EndpointConfigName=endpoint_config_name
+        )
+        return response
+
     def delete_endpoint(self, endpoint_name):
         """Delete an Amazon SageMaker ``Endpoint``.
 
@@ -8954,6 +8965,12 @@ def _live_logging_deploy_done(sagemaker_client, endpoint_name, paginator, pagina
             return desc
     except ClientError as e:
         if e.response["Error"]["Code"] == "ResourceNotFoundException":
+            # The log group only exists once a container has started, so an endpoint
+            # that fails before any instance is provisioned (e.g. on
+            # InsufficientInstanceCapacity, or a missing model) never gets one. A missing
+            # log group must not keep an already finished deployment waiting forever.
+            if stop:
+                return desc
             LOGGER.debug("Waiting for endpoint log group to appear")
             return None
         raise e
