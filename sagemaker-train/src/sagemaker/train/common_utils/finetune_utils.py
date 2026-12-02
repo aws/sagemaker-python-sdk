@@ -33,6 +33,7 @@ from sagemaker.core.training.configs import HyperPodCompute, TrainingJobCompute
 from sagemaker.train.configs import InputData, OutputDataConfig
 from sagemaker.train.defaults import TrainDefaults
 from sagemaker.train.constants import get_sagemaker_hub_name
+from sagemaker.core.utils.user_agent import register_created_by_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -327,7 +328,9 @@ def _validate_model_in_hub(model_name: str, sagemaker_session=None):
 
 def _get_beta_session():
     """Create a SageMaker session with beta endpoint for demo purposes."""
-    sm_client = boto3.client("sagemaker", region_name=DEFAULT_REGION)
+    sm_client = register_created_by_user_agent(
+        boto3.client("sagemaker", region_name=DEFAULT_REGION)
+    )
     return Session(sagemaker_client=sm_client)
 
 
@@ -378,7 +381,9 @@ def _get_prod_sm_client(sagemaker_session) -> "boto3.client":
     """Create a boto3 SageMaker client that always hits prod (no custom endpoint_url)."""
     region = sagemaker_session.boto_session.region_name
     config = botocore.config.Config(ignore_configured_endpoint_urls=True)
-    return boto3.client("sagemaker", region_name=region, config=config)
+    return register_created_by_user_agent(
+        boto3.client("sagemaker", region_name=region, config=config)
+    )
 
 
 def _resolve_mlflow_resource_arn(

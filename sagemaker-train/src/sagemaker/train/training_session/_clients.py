@@ -42,6 +42,7 @@ from sagemaker.train.training_session._endpoints import (
     _endpoint_overrides,
     _resolve_region,
 )
+from sagemaker.core.utils.user_agent import register_created_by_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -95,15 +96,17 @@ def _control_plane_client(
     resolved_region = _resolve_region(region, boto_session=boto_session)
     endpoint, _ = _endpoint_overrides()
     session = boto_session or boto3.Session()
-    client = session.client(
-        "sagemaker",
-        region_name=resolved_region,
-        endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
-        config=Config(
-            retries={"mode": "standard", "max_attempts": _CONTROL_PLANE_RETRIES},
-            connect_timeout=_CONNECT_TIMEOUT,
-            read_timeout=_READ_TIMEOUT,
-        ),
+    client = register_created_by_user_agent(
+        session.client(
+            "sagemaker",
+            region_name=resolved_region,
+            endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
+            config=Config(
+                retries={"mode": "standard", "max_attempts": _CONTROL_PLANE_RETRIES},
+                connect_timeout=_CONNECT_TIMEOUT,
+                read_timeout=_READ_TIMEOUT,
+            ),
+        )
     )
     _require_control_plane_operations(client)
     return client

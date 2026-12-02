@@ -64,6 +64,7 @@ from sagemaker.core.common_utils import (
     camel_case_to_pascal_case,
 )
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
+from sagemaker.core.utils.user_agent import register_created_by_user_agent
 
 
 def is_pipeline_variable(var: object) -> bool:
@@ -1355,13 +1356,17 @@ def get_default_jumpstart_session_with_user_agent_suffix(
     session.boto_session = boto3.Session(
         region_name=constants.JUMPSTART_DEFAULT_REGION_NAME, botocore_session=botocore_session
     )
-    session.sagemaker_client = boto3.client(
-        "sagemaker", region_name=constants.JUMPSTART_DEFAULT_REGION_NAME, config=botocore_config
+    session.sagemaker_client = register_created_by_user_agent(
+        boto3.client(
+            "sagemaker", region_name=constants.JUMPSTART_DEFAULT_REGION_NAME, config=botocore_config
+        )
     )
-    session.sagemaker_runtime_client = boto3.client(
-        "sagemaker-runtime",
-        region_name=constants.JUMPSTART_DEFAULT_REGION_NAME,
-        config=botocore_config,
+    session.sagemaker_runtime_client = register_created_by_user_agent(
+        boto3.client(
+            "sagemaker-runtime",
+            region_name=constants.JUMPSTART_DEFAULT_REGION_NAME,
+            config=botocore_config,
+        )
     )
     return session
 

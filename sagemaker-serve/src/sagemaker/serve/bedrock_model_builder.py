@@ -48,6 +48,7 @@ from sagemaker.train.multi_turn_rl_trainer import MultiTurnRLTrainer
 from sagemaker.train.agent_rft_job import AgentRFTJob
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.utils.user_agent import register_created_by_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +221,9 @@ class BedrockModelBuilder:
             boto3.client: SageMaker client instance.
         """
         if self._sagemaker_client is None:
-            self._sagemaker_client = self.boto_session.client("sagemaker")
+            self._sagemaker_client = register_created_by_user_agent(
+                self.boto_session.client("sagemaker")
+            )
         return self._sagemaker_client
 
     def _resolve_nova_model_source_id(self) -> Optional[str]:
