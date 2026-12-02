@@ -64,7 +64,7 @@ def test_optimize_success_event_carries_the_job_arn(online):
     assert run.job_arn == JOB_ARN
     status, features, _, reason, _, extra = send.call_args.args
     assert status == 1
-    assert features[0] == FEATURE_TO_CODE["HYPERPARAMETER_OPTIMIZATION"] == 25
+    assert features[0] == FEATURE_TO_CODE["HYPERPARAMETER_OPTIMIZATION"] == 26
     assert reason is None
     assert extra.startswith("HyperparameterOptimizer.optimize&")
     assert "&x-resourceArn=" + JOB_ARN in extra
@@ -82,6 +82,6 @@ def test_optimize_failure_sends_the_class_name_not_the_message(online):
             hpo.optimize(sdk_wheels=wheels)
     status, features, _, reason, failure_type, extra = send.call_args.args
     assert status == 0
-    assert features[0] == 25
+    assert features[0] == 26
     assert reason == failure_type == "SweepAlreadyRunning"
     assert "my-sagemaker-bucket" not in reason + extra
