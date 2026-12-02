@@ -31,7 +31,10 @@ from rich.traceback import install
 from typing import Any, Dict, List, Optional, TypeVar, Generic, Type
 from sagemaker.core.utils.code_injection.codec import transform
 from sagemaker.core.utils.code_injection.constants import Color
-from sagemaker.core.utils.user_agent import get_user_agent_extra_suffix
+from sagemaker.core.utils.user_agent import (
+    get_user_agent_extra_suffix,
+    register_created_by_user_agent,
+)
 
 
 def add_indent(text, num_spaces=4):
@@ -498,6 +501,15 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         self.sagemaker_metrics_client = session.client(
             "sagemaker-metrics", region_name, config=self.config
         )
+        # Instances are cached, so attribution set after this point would never reach
+        # user_agent_extra; the handler adds it on each request instead.
+        for client in (
+            self.sagemaker_client,
+            self.sagemaker_runtime_client,
+            self.sagemaker_featurestore_runtime_client,
+            self.sagemaker_metrics_client,
+        ):
+            register_created_by_user_agent(client)
         self._other_clients: Dict[str, Any] = {}
         self._other_clients_lock = threading.Lock()
 

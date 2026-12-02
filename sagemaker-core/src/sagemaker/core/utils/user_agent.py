@@ -101,10 +101,79 @@ def get_user_agent_extra_suffix() -> str:
         suffix = "{} md/{}#{}".format(suffix, STUDIO_PREFIX, studio_app_type)
 
     # Add created_by metadata if attribution has been set
-    created_by = os.environ.get(_CREATED_BY_ENV_VAR)
-    if created_by:
-        suffix = "{} md/{}#{}".format(
-            suffix, "createdBy", sanitize_user_agent_string_component(created_by)
-        )
+    created_by_component = get_created_by_user_agent_component()
+    if created_by_component:
+        suffix = "{} {}".format(suffix, created_by_component)
 
     return suffix
+
+
+_CREATED_BY_UA_PREFIX = "md/createdBy#"
+_CREATED_BY_HANDLER_ID = "sagemaker-created-by-user-agent"
+
+
+def get_created_by_user_agent_component():
+    """Return the ``md/createdBy#<source>`` User-Agent component, or None.
+
+    Reads the attribution environment variable each time it is called, so the
+    result reflects the attribution in force right now rather than when a
+    client was constructed.
+    """
+    created_by = os.environ.get(_CREATED_BY_ENV_VAR)
+    if not created_by:
+        return None
+    return "{}{}".format(_CREATED_BY_UA_PREFIX, sanitize_user_agent_string_component(created_by))
+
+
+def _add_created_by_to_user_agent(request, **kwargs):
+    """botocore ``before-send`` handler that appends the attribution component.
+
+    A client's ``user_agent_extra`` is fixed when the client is created, so an
+    attribution set afterwards, or a client built by a path that does not add
+    it, would otherwise send no ``md/createdBy`` at all. This handler runs on
+    every request attempt, adds the component only when attribution is set and
+    the header does not already carry one, and never raises: User-Agent
+    metadata must not break an API call. ``User-Agent`` is not part of the
+    SigV4 signature, so changing it after signing is safe.
+
+    Returns None so botocore sends the request normally.
+    """
+    try:
+        component = get_created_by_user_agent_component()
+        if not component:
+            return None
+        user_agent = request.headers.get("User-Agent")
+        if isinstance(user_agent, bytes):
+            user_agent = user_agent.decode("utf-8", "replace")
+        if not user_agent:
+            request.headers["User-Agent"] = component
+        elif _CREATED_BY_UA_PREFIX not in user_agent:
+            request.headers["User-Agent"] = "{} {}".format(user_agent, component)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return None
+
+
+def register_created_by_user_agent(client):
+    """Make ``client`` send the current attribution in its User-Agent on every request.
+
+    Safe to call more than once on the same client: the handler is registered
+    under a fixed unique id, so botocore keeps a single copy. Clients without a
+    botocore event system (for example test doubles) are returned unchanged.
+
+    Args:
+        client: A botocore/boto3 client.
+
+    Returns:
+        The same client, for chaining.
+    """
+    events = getattr(getattr(client, "meta", None), "events", None)
+    if events is None or not hasattr(events, "register"):
+        return client
+    try:
+        events.register(
+            "before-send", _add_created_by_to_user_agent, unique_id=_CREATED_BY_HANDLER_ID
+        )
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return client

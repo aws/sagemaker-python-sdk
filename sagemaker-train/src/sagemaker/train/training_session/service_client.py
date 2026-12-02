@@ -392,12 +392,16 @@ class ServiceClient:
         # the package, and only these lookups need it.
         from sagemaker.core.user_agent import get_user_agent_extra_suffix
 
+        from sagemaker.core.utils.user_agent import register_created_by_user_agent
+
         if not endpoint_url:
             return self._sagemaker_session.sagemaker_client
-        return self._sagemaker_session.boto_session.client(
-            "sagemaker",
-            endpoint_url=endpoint_url,
-            config=Config(user_agent_extra=get_user_agent_extra_suffix()),
+        return register_created_by_user_agent(
+            self._sagemaker_session.boto_session.client(
+                "sagemaker",
+                endpoint_url=endpoint_url,
+                config=Config(user_agent_extra=get_user_agent_extra_suffix()),
+            )
         )
 
     def _get_hub_client(self) -> Any:

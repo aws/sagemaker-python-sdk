@@ -255,6 +255,19 @@ class Session(object):  # pylint: disable=too-many-public-methods
         else:
             self.sagemaker_metrics_client = self.boto_session.client("sagemaker-metrics")
 
+        # Attribution (set_attribution) is read at request time, not baked into
+        # user_agent_extra, so it reaches these clients whether it was set before or
+        # after this Session was created, and whether or not the caller supplied them.
+        from sagemaker.core.utils.user_agent import register_created_by_user_agent
+
+        for client in (
+            self.sagemaker_client,
+            self.sagemaker_runtime_client,
+            self.sagemaker_featurestore_runtime_client,
+            self.sagemaker_metrics_client,
+        ):
+            register_created_by_user_agent(client)
+
         self.s3_client = self.boto_session.client("s3", region_name=self.boto_region_name)
         self.s3_resource = self.boto_session.resource("s3", region_name=self.boto_region_name)
 
