@@ -13,6 +13,7 @@
 """Telemetry module for SageMaker Python SDK to collect usage data and metrics."""
 
 from __future__ import absolute_import
+import atexit
 import contextlib
 import contextvars
 import logging
@@ -72,12 +73,40 @@ _telemetry_msg_shown = False
 # Seconds to wait for the telemetry endpoint before giving up on an event.
 TELEMETRY_REQUEST_TIMEOUT = 2
 
+# Default total seconds to wait at interpreter exit for pending telemetry sends.
+# Overridable with the SAGEMAKER_TELEMETRY_EXIT_TIMEOUT environment variable;
+# 0 disables the wait.
+TELEMETRY_EXIT_TIMEOUT = 2
+TELEMETRY_EXIT_TIMEOUT_ENV_VAR = "SAGEMAKER_TELEMETRY_EXIT_TIMEOUT"
+
+_pending_sends = set()
+_pending_sends_lock = threading.Lock()
+
+
+def _reset_pending_sends_after_fork():
+    """Give a forked child its own lock and an empty pending set.
+
+    The parent's send threads do not exist in the child, and the inherited lock
+    may have been held by one of them at the moment of the fork.
+    """
+    global _pending_sends, _pending_sends_lock  # pylint: disable=W0603
+    _pending_sends = set()
+    _pending_sends_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pending_sends_after_fork)
+
 # Telemetry must never sit in the caller's critical path, so every event is sent
 # from a daemon thread. A slow or unreachable telemetry endpoint (for example from
 # inside a VPC with no route to it) can no longer stall the SDK call the customer
-# actually made, and because the threads are daemons a pending send cannot delay
-# interpreter shutdown either. No event is ever dropped: one thread is started per
-# event.
+# actually made. One thread is started per event.
+#
+# Daemon threads are killed when the interpreter exits, so a short-lived script
+# that ends right after a decorated call would lose that event. An ``atexit``
+# handler therefore waits for pending sends, bounded in total by
+# TELEMETRY_EXIT_TIMEOUT seconds, so a hung endpoint can delay exit by at most
+# that long.
 #
 # Special case worth calling out: Feature Store ingestion is decorated at more than
 # one level (``ingest_dataframe`` and ``IngestionManagerPandas.run``), so a single
@@ -508,10 +537,66 @@ def _send_telemetry_request(
             # _send_telemetry_request_sync can fail once the interpreter starts
             # tearing down. Telemetry is best-effort, so drop the event silently.
             pass
+        finally:
+            with _pending_sends_lock:
+                _pending_sends.discard(threading.current_thread())
 
     thread = threading.Thread(target=_run, name="sagemaker-telemetry", daemon=True)
-    thread.start()
+    with _pending_sends_lock:
+        _pending_sends.add(thread)
+    try:
+        thread.start()
+    except Exception:
+        with _pending_sends_lock:
+            _pending_sends.discard(thread)
+        raise
     return thread
+
+
+def _exit_timeout() -> float:
+    """Return the total seconds to wait for pending sends at exit."""
+    value = os.environ.get(TELEMETRY_EXIT_TIMEOUT_ENV_VAR)
+    if value is None:
+        return TELEMETRY_EXIT_TIMEOUT
+    try:
+        timeout = float(value)
+    except ValueError:
+        return TELEMETRY_EXIT_TIMEOUT
+    if timeout != timeout or timeout < 0:  # NaN or negative
+        return TELEMETRY_EXIT_TIMEOUT
+    return timeout
+
+
+def _flush_pending_telemetry(timeout: float = None) -> None:
+    """Wait for pending telemetry sends, bounded in total by ``timeout`` seconds.
+
+    Registered with ``atexit`` so events from short-lived processes are not lost
+    when the interpreter kills daemon threads. Never raises.
+    """
+    try:
+        if timeout is None:
+            timeout = _exit_timeout()
+        if timeout <= 0:
+            return
+        deadline = perf_counter() + timeout
+        lock = _pending_sends_lock
+        if not lock.acquire(timeout=timeout):
+            return
+        try:
+            pending = list(_pending_sends)
+        finally:
+            lock.release()
+        for thread in pending:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                break
+            thread.join(remaining)
+    except (Exception, KeyboardInterrupt):  # pylint: disable=W0703
+        # At exit an interrupt should just end the wait, not print a traceback.
+        pass
+
+
+atexit.register(_flush_pending_telemetry)
 
 
 def _emit_failure_telemetry(
