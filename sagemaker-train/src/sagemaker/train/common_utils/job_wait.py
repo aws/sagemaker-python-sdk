@@ -15,7 +15,7 @@ from typing import Optional, Tuple, TYPE_CHECKING
 
 from sagemaker.core.resources import Job
 from sagemaker.core.utils.exceptions import FailedStatusError, TimeoutExceededError
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 if TYPE_CHECKING:
     from sagemaker.core.utils.logs import MultiLogStreamHandler
@@ -386,7 +386,7 @@ def _get_mlflow_presigned_url(
         import boto3
 
         # MLflow tracking servers are in prod, use default endpoint
-        sm_client = register_created_by_user_agent(boto3.Session().client("sagemaker"))
+        sm_client = create_sagemaker_client(boto3.Session(), "sagemaker")
 
         if ":mlflow-tracking-server/" in mlflow_arn:
             server_name = mlflow_arn.rsplit("/", 1)[-1]

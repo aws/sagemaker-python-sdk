@@ -10,7 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""Find SageMaker client constructions not wrapped in register_created_by_user_agent().
+"""Find SageMaker clients built without ``sagemaker.core.utils.client_factory``.
 
 Each SDK package keeps an identical copy of this file next to its ratchet test, so
 the check runs for whichever package a pull request changes.
@@ -21,7 +21,8 @@ from __future__ import absolute_import
 import ast
 from pathlib import Path
 
-WRAPPER = "register_created_by_user_agent"
+#: The one module allowed to call ``.client(...)`` for a SageMaker service.
+FACTORY_MODULE = "sagemaker-core/src/sagemaker/core/utils/client_factory.py"
 _SERVICE_ALIASES = {"runtime.sagemaker"}
 
 
@@ -58,45 +59,23 @@ def _service_name(call, constants):
     return None
 
 
-class _Finder(ast.NodeVisitor):
-    def __init__(self, constants):
-        self.constants = constants
-        self.scope = []
-        self.wrapped = set()
-        self.found = []  # (lineno, qualified scope name)
+def find_direct_clients(src_dir, repo_root):
+    """Return ``relpath:lineno`` for every SageMaker ``.client(...)`` call under ``src_dir``.
 
-    def _visit_scope(self, node):
-        self.scope.append(node.name)
-        self.generic_visit(node)
-        self.scope.pop()
-
-    visit_ClassDef = visit_FunctionDef = visit_AsyncFunctionDef = _visit_scope
-
-    def visit_Call(self, node):
-        if isinstance(node.func, ast.Name) and node.func.id == WRAPPER:
-            self.wrapped.update(id(arg) for arg in node.args)
-        if id(node) not in self.wrapped and is_sagemaker_service(
-            _service_name(node, self.constants)
-        ):
-            self.found.append((node.lineno, ".".join(self.scope)))
-        self.generic_visit(node)
-
-
-def find_unwrapped_clients(src_dir, repo_root, exempt=frozenset()):
-    """Return ``relpath:lineno`` for every unwrapped SageMaker client under ``src_dir``.
-
-    ``exempt`` holds ``(relpath, "Class.method")`` pairs for functions that build
-    clients and register the hook on them afterwards.
+    Calls inside :data:`FACTORY_MODULE` are the factory itself and are not reported.
     """
     src_dir, repo_root = Path(src_dir), Path(repo_root)
     found, scanned = [], 0
     for path in sorted(src_dir.rglob("*.py")):
         rel = path.relative_to(repo_root).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         scanned += 1
-        finder = _Finder(_module_string_constants(tree))
-        finder.visit(tree)
+        if rel == FACTORY_MODULE:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = _module_string_constants(tree)
         found.extend(
-            f"{rel}:{lineno}" for lineno, scope in finder.found if (rel, scope) not in exempt
+            f"{rel}:{node.lineno}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and is_sagemaker_service(_service_name(node, constants))
         )
     return found, scanned

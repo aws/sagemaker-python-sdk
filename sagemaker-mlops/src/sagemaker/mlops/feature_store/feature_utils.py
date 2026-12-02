@@ -34,7 +34,7 @@ from sagemaker.mlops.feature_store.ingestion_manager_pandas import IngestionMana
 from sagemaker.mlops.feature_store.inputs import TargetStoreEnum
 
 from sagemaker.core.utils import unique_name_from_base
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -366,12 +366,10 @@ def get_session_from_role(region: str, assume_role: str = None) -> Session:
 
     return Session(
         boto_session=boto_session,
-        sagemaker_client=register_created_by_user_agent(boto_session.client("sagemaker")),
-        sagemaker_runtime_client=register_created_by_user_agent(
-            boto_session.client("sagemaker-runtime")
-        ),
-        sagemaker_featurestore_runtime_client=register_created_by_user_agent(
-            boto_session.client("sagemaker-featurestore-runtime")
+        sagemaker_client=create_sagemaker_client(boto_session, "sagemaker"),
+        sagemaker_runtime_client=create_sagemaker_client(boto_session, "sagemaker-runtime"),
+        sagemaker_featurestore_runtime_client=create_sagemaker_client(
+            boto_session, "sagemaker-featurestore-runtime"
         ),
     )
 

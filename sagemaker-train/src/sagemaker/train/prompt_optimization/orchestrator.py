@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from .context import RunContext
 from .manifest import RunManifest
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 _logger = logging.getLogger(__name__)
 
@@ -404,7 +404,7 @@ class PipelineOrchestrator(Orchestrator):
             kwargs["region_name"] = region
         else:
             boto_session = boto3.session.Session(region_name=region)
-        sm_client = register_created_by_user_agent(boto_session.client("sagemaker", **kwargs))
+        sm_client = create_sagemaker_client(boto_session, "sagemaker", **kwargs)
         return PipelineSession(
             boto_session=boto_session, default_bucket=bucket, sagemaker_client=sm_client
         )

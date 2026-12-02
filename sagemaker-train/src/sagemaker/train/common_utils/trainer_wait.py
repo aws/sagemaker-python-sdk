@@ -13,7 +13,7 @@ from sagemaker.core.resources import TrainingJob
 from sagemaker.core.utils.exceptions import FailedStatusError, TimeoutExceededError
 
 from sagemaker.train.common_utils.mlflow_metrics_util import _MLflowMetricsUtil
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 
 @contextmanager
@@ -54,7 +54,7 @@ def _setup_mlflow_integration(
         ):
             return None, None, None
 
-        sm_client = register_created_by_user_agent(boto3.client("sagemaker"))
+        sm_client = create_sagemaker_client(boto3, "sagemaker")
         mlflow_arn = training_job.mlflow_config.mlflow_resource_arn
 
         response = sm_client.create_presigned_mlflow_app_url(Arn=mlflow_arn)

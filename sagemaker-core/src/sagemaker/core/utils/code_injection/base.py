@@ -15,7 +15,7 @@
 import os
 import boto3
 from botocore.config import Config
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 
 class Base:
@@ -44,6 +44,4 @@ class Base:
         # Create a custom config with the user agent
         custom_config = Config(region_name=self.region, user_agent_extra="SageMakerSDK/3.0")
 
-        self.client = register_created_by_user_agent(
-            self.session.client("sagemaker", config=custom_config)
-        )
+        self.client = create_sagemaker_client(self.session, "sagemaker", config=custom_config)

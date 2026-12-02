@@ -52,7 +52,7 @@ from sagemaker.core.common_utils import (
     resolve_value_from_config,
     format_tags,
 )
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +101,7 @@ class LocalSagemakerClient(object):  # pylint: disable=too-many-public-methods
 
         Returns: (dict) DescribeUserProfile response.
         """
-        boto_client = register_created_by_user_agent(
-            self.sagemaker_session.boto_session.client("sagemaker")
-        )
+        boto_client = create_sagemaker_client(self.sagemaker_session.boto_session, "sagemaker")
         return boto_client.describe_user_profile(
             DomainId=DomainId, UserProfileName=UserProfileName, **kwargs
         )

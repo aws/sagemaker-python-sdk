@@ -30,7 +30,7 @@ from sagemaker.core.training.configs import (
 from sagemaker.core.shapes import shapes
 from sagemaker.core.shapes import S3DataSource
 from sagemaker.core.resources import TrainingJob, ModelPackage
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 if TYPE_CHECKING:
     from sagemaker.train.prompt_optimization.prompt_template import PromptTemplate
@@ -481,7 +481,7 @@ class BaseTrainer(ABC):
 
         region = session.boto_region_name
         s3 = s3_client or session.boto_session.client("s3")
-        sm = sm_client or register_created_by_user_agent(session.boto_session.client("sagemaker"))
+        sm = sm_client or create_sagemaker_client(session.boto_session, "sagemaker")
         job_role = role or TrainDefaults.get_role(sagemaker_session=session)
 
         run_id = uuid.uuid4().hex[:12]

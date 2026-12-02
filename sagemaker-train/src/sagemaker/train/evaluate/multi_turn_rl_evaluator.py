@@ -26,7 +26,7 @@ from .mtrl_pipeline_templates import (
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.train.common_utils.telemetry_params import BASE_EVALUATOR_TELEMETRY_PARAMS
 from sagemaker.core.telemetry.constants import Feature
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 if TYPE_CHECKING:
     from .execution import MTRLEvaluationExecution
@@ -727,7 +727,7 @@ class MultiTurnRLEvaluator(BaseEvaluator):
         from .execution import MTRLEvaluationExecution, PipelineExecutionStatus
         from .constants import _get_pipeline_name_prefix, _TAG_SAGEMAKER_MODEL_EVALUATION
 
-        sm_client = register_created_by_user_agent(boto3.client("sagemaker", region_name=region))
+        sm_client = create_sagemaker_client(boto3, "sagemaker", region_name=region)
 
         pipeline_prefix = _get_pipeline_name_prefix(EvalType.MTRL)
         pipeline_name = pipeline_prefix

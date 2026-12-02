@@ -54,7 +54,7 @@ from sagemaker.core.helper.pipeline_variable import PipelineVariable, StrPipeVar
 from sagemaker.core.workflow.pipeline_capture import capture_create_job_request
 from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_by_pipeline
 from sagemaker.train.common_utils.preview import _warn_preview
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 _logger = logging.getLogger(__name__)
 
@@ -1049,7 +1049,7 @@ class GenAIEvaluator(BaseModel):
                 or os.environ.get("AWS_REGION", "us-west-2")
             )
             boto_session = boto3.Session(region_name=region)
-            sm_client = register_created_by_user_agent(boto_session.client("sagemaker"))
+            sm_client = create_sagemaker_client(boto_session, "sagemaker")
             return Session(boto_session=boto_session, sagemaker_client=sm_client)
         return v
 

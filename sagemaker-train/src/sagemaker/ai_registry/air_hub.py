@@ -28,7 +28,7 @@ from sagemaker.ai_registry.air_constants import (
 )
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.core.telemetry.constants import Feature
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class AIRHub:
         """Return the shared SageMaker client, creating it on first use."""
         if cls._sagemaker_client is None:
             # Use production SageMaker endpoint (default)
-            cls._sagemaker_client = register_created_by_user_agent(boto3.client("sagemaker"))
+            cls._sagemaker_client = create_sagemaker_client(boto3, "sagemaker")
         return cls._sagemaker_client
 
     @classmethod

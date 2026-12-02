@@ -45,7 +45,7 @@ from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.telemetry.constants import Feature
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.serve.ai_inference_recommender.listing import _boto_session
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ def describe_endpoint_traffic(
     )
 
     boto_session = _boto_session(sagemaker_session) or boto3.session.Session()
-    sagemaker = register_created_by_user_agent(boto_session.client("sagemaker"))
+    sagemaker = create_sagemaker_client(boto_session, "sagemaker")
     endpoint = sagemaker.describe_endpoint(EndpointName=endpoint_name)
     target = _resolve_target(sagemaker, endpoint, inference_component_name, variant_name)
     observability = _detailed_observability(sagemaker, endpoint)

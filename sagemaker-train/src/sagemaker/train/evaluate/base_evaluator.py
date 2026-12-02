@@ -49,7 +49,7 @@ from sagemaker.train.common_utils.recipe_utils import (
 from sagemaker.train.common_utils.validator import validate_hyperpod_compute
 from sagemaker.train.defaults import TrainDefaults
 from sagemaker.train.recipe_resolver import flatten_resolved_recipe
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 _logger = logging.getLogger(__name__)
 
@@ -406,7 +406,7 @@ class BaseEvaluator(BaseModel):
                     # Create/override session if it's None or scoped to wrong region
                     if session is None or session.boto_session.region_name != arn_region:
                         boto_session = boto3.Session(region_name=arn_region)
-                        sm_client = register_created_by_user_agent(boto_session.client("sagemaker"))
+                        sm_client = create_sagemaker_client(boto_session, "sagemaker")
                         session = Session(boto_session=boto_session, sagemaker_client=sm_client)
 
             # Resolve model information
@@ -466,7 +466,7 @@ class BaseEvaluator(BaseModel):
             )
 
             boto_session = boto3.Session(region_name=region)
-            sm_client = register_created_by_user_agent(boto_session.client("sagemaker"))
+            sm_client = create_sagemaker_client(boto_session, "sagemaker")
             return Session(boto_session=boto_session, sagemaker_client=sm_client)
         return v
 

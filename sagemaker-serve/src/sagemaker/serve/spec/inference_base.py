@@ -14,7 +14,7 @@
 
 from __future__ import absolute_import
 from abc import ABC, abstractmethod
-from sagemaker.core.utils.user_agent import register_created_by_user_agent
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 
 class CustomOrchestrator(ABC):
@@ -29,7 +29,7 @@ class CustomOrchestrator(ABC):
         if not hasattr(self, "_client") or not self._client:
             from boto3 import Session
 
-            self._client = register_created_by_user_agent(Session().client("sagemaker-runtime"))
+            self._client = create_sagemaker_client(Session(), "sagemaker-runtime")
         return self._client
 
     @abstractmethod
