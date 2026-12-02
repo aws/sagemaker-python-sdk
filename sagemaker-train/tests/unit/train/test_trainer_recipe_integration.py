@@ -4,11 +4,37 @@
 # may not use this file except in compliance with the License.
 """Integration tests for get_resolved_recipe() on all trainer types."""
 
+import contextlib
 import tempfile
 
 import pytest
 import yaml
 from unittest.mock import patch, MagicMock
+
+
+@contextlib.contextmanager
+def _serverless_train_patches():
+    """Patch the AWS calls SFTTrainer.train() makes; yield the TrainingJob mock."""
+    with (
+        patch("sagemaker.train.sft_trainer.TrainingJob") as mock_tj,
+        patch("sagemaker.train.sft_trainer.TrainDefaults") as mock_defaults,
+        patch("sagemaker.train.sft_trainer._create_input_data_config"),
+        patch("sagemaker.train.sft_trainer._convert_input_data_to_channels", return_value=[]),
+        patch("sagemaker.train.sft_trainer._create_output_config", return_value=MagicMock()),
+        patch("sagemaker.train.sft_trainer._create_serverless_config", return_value=MagicMock()),
+        patch("sagemaker.train.sft_trainer._create_mlflow_config", return_value=None),
+        patch("sagemaker.train.sft_trainer._create_model_package_config", return_value=None),
+        patch("sagemaker.train.sft_trainer._validate_hyperparameter_values"),
+        patch("sagemaker.train.sft_trainer._get_jumpstart_tags", return_value=[]),
+        patch("sagemaker.train.sft_trainer.is_multimodal_data", return_value=False),
+    ):
+        mock_session = MagicMock()
+        mock_session.boto_session.region_name = "us-west-2"
+        mock_defaults.get_sagemaker_session.return_value = mock_session
+        mock_defaults.get_role.return_value = "arn:aws:iam::123:role/Role"
+        mock_tj.create.return_value = MagicMock()
+        yield mock_tj
+
 
 # --- Fixtures ---
 
@@ -800,7 +826,7 @@ class TestFullRecipeTemplateResolution:
         "sagemaker.train.sft_trainer._resolve_model_and_name",
         return_value=("model_obj", "nova-lite-v2"),
     )
-    def test_serverless_non_spec_keys_dont_flow_into_train_hyperparameters(
+    def test_serverless_changed_non_spec_override_raises(
         self,
         mock_resolve,
         mock_validate_group,
@@ -808,7 +834,11 @@ class TestFullRecipeTemplateResolution:
         mock_eula,
         mock_hyperparams_with_full_template,
     ):
-        """Non-spec keys from full template are included in final training hyperparameters."""
+        """On serverless, changing a non-spec recipe value raises before the job is created.
+
+        Serverless training applies only the override-spec keys, so the value would be
+        recorded on the job but not used.
+        """
         mock_get_options.return_value = (mock_hyperparams_with_full_template, "model-arn", False)
 
         from sagemaker.train.sft_trainer import SFTTrainer
@@ -820,37 +850,14 @@ class TestFullRecipeTemplateResolution:
             overrides={"training_config": {"sequence_length": 8191}},
         )
 
-        with (
-            patch("sagemaker.train.sft_trainer.TrainingJob") as mock_tj,
-            patch("sagemaker.train.sft_trainer.TrainDefaults") as mock_defaults,
-            patch("sagemaker.train.sft_trainer._create_input_data_config"),
-            patch("sagemaker.train.sft_trainer._convert_input_data_to_channels", return_value=[]),
-            patch("sagemaker.train.sft_trainer._create_output_config", return_value=MagicMock()),
-            patch(
-                "sagemaker.train.sft_trainer._create_serverless_config", return_value=MagicMock()
-            ),
-            patch("sagemaker.train.sft_trainer._create_mlflow_config", return_value=None),
-            patch("sagemaker.train.sft_trainer._create_model_package_config", return_value=None),
-            patch("sagemaker.train.sft_trainer._validate_hyperparameter_values"),
-            patch("sagemaker.train.sft_trainer._get_jumpstart_tags", return_value=[]),
-        ):
+        with _serverless_train_patches() as mock_tj:
+            with pytest.raises(ValueError, match="can't apply these keys") as exc_info:
+                trainer.train(wait=False)
+            mock_tj.create.assert_not_called()
 
-            mock_session = MagicMock()
-            mock_session.boto_session.region_name = "us-west-2"
-            mock_defaults.get_sagemaker_session.return_value = mock_session
-            mock_defaults.get_role.return_value = "arn:aws:iam::123:role/Role"
-            mock_tj.create.return_value = MagicMock()
-
-            trainer.train(wait=False)
-
-            call_kwargs = mock_tj.create.call_args[1]
-            final_hp = call_kwargs["hyper_parameters"]
-
-            # Non-spec key is now in final hyperparameters
-            assert "sequence_length" in final_hp
-            assert final_hp["sequence_length"] == "8191"
-            # Other full template keys also present
-            assert "warmup_ratio" not in final_hp
+        message = str(exc_info.value)
+        assert "sequence_length: not configurable (recipe value: 4096)" in message
+        assert "learning_rate" in message  # lists the configurable hyperparameters
 
     @patch("sagemaker.train.sft_trainer._validate_eula_for_gated_model", return_value=False)
     @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
@@ -1096,6 +1103,178 @@ class TestFullRecipeTemplateResolution:
 
 
 # --- Tests that recipe/overrides flow into train() ---
+
+
+class TestServerlessOverridesSpecValidation:
+    """Serverless train() rejects recipe/overrides changes the service would ignore.
+
+    The template mirrors a Hub SMTJ template: spec keys are ``{{placeholders}}`` and every
+    other field is a literal the serverless service keeps as-is.
+    """
+
+    TEMPLATE = {
+        "run": {"name": "{{name}}"},
+        "training_config": {
+            "max_epochs": "{{max_epochs}}",
+            "save_steps": 0,
+            "eval_steps": 0,
+            "optim": {"lr": "{{learning_rate}}", "betas": [0.9, 0.95]},
+        },
+    }
+    SPEC = {
+        "name": {"default": "my-run", "type": "string"},
+        "max_epochs": {"default": 5, "type": "integer", "min": 1, "max": 100},
+        "learning_rate": {"default": 1e-4, "type": "float", "min": 1e-7, "max": 1.0},
+    }
+
+    @pytest.fixture
+    def make_trainer(self):
+        """Build an SFTTrainer backed by real FineTuningOptions and the template above."""
+        import copy
+
+        from sagemaker.train.common import FineTuningOptions
+
+        def _options(*_args, **_kwargs):
+            options = FineTuningOptions(copy.deepcopy(self.SPEC))
+            options._full_recipe_template = copy.deepcopy(self.TEMPLATE)
+            return options, "model-arn", False
+
+        with (
+            patch("sagemaker.train.sft_trainer._validate_eula_for_gated_model", return_value=False),
+            patch(
+                "sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn",
+                side_effect=_options,
+            ),
+            patch(
+                "sagemaker.train.sft_trainer._validate_and_resolve_model_package_group",
+                return_value="my-group",
+            ),
+            patch(
+                "sagemaker.train.sft_trainer._resolve_model_and_name",
+                return_value=("model_obj", "openai-reasoning-gpt-oss-20b"),
+            ),
+        ):
+            from sagemaker.train.sft_trainer import SFTTrainer
+
+            def _make(**kwargs):
+                return SFTTrainer(
+                    model="openai-reasoning-gpt-oss-20b",
+                    model_package_group="my-group",
+                    training_dataset="s3://bucket/train.jsonl",
+                    **kwargs,
+                )
+
+            yield _make
+
+    def _train(self, trainer):
+        """Run train() and return (TrainingJob mock, sent hyperparameters or None)."""
+        with _serverless_train_patches() as mock_tj:
+            trainer.train(wait=False)
+        hp = mock_tj.create.call_args[1]["hyper_parameters"] if mock_tj.create.called else None
+        return mock_tj, hp
+
+    def test_flat_non_spec_overrides_raise_before_submit(self, make_trainer):
+        """The P565023205 case: save_steps/eval_steps are in the recipe but not the spec."""
+        trainer = make_trainer(overrides={"save_steps": 60, "eval_steps": 60, "max_epochs": 3})
+        with _serverless_train_patches() as mock_tj:
+            with pytest.raises(ValueError) as exc_info:
+                trainer.train(wait=False)
+            mock_tj.create.assert_not_called()
+        message = str(exc_info.value)
+        assert "eval_steps: not configurable (recipe value: 0)" in message
+        assert "save_steps: not configurable (recipe value: 0)" in message
+        assert "max_epochs" not in message.split("Configurable hyperparameters")[0]
+
+    def test_nested_non_spec_overrides_raise(self, make_trainer):
+        trainer = make_trainer(overrides={"training_config": {"save_steps": 60}})
+        with _serverless_train_patches(), pytest.raises(ValueError, match="save_steps"):
+            trainer.train(wait=False)
+
+    def test_changed_list_value_raises(self, make_trainer):
+        """List fields (not sent as hyperparameters) are checked too."""
+        trainer = make_trainer(overrides={"betas": [0.8, 0.9]})
+        with _serverless_train_patches(), pytest.raises(ValueError, match="betas"):
+            trainer.train(wait=False)
+
+    def test_dry_run_also_raises(self, make_trainer):
+        trainer = make_trainer(overrides={"save_steps": 60})
+        with _serverless_train_patches(), pytest.raises(ValueError, match="save_steps"):
+            trainer.train(wait=False, dry_run=True)
+
+    def test_recipe_file_non_spec_change_raises(self, make_trainer, tmp_path):
+        recipe = tmp_path / "recipe.yaml"
+        recipe.write_text(yaml.dump({"training_config": {"save_steps": 60}}))
+        trainer = make_trainer(recipe=str(recipe))
+        with _serverless_train_patches(), pytest.raises(ValueError, match="save_steps"):
+            trainer.train(wait=False)
+
+    def test_recipe_field_bound_to_spec_key_suggests_spec_key(self, make_trainer):
+        """'lr' holds the {{learning_rate}} placeholder; point the user at learning_rate."""
+        trainer = make_trainer(overrides={"lr": 5e-6})
+        with _serverless_train_patches(), pytest.raises(ValueError) as exc_info:
+            trainer.train(wait=False)
+        assert "lr: set the hyperparameter 'learning_rate' instead" in str(exc_info.value)
+
+    def test_key_not_in_recipe_raises(self, make_trainer):
+        trainer = make_trainer(overrides={"bogus_key": 1})
+        with _serverless_train_patches(), pytest.raises(ValueError) as exc_info:
+            trainer.train(wait=False)
+        assert "bogus_key: not in the recipe" in str(exc_info.value)
+
+    def test_unchanged_non_spec_values_are_allowed_and_not_sent(self, make_trainer, tmp_path):
+        """A recipe file copied from the template only fails on values it changes."""
+        import copy
+
+        # Like a GitHub recipe: concrete values where the Hub template has placeholders.
+        recipe_content = copy.deepcopy(self.TEMPLATE)
+        recipe_content["run"]["name"] = "my-run"
+        recipe_content["training_config"]["max_epochs"] = 2
+        recipe_content["training_config"]["optim"]["lr"] = 1e-4  # equals learning_rate
+        recipe = tmp_path / "recipe.yaml"
+        recipe.write_text(yaml.dump(recipe_content))
+        trainer = make_trainer(recipe=str(recipe), overrides={"save_steps": 0})
+
+        mock_tj, hp = self._train(trainer)
+
+        mock_tj.create.assert_called_once()
+        assert hp["max_epochs"] == "2"
+        for key in ("save_steps", "eval_steps", "betas", "lr"):
+            assert key not in hp
+
+    def test_spec_overrides_still_flow(self, make_trainer):
+        trainer = make_trainer(overrides={"training_config": {"max_epochs": 3}})
+        _, hp = self._train(trainer)
+        assert hp["max_epochs"] == "3"
+
+    def test_dotted_spec_override_flows(self, make_trainer):
+        """A dotted override key for a spec field is sent under the spec name."""
+        trainer = make_trainer(overrides={"training_config.max_epochs": 4})
+        _, hp = self._train(trainer)
+        assert hp["max_epochs"] == "4"
+
+    def test_hyperparameters_path_combined_with_bad_override_raises(self, make_trainer):
+        trainer = make_trainer(overrides={"save_steps": 60})
+        trainer.hyperparameters.max_epochs = 3
+        with _serverless_train_patches(), pytest.raises(ValueError, match="save_steps"):
+            trainer.train(wait=False)
+
+    def test_serverful_still_forwards_non_spec_overrides(self, make_trainer):
+        """Serverful compute sends the full resolved recipe, so non-spec overrides apply."""
+        trainer = make_trainer(overrides={"save_steps": 60})
+        trainer.compute = MagicMock()
+        hp = trainer._apply_recipe_to_hyperparameters({})
+        assert hp["save_steps"] == "60"
+
+    def test_flag_off_keeps_previous_forwarding(self, make_trainer):
+        """Trainers that opt out (MultiTurnRLTrainer) keep forwarding non-spec keys."""
+        from sagemaker.train.multi_turn_rl_trainer import MultiTurnRLTrainer
+        from sagemaker.train.sft_trainer import SFTTrainer
+
+        assert MultiTurnRLTrainer._serverless_overrides_spec_only is False
+        trainer = make_trainer(overrides={"save_steps": 60})
+        with patch.object(SFTTrainer, "_serverless_overrides_spec_only", False):
+            hp = trainer._apply_recipe_to_hyperparameters({})
+        assert hp["save_steps"] == "60"
 
 
 class TestSFTTrainerRecipeFlowsIntoTrain:

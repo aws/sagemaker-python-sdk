@@ -10,7 +10,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime as _datetime
-from typing import Optional, Dict, Any, Callable, List, Union, TYPE_CHECKING
+from typing import Optional, Dict, Any, Callable, ClassVar, List, Union, TYPE_CHECKING
 from urllib.parse import urlparse
 
 import boto3
@@ -68,7 +68,11 @@ from sagemaker.train.common_utils.cloudwatch_metrics import (
     _get_smhp_log_group,
 )
 from sagemaker.train.common_utils.log_streamer import LogStreamer, stream_log_loop
-from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
+from sagemaker.core.telemetry.telemetry_logging import (
+    _emit_failure_telemetry,
+    _telemetry_emitter,
+    TelemetryParamType,
+)
 from sagemaker.core.telemetry.constants import Feature
 from sagemaker.core.workflow.pipeline_context import PipelineSession
 from sagemaker.train.defaults import TrainDefaults
@@ -122,6 +126,11 @@ class BaseTrainer(ABC):
         notification_rule_arn (str):
             String of the EventBridge rule that is set up when enabling job notifications.
     """
+
+    # On serverless compute, the service applies only the recipe's override-spec keys and
+    # uses the recipe's own values for everything else. When True, ``overrides``/``recipe``
+    # keys outside the spec raise at train() time instead of being sent and ignored.
+    _serverless_overrides_spec_only: ClassVar[bool] = True
 
     # Class-level attributes with default values
     sagemaker_session: Optional[Session] = None
@@ -919,6 +928,111 @@ class BaseTrainer(ABC):
 
         return keys
 
+    @staticmethod
+    def _recipe_leaf_values(recipe: Any) -> Dict[str, Any]:
+        """Map each leaf name in a nested recipe dict to its value.
+
+        Lists are kept whole as values. A dotted key (``"training_config.save_steps"``) is
+        reduced to its last segment, the name the resolver and the service use. If a leaf
+        name appears more than once, the last one wins, as in ``flatten_resolved_recipe``.
+        """
+        leaves: Dict[str, Any] = {}
+
+        def _walk(obj):
+            for key, value in obj.items():
+                if isinstance(value, dict):
+                    _walk(value)
+                else:
+                    leaves[str(key).rsplit(".", 1)[-1]] = value
+
+        if isinstance(recipe, dict):
+            _walk(recipe)
+        return leaves
+
+    def _validate_serverless_override_keys(self) -> set:
+        """Reject ``recipe``/``overrides`` changes serverless training would ignore.
+
+        Serverless training builds the job's recipe from the override-spec keys only
+        (``self.hyperparameters._specs``); every other recipe field keeps the recipe's
+        value. A ``recipe`` or ``overrides`` key outside the spec would be recorded on the
+        job but have no effect, so this raises before the job is submitted. This matches
+        the ``hyperparameters`` path, where a name outside the spec raises
+        ``AttributeError``.
+
+        A key outside the spec whose value equals the recipe's value is allowed, so a
+        recipe file copied from the Hub template still works.
+
+        Returns:
+            The leaf names provided through ``recipe`` and ``overrides``, with dotted keys
+            reduced to their last segment.
+
+        Raises:
+            ValueError: If ``recipe`` or ``overrides`` changes one or more recipe values
+                that are not configurable hyperparameters for the model.
+        """
+        from sagemaker.train.recipe_resolver import _load_user_recipe
+
+        user_values: Dict[str, Any] = {}
+        recipe_path = getattr(self, "_recipe_path", None)
+        if recipe_path:
+            user_values.update(self._recipe_leaf_values(_load_user_recipe(recipe_path)))
+        overrides = getattr(self, "_overrides", None)
+        if isinstance(overrides, dict):
+            user_values.update(self._recipe_leaf_values(overrides))
+
+        spec_keys = set(self.hyperparameters._specs)
+        candidates = {k: v for k, v in user_values.items() if k not in spec_keys}
+        if not candidates:
+            return set(user_values)
+
+        template_values = self._recipe_leaf_values(self._fetch_full_recipe_template())
+
+        def _same(a, b):
+            return a == b or str(a) == str(b)
+
+        def _bound_spec_key(recipe_value):
+            """Spec key a template field is bound to through a {{placeholder}}, if any."""
+            if not isinstance(recipe_value, str):
+                return None
+            match = re.fullmatch(r"\{\{\s*(\w+)\s*\}\}", recipe_value)
+            return match.group(1) if match and match.group(1) in spec_keys else None
+
+        rejected = {}
+        for key, value in candidates.items():
+            if key in template_values:
+                bound = _bound_spec_key(template_values[key])
+                # A field bound to a spec key takes that key's value, so compare to it.
+                base = getattr(self.hyperparameters, bound, None) if bound else template_values[key]
+                if _same(value, base):
+                    continue
+            rejected[key] = template_values.get(key)
+        if not rejected:
+            return set(user_values)
+
+        lines = []
+        for key in sorted(rejected):
+            recipe_value = rejected[key]
+            bound = _bound_spec_key(recipe_value)
+            if bound:
+                lines.append(f"  - {key}: set the hyperparameter '{bound}' instead")
+            elif key in template_values:
+                lines.append(f"  - {key}: not configurable (recipe value: {recipe_value!r})")
+            else:
+                lines.append(f"  - {key}: not in the recipe")
+        model = getattr(self, "_model_name", None) or "this model"
+        exc = ValueError(
+            f"Serverless training for {model} can't apply these keys from 'recipe' or "
+            f"'overrides':\n" + "\n".join(lines) + "\n"
+            "Serverless training only applies the model's configurable hyperparameters, so "
+            "the job would run with the recipe's values for these keys. Configurable "
+            f"hyperparameters: {sorted(spec_keys)}. Remove these keys, or see "
+            "trainer.hyperparameters.get_info() for each option's range."
+        )
+        _emit_failure_telemetry(
+            Feature.MODEL_CUSTOMIZATION, "BaseTrainer._validate_serverless_override_keys", exc
+        )
+        raise exc
+
     def _apply_recipe_to_hyperparameters(
         self,
         final_hyperparameters: Dict[str, Any],
@@ -936,13 +1050,20 @@ class BaseTrainer(ABC):
         For serverless training (``self.compute`` is None), only user-provided
         keys (from .hyperparameters.*, recipe or overrides dict) are included because
         CreateTrainingJob limits HyperParameters to
-        100 members and the full resolved recipe can exceed that.
+        100 members and the full resolved recipe can exceed that. Serverless training
+        also applies only the recipe's override-spec keys, so a ``recipe``/``overrides``
+        key outside the spec whose value differs from the recipe raises instead of being
+        sent and ignored (see ``_validate_serverless_override_keys``).
 
         Args:
             final_hyperparameters: The hyperparameters dict from to_dict().
 
         Returns:
             The updated hyperparameters dict with recipe values applied.
+
+        Raises:
+            ValueError: On serverless compute, if ``recipe`` or ``overrides`` changes a
+                recipe value that is not a configurable hyperparameter for the model.
         """
         if not hasattr(self, "hyperparameters") or not isinstance(
             getattr(self.hyperparameters, "_specs", None), dict
@@ -960,6 +1081,10 @@ class BaseTrainer(ABC):
         # Serverless (compute is None) → only user-provided keys + defaults;
         allowed_keys = None
         if getattr(self, "compute", None) is None:
+            override_leaf_keys: set = set()
+            if self._serverless_overrides_spec_only:
+                # Raises before anything is submitted if a non-spec value was changed.
+                override_leaf_keys = self._validate_serverless_override_keys()
             try:
                 allowed_keys = self._get_user_provided_recipe_keys()
             except Exception as e:
@@ -969,6 +1094,14 @@ class BaseTrainer(ABC):
                     e,
                 )
                 allowed_keys = None
+            if self._serverless_overrides_spec_only:
+                # Serverless applies spec keys only; never send the rest.
+                spec_keys = set(self.hyperparameters._specs)
+                allowed_keys = (
+                    spec_keys
+                    if allowed_keys is None
+                    else (set(allowed_keys) | override_leaf_keys) & spec_keys
+                )
 
         for k, v in flat.items():
             if v is None:
