@@ -169,8 +169,8 @@ class TestHandler:
         ua._add_created_by_to_user_agent(req)
         assert req.headers["User-Agent"].count("md/createdBy#") == 1
 
-    def test_idempotent_across_retry_attempts(self):
-        """before-send fires once per attempt on the same request object."""
+    def test_idempotent_when_invoked_repeatedly(self):
+        """Running the handler again on the same request adds no second tag."""
         set_attribution(Attribution.SAGEMAKER_AGENT_PLUGIN)
         req = _request("Boto3/1.0")
         for _ in range(5):

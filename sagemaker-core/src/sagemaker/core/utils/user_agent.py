@@ -115,9 +115,10 @@ _CREATED_BY_HANDLER_ID = "sagemaker-created-by-user-agent"
 def get_created_by_user_agent_component():
     """Return the ``md/createdBy#<source>`` User-Agent component, or None.
 
-    Reads the attribution environment variable each time it is called, so the
-    result reflects the attribution in force right now rather than when a
-    client was constructed.
+    Reads the attribution environment variable each time it is called. The
+    request-time handler only adds the component when the User-Agent has none,
+    so a client built with an attribution already in its static suffix keeps
+    that value.
     """
     created_by = os.environ.get(_CREATED_BY_ENV_VAR)
     if not created_by:
