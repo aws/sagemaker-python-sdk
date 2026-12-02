@@ -82,6 +82,21 @@ TELEMETRY_EXIT_TIMEOUT_ENV_VAR = "SAGEMAKER_TELEMETRY_EXIT_TIMEOUT"
 _pending_sends = set()
 _pending_sends_lock = threading.Lock()
 
+
+def _reset_pending_sends_after_fork():
+    """Give a forked child its own lock and an empty pending set.
+
+    The parent's send threads do not exist in the child, and the inherited lock
+    may have been held by one of them at the moment of the fork.
+    """
+    global _pending_sends, _pending_sends_lock  # pylint: disable=W0603
+    _pending_sends = set()
+    _pending_sends_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pending_sends_after_fork)
+
 # Telemetry must never sit in the caller's critical path, so every event is sent
 # from a daemon thread. A slow or unreachable telemetry endpoint (for example from
 # inside a VPC with no route to it) can no longer stall the SDK call the customer
@@ -564,14 +579,20 @@ def _flush_pending_telemetry(timeout: float = None) -> None:
         if timeout <= 0:
             return
         deadline = perf_counter() + timeout
-        with _pending_sends_lock:
+        lock = _pending_sends_lock
+        if not lock.acquire(timeout=timeout):
+            return
+        try:
             pending = list(_pending_sends)
+        finally:
+            lock.release()
         for thread in pending:
             remaining = deadline - perf_counter()
             if remaining <= 0:
                 break
             thread.join(remaining)
-    except Exception:  # pylint: disable=W0703
+    except (Exception, KeyboardInterrupt):  # pylint: disable=W0703
+        # At exit an interrupt should just end the wait, not print a traceback.
         pass
 
 

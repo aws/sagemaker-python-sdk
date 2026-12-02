@@ -175,18 +175,53 @@ def test_flush_with_zero_timeout_does_not_wait():
             thread.join(timeout=5)
 
 
-def test_flush_reads_the_timeout_from_the_environment(monkeypatch):
-    monkeypatch.setenv(TELEMETRY_EXIT_TIMEOUT_ENV_VAR, "0")
-    with patch.object(threading.Thread, "join") as mock_join:
+@pytest.mark.parametrize("value,should_wait", [("0", False), ("5", True)])
+def test_flush_reads_the_timeout_from_the_environment(monkeypatch, value, should_wait):
+    monkeypatch.setenv(TELEMETRY_EXIT_TIMEOUT_ENV_VAR, value)
+    fake = MagicMock(spec=threading.Thread)
+    with telemetry_module._pending_sends_lock:
+        telemetry_module._pending_sends.add(fake)
+    try:
+        _flush_pending_telemetry()
+    finally:
         with telemetry_module._pending_sends_lock:
-            telemetry_module._pending_sends.add(MagicMock(spec=threading.Thread))
-        try:
-            _flush_pending_telemetry()
-        finally:
-            with telemetry_module._pending_sends_lock:
-                for t in [t for t in telemetry_module._pending_sends if isinstance(t, MagicMock)]:
-                    telemetry_module._pending_sends.discard(t)
-    mock_join.assert_not_called()
+            telemetry_module._pending_sends.discard(fake)
+    assert fake.join.called is should_wait
+
+
+def test_flush_swallows_keyboard_interrupt():
+    """Ctrl-C during the exit wait should end the wait, not print a traceback."""
+    fake = MagicMock(spec=threading.Thread)
+    fake.join.side_effect = KeyboardInterrupt
+    with telemetry_module._pending_sends_lock:
+        telemetry_module._pending_sends.add(fake)
+    try:
+        _flush_pending_telemetry(timeout=1)
+    finally:
+        with telemetry_module._pending_sends_lock:
+            telemetry_module._pending_sends.discard(fake)
+    fake.join.assert_called_once()
+
+
+def test_flush_is_bounded_when_the_lock_is_stuck():
+    lock = telemetry_module._pending_sends_lock
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            held.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    try:
+        assert held.wait(timeout=5)
+        start = perf_counter()
+        _flush_pending_telemetry(timeout=0.3)
+        assert perf_counter() - start < 5
+    finally:
+        release.set()
+        holder.join(timeout=5)
 
 
 def test_flush_with_nothing_pending_returns_immediately():
@@ -302,23 +337,67 @@ def test_every_pending_event_is_delivered_at_exit(tmp_path):
     assert _sent_count(marker) == 25
 
 
-def test_a_hung_endpoint_delays_exit_by_at_most_the_timeout(tmp_path):
+def test_a_hung_endpoint_delays_exit_by_the_configured_timeout(tmp_path):
+    """The exit wait is measured inside the child, so import time is not counted."""
     marker = str(tmp_path / "marker")
-    script = _CHILD_PREAMBLE + """
-    t._send_telemetry_request(1, [1], MagicMock())
+    script = (
+        """
+    import atexit, sys, time
+    END = []
+    # atexit runs handlers last-in first-out, so this one runs after the flush.
+    atexit.register(lambda: print("EXIT_WAIT=%.3f" % (time.perf_counter() - END[0])))
     """
-    start = perf_counter()
+        + _CHILD_PREAMBLE
+        + """
+    t._send_telemetry_request(1, [1], MagicMock())
+    END.append(time.perf_counter())
+    """
+    )
     result = _run_python(
         script,
         [marker, "30"],
         env_overrides={TELEMETRY_EXIT_TIMEOUT_ENV_VAR: "0.5"},
         cwd=str(tmp_path),
     )
-    elapsed = perf_counter() - start
     assert result.returncode == 0, result.stderr
     assert _sent_count(marker) == 0
-    # 30 s is the hung send; anything well under it shows the exit wait was bounded.
-    assert elapsed < 20
+    waited = float(result.stdout.split("EXIT_WAIT=")[1].split()[0])
+    # It waited for the send, then gave up near 0.5 s rather than the 2 s default.
+    assert 0.4 <= waited < 1.5, waited
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is POSIX only")
+def test_forked_child_gets_a_fresh_lock_and_pending_set(tmp_path):
+    """A child forked while the lock is held must not deadlock on it at exit."""
+    marker = str(tmp_path / "marker")
+    script = _CHILD_PREAMBLE + """
+    import signal
+    t._pending_sends_lock.acquire()
+    t._pending_sends.add(MagicMock())
+    pid = os.fork()
+    if pid == 0:
+        ok = t._pending_sends_lock.acquire(timeout=2)
+        t._pending_sends_lock.release()
+        assert ok and not t._pending_sends
+        t._send_telemetry_request(1, [1], MagicMock())
+        sys.exit(0)  # normal exit, so the atexit flush runs in the child
+    t._pending_sends_lock.release()
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            print("CHILD_EXIT=%d" % os.waitstatus_to_exitcode(status))
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        print("CHILD_HUNG")
+    """
+    result = _run_python(script, [marker, "0.2"], cwd=str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "CHILD_EXIT=0" in result.stdout, result.stdout + result.stderr
+    assert _sent_count(marker) == 1
 
 
 def test_decorated_call_event_is_delivered_when_the_script_exits(tmp_path):
