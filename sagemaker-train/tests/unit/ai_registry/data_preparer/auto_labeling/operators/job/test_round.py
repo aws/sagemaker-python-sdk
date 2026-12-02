@@ -14,16 +14,22 @@
 
 from __future__ import absolute_import
 
+import decimal
 import importlib
 import json
 import os
 import random
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
+from sagemaker.ai_registry.data_preparer.auto_labeling import shapes as S
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import client as J
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import register
@@ -1774,3 +1780,209 @@ class TestRouteRefinementPerClassValFloor:
             assert at_average_floor == refused, (val_counts, reason)
         assert refines > 500
 
+
+# --- Routing.MaxReviewRows through the round -------------------------------------------
+
+
+def test_no_max_review_rows_is_the_round_without_the_keyword(proj, monkeypatch):
+    """max_review_rows=None builds the same request, digest, summary and invocation as before."""
+    _Fake().install(monkeypatch)
+    before = R.prepare_round(**proj.corpus_kw())
+    given = R.prepare_round(**proj.corpus_kw(max_review_rows=None))
+    for field in ("request_text", "request_sha256", "request", "invocation"):
+        assert getattr(given, field) == getattr(before, field), field
+    routing = before.document["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]
+    assert routing == {"ReviewDatasetName": "support-review"}
+    assert "MaxReviewRows" not in before.request_text
+    assert "max_review_rows" not in before.request and "max_review_rows" not in before.invocation
+
+
+def test_max_review_rows_reaches_routing_the_summary_and_the_reattach_digest(proj, monkeypatch):
+    fake = _Fake().install(monkeypatch)
+    uncapped = R.prepare_round(**proj.corpus_kw())
+    plan = R.prepare_round(**proj.corpus_kw(max_review_rows=20))
+    routing = plan.document["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]
+    assert routing == {"ReviewDatasetName": "support-review", "MaxReviewRows": 20}
+    assert plan.request["max_review_rows"] == 20 and plan.invocation["max_review_rows"] == 20
+    assert plan.request_sha256 != uncapped.request_sha256
+    # the same run id with a different cap is a different request: no re-attach to the old job
+    R.submit_round(plan, **_shim(plan))
+    Path(plan.job_record_path).write_text(json.dumps({"request_sha256": plan.request_sha256}))
+    changed = R.prepare_round(**proj.corpus_kw(max_review_rows=30))
+    fake.uploads.clear()
+    with pytest.raises(
+        DataPreparerOperatorError, match="already names a job submitted with a different request"
+    ):
+        R.submit_round(changed, **_shim(changed))
+    assert fake.uploads == {}
+
+
+_CAPPED_SUMMARY = {
+    "Status": "Certified",
+    "RowsLabeled": 30,
+    "RowsAccepted": 12,
+    "RowsRouted": 18,
+    "SpotCheckRows": 2,
+    "MaxReviewRows": 8,
+    "RowsRoutedNotReviewed": 10,
+    "Warnings": [],
+    "JurorModelIds": [MODEL_A, MODEL_B, MODEL_C],
+}
+
+
+def test_the_review_cap_counts_reach_the_round_summary_and_the_run_log(proj, monkeypatch):
+    # MaxReviewRows and RowsRoutedNotReviewed reached labeling_summary.json but not the
+    # round summary or the run log's job_summary, so rows_routed: 18 read as 18 reviewed.
+    fake = _Fake(summary=dict(_CAPPED_SUMMARY)).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(max_review_rows=8), fake)
+    s = R.round_summary(outs)
+    assert (s["rows_routed"], s["max_review_rows"], s["rows_routed_not_reviewed"]) == (18, 8, 10)
+    js = outs.record.artifact["job_summary"]
+    assert (js["MaxReviewRows"], js["RowsRoutedNotReviewed"]) == (8, 10)
+
+
+def test_the_review_cap_counts_are_none_without_a_cap(proj, monkeypatch):
+    uncapped = {
+        k: v
+        for k, v in _CAPPED_SUMMARY.items()
+        if k not in ("MaxReviewRows", "RowsRoutedNotReviewed")
+    }
+    fake = _Fake(summary=uncapped).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(), fake)
+    s = R.round_summary(outs)
+    assert s["max_review_rows"] is None and s["rows_routed_not_reviewed"] is None
+    js = outs.record.artifact["job_summary"]
+    assert "MaxReviewRows" not in js and "RowsRoutedNotReviewed" not in js
+
+
+def test_the_report_counts_capped_review_rows_from_the_run_log_job_summary(proj, monkeypatch):
+    # With no labeling_summary.json the report reads the run log's job_summary; it
+    # counted all 18 routed rows as review rows because the cap counts were not there.
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _run_log
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
+
+    fake = _Fake(summary=dict(_CAPPED_SUMMARY)).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(max_review_rows=8), fake)
+    job_ids = _run_log.append_entries(proj.root, outs.record.jobs)
+    _run_log.append_entry(proj.root, outs.record.artifact_entry(job_ids))
+    assert not os.path.exists(os.path.join(proj.root, "labeling_summary.json"))
+    summary = render._job_summary(proj.root)
+    assert summary["RowsRouted"] == 18
+    assert render._review_split_counts(proj.root, summary) == (
+        {"low_confidence": 8, "spot_check": 2},
+        10,
+    )
+
+
+def test_run_labeling_round_keys_its_run_id_on_the_cap_only_when_set(proj, monkeypatch):
+    seen = []
+
+    def stop(**kw):
+        seen.append(kw)
+        raise DataPreparerOperatorError("stop")
+
+    monkeypatch.setattr(R, "prepare_round", stop)
+    data = SimpleNamespace(
+        task="classification",
+        text_fields=["text"],
+        labels=["a", "b"],
+        label_field="gt_label",
+        region="us-west-2",
+    )
+    kw = dict(
+        spec=proj.spec,
+        stage="corpus",
+        s3_prefix="s3://b/p/",
+        role_arn=ROLE,
+        input_data=proj.corpus,
+        eval_data=proj.test,
+        out=os.path.join(proj.root, "labeled.json"),
+        dataset_name="support",
+        demos_per_class=0,
+        review_dataset_name="support-review",
+    )
+    for cap in (None, 20, 30):
+        with pytest.raises(DataPreparerOperatorError, match="stop"):
+            R.run_labeling_round(proj.root, data, max_review_rows=cap, **kw)
+    assert [s["max_review_rows"] for s in seen] == [None, 20, 30]
+    assert all(s["review_dataset_name"] == "support-review" for s in seen)
+    ids = [s["run_id"] for s in seen]
+    # no cap: the run id from the key without it, as before
+    key = _digest.sha256_json(
+        [
+            _digest.sha256_file(proj.spec),
+            R.DEFAULT_LABELING_MODEL,
+            0,
+            "support",
+            proj.corpus,
+            proj.test,
+        ]
+    )
+    assert ids[0] == f"corpus-iter0-{key[:8]}"
+    assert len(set(ids)) == 3
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 2.5, "10"])
+def test_an_invalid_max_review_rows_is_refused_as_routing_refuses_it(proj, monkeypatch, value):
+    _Fake().install(monkeypatch)
+    with pytest.raises(ValidationError):
+        S.Routing(review_dataset_name="support-review", max_review_rows=value)
+    with pytest.raises(LR.LabelingRequestError) as built:
+        LR.build_labeling_request(
+            task="classification",
+            text_fields=["text"],
+            spec_s3_uri="s3://b/s.md",
+            model_ids=[MODEL_A, MODEL_B, MODEL_C],
+            dataset_name="support",
+            output_s3_uri="s3://b/o/",
+            input_s3_uri="s3://b/i.jsonl",
+            review_dataset_name="support-review",
+            max_review_rows=value,
+        )
+    with pytest.raises(DataPreparerOperatorError) as refused:
+        R.prepare_round(**proj.corpus_kw(max_review_rows=value))
+    assert (
+        str(refused.value)
+        == f"labeling request refused before anything was uploaded: {built.value}"
+    )
+    assert "Routing.MaxReviewRows must be an integer of at least 1" in str(refused.value)
+
+
+def test_max_review_rows_needs_the_corpus_run(proj, monkeypatch):
+    _Fake().install(monkeypatch)
+    with pytest.raises(DataPreparerOperatorError, match="needs Routing.ReviewDatasetName"):
+        R.prepare_round(**proj.dev_kw(max_review_rows=20))
+
+
+@pytest.mark.parametrize("value", [np.int64(20), decimal.Decimal(5)], ids=repr)
+def test_run_labeling_round_refuses_a_cap_json_cannot_encode(proj, monkeypatch, value):
+    """The derived run id hashes the cap; a numpy int or a Decimal is refused, not a TypeError."""
+    fake = _Fake().install(monkeypatch)
+    data = SimpleNamespace(
+        task="classification",
+        text_fields=["text"],
+        labels=["a", "b"],
+        label_field="gt_label",
+        region="us-west-2",
+    )
+    with pytest.raises(
+        DataPreparerOperatorError, match="Routing.MaxReviewRows must be an integer of at least 1"
+    ):
+        R.run_labeling_round(
+            proj.root,
+            data,
+            spec=proj.spec,
+            stage="corpus",
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            input_data=proj.corpus,
+            eval_data=proj.test,
+            out=os.path.join(proj.root, "labeled.json"),
+            dataset_name="support",
+            demos_per_class=0,
+            review_dataset_name="support-review",
+            jury_models=f"{MODEL_B},{MODEL_C}",
+            target=0.9,
+            max_review_rows=value,
+        )
+    assert fake.uploads == {}

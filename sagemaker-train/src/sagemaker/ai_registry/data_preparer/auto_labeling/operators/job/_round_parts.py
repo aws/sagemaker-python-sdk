@@ -116,6 +116,7 @@ OPTION_INVOCATION_KEYS = (
     "recalibration_fit",
     "optimizer",
     "confidence_floor_bypass",
+    "max_review_rows",
 )
 _JOB_SUMMARY_KEYS = (
     "Status",
@@ -124,6 +125,10 @@ _JOB_SUMMARY_KEYS = (
     "RowsLabeled",
     "RowsAccepted",
     "RowsRouted",
+    # Routing.MaxReviewRows and the routed rows it left out of the review DataSet, written
+    # only under a cap; the report counts review rows as RowsRouted less the second.
+    "MaxReviewRows",
+    "RowsRoutedNotReviewed",
     "RowsHumanLabeled",
     "RowsFailed",
     "RowsMissing",

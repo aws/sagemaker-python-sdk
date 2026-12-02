@@ -767,6 +767,15 @@ def _calibration_block(f, cal):
         ],
         ["Rows routed to review", f"{n_routed}" if n_routed is not None else DASH],
     ]
+    # Under a Routing.MaxReviewRows cap, RowsRouted still counts every row below the
+    # cutoff; say how many of them the review DataSet holds.
+    n_not_reviewed = cal.get("RowsRoutedNotReviewed")
+    capped = bool(isinstance(n_routed, int) and isinstance(n_not_reviewed, int) and n_not_reviewed)
+    if capped:
+        rows[-1][1] += (
+            f" ({n_routed - n_not_reviewed} in the review DataSet; {n_not_reviewed} "
+            "ship with the model's label, not reviewed: review cap)"
+        )
     # Rows for the opt-in options, shown only when the job's summary carries them.
     extra = []
     if cal.get("ConfidenceMethod") is not None:
@@ -873,7 +882,13 @@ def _calibration_block(f, cal):
             + f.table(["Field", "Value"], rows)
             + f.warn(
                 f"No accuracy guarantee: {no_promise}. Report the held-out score "
-                "instead; rows below the cutoff went to review."
+                "instead; "
+                + (
+                    "rows below the cutoff were routed, and the review cap keeps the "
+                    f"{n_routed - n_not_reviewed} least confident in the review set."
+                    if capped
+                    else "rows below the cutoff went to review."
+                )
             )
             + bar_failed
         )
@@ -943,8 +958,14 @@ def _calibration_block(f, cal):
     else:
         msg = (
             f"Not certified ({reason}): the job accepted nothing on a guarantee, so every "
-            "model-labeled row is in the review set. Add gold rows, lower the target "
-            "(0.85 at the least), or ship labels with no promise."
+            + (
+                "model-labeled row is routed; the review cap keeps the "
+                f"{n_routed - n_not_reviewed} least confident in the review set."
+                if capped
+                else "model-labeled row is in the review set."
+            )
+            + " Add gold rows, lower the target (0.85 at the least), or ship labels with "
+            "no promise."
         )
     return (
         f.h3("Accuracy guarantee (the labeling job's certificate)")
@@ -1068,11 +1089,15 @@ def _token_usage_block(f, project):
 def _review_split_counts(project, summary=None):
     """``({split: rows}, total)`` of the review set.
 
-    RowsRouted as ``low_confidence`` and SpotCheckRows as ``spot_check`` from the summary
-    (they do not overlap), else a local review.jsonl's ``split`` tags.
+    RowsRouted less RowsRoutedNotReviewed (the routed rows a ``Routing.MaxReviewRows``
+    cap left out) as ``low_confidence`` and SpotCheckRows as ``spot_check`` from the
+    summary (they do not overlap), else a local review.jsonl's ``split`` tags.
     """
     summary = summary or {}
     routed, spot = summary.get("RowsRouted"), summary.get("SpotCheckRows")
+    not_reviewed = summary.get("RowsRoutedNotReviewed")
+    if isinstance(routed, int) and isinstance(not_reviewed, int):
+        routed -= not_reviewed
     if isinstance(routed, int):
         counts = {
             k: v
@@ -1103,6 +1128,11 @@ def _build_job_sections(f, project, calibration=None):
     score = _j(os.path.join(project, "held_out_report.json")) or {}
     n = cal.get("RowsLabeled")
     n_missing = cal.get("RowsMissing") or 0
+    # Under a Routing.MaxReviewRows cap the tile counts the routed rows that went to
+    # review, as _review_split_counts does, and names the ones the cap left out.
+    routed, not_reviewed = cal.get("RowsRouted"), cal.get("RowsRoutedNotReviewed")
+    capped = isinstance(routed, int) and isinstance(not_reviewed, int)
+    routed_shown = routed - not_reviewed if capped else routed
     tiles = [
         {
             "label": "Rows labeled",
@@ -1117,7 +1147,12 @@ def _build_job_sections(f, project, calibration=None):
         },
         {
             "label": "Routed to review",
-            "value": f"{cal.get('RowsRouted')}" if cal.get("RowsRouted") is not None else DASH,
+            "value": f"{routed_shown}" if routed_shown is not None else DASH,
+            "detail": (
+                f"{not_reviewed} more routed, not reviewed (review cap)"
+                if capped and not_reviewed
+                else ""
+            ),
         },
         {
             "label": "Held-out accuracy",

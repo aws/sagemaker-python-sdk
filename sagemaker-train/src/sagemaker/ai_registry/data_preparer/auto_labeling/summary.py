@@ -189,7 +189,12 @@ class LabelingSummary(BaseModel):
             ``labeling.classification``.
         rows_labeled: Rows the job produced a label for.
         rows_accepted: Labeled rows that met the accept threshold.
-        rows_routed: Rows sent to the review DataSet instead of being accepted.
+        rows_routed: Rows not accepted, so routed for review. With
+            ``Routing.max_review_rows`` some of them are not in the review DataSet.
+        rows_routed_not_reviewed: Routed rows left out of the review DataSet by
+            ``Routing.max_review_rows``; ``None`` when the request set no cap.
+        max_review_rows: The request's ``Routing.max_review_rows``, echoed;
+            ``None`` when unset.
         rows_failed: Rows the job could not label.
         rows_missing: Rows left without a prediction.
         held_out_accuracy: Measured accuracy on the held-out evaluation rows.
@@ -235,6 +240,8 @@ class LabelingSummary(BaseModel):
     rows_labeled: Optional[int] = None
     rows_accepted: Optional[int] = None
     rows_routed: Optional[int] = None
+    rows_routed_not_reviewed: Optional[int] = None
+    max_review_rows: Optional[int] = None
     rows_failed: Optional[int] = None
     rows_missing: Optional[int] = None
 

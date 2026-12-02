@@ -93,6 +93,20 @@ class TestSerialization:
             },
         }
 
+    def test_routing_sends_max_review_rows_only_when_set(self):
+        assert Routing(review_dataset_name="r").model_dump(by_alias=True, exclude_none=True) == {
+            "ReviewDatasetName": "r"
+        }
+        capped = Routing(review_dataset_name="r", max_review_rows=200)
+        assert capped.model_dump(by_alias=True, exclude_none=True) == {
+            "ReviewDatasetName": "r",
+            "MaxReviewRows": 200,
+        }
+        assert Routing(ReviewDatasetName="r", MaxReviewRows=5).max_review_rows == 5
+        for bad in (True, 2.0, "3", 0, -5):
+            with pytest.raises(ValidationError):
+                Routing(review_dataset_name="r", max_review_rows=bad)
+
     @pytest.mark.parametrize("cls,expected_type", SCORED_TASKS)
     def test_each_task_declares_its_type(self, cls, expected_type):
         assert cls(text_fields=["text"]).to_dataset_options() == {

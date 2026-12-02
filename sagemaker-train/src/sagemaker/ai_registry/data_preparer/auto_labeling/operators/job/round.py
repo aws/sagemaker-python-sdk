@@ -691,6 +691,7 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     optimizer: Optional[str] = None,
     target: Optional[float] = None,
     review_dataset_name: Optional[str] = None,
+    max_review_rows: Optional[int] = None,
     graders: Optional[str] = None,
     hub_name: Optional[str] = None,
     append: bool = False,
@@ -754,6 +755,10 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         optimizer: ``Config.Optimizer`` as JSON text.
         target: ``Scoring.Target`` (corpus run).
         review_dataset_name: ``Routing.ReviewDatasetName``: makes this the corpus run.
+        max_review_rows: ``Routing.MaxReviewRows``: review at most this many routed rows,
+            the least confident; the rest ship with the model's label, not reviewed. An
+            integer of at least 1; needs ``review_dataset_name``. ``None`` sends no cap,
+            and the request, its digest and the invocation are as without the argument.
         graders: Comma-separated grader model ids (summarization).
         hub_name: ``OutputDataConfig.HubName``.
         append: The corpus run may add a version to an existing DataSet name.
@@ -825,6 +830,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     optimizer,
     target,
     review_dataset_name,
+    max_review_rows,
     graders,
     hub_name,
     append,
@@ -1422,6 +1428,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             confidence_recalibration=confidence_recalibration,
             confidence_floor_bypass=bool(confidence_floor_bypass),
             optimizer=opt,
+            # Only when set: without it the request is the one built before the cap existed.
+            **({"max_review_rows": max_review_rows} if max_review_rows is not None else {}),
         )
     except backend.LabelingRequestError as e:
         raise DataPreparerOperatorError(
@@ -1490,6 +1498,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         "recalibration_fit": recalibration_fit,
         "optimizer": optimizer,
         "confidence_floor_bypass": confidence_floor_bypass,
+        "max_review_rows": max_review_rows,
     }
     for key in OPTION_INVOCATION_KEYS:
         if options[key] is not None:
@@ -2073,6 +2082,10 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
         "accept_threshold": summary.get("AcceptThreshold"),
         "rows_accepted": summary.get("RowsAccepted"),
         "rows_routed": summary.get("RowsRouted"),
+        # Routing.MaxReviewRows and the routed rows it left out of review (they ship with the
+        # model's label); None without a cap.
+        "max_review_rows": summary.get("MaxReviewRows"),
+        "rows_routed_not_reviewed": summary.get("RowsRoutedNotReviewed"),
         "rows_human_labeled": summary.get("RowsHumanLabeled"),
         "rows_missing": summary.get("RowsMissing"),
         "rows_juror_failed": summary.get("RowsJurorFailed"),
@@ -2278,6 +2291,7 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
     demos_per_class: int = 2,
     dataset_name: Optional[str] = None,
     submit_max_wait: Optional[int] = None,
+    max_review_rows: Optional[int] = None,
     **options: Any,
 ) -> RoundResult:
     """One labeling job on a split, as the skill's labeling round runs it (full-loop.md Step 2).
@@ -2311,12 +2325,14 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
         out: The output; ``work/<stage>_pred_iter_<N>.jsonl`` for ``dev`` / ``val``.
         iteration: The refinement iteration (``iter_0`` is the initial spec).
         run_id: Names the run; the same id re-attaches. When ``None``, ``<stage>-iter<N>-<hash>``
-            of the spec, model, demos, dataset name and inputs, so an unchanged round
-            re-attaches and a changed one is a new run.
+            of the spec, model, demos, dataset name and inputs (and ``max_review_rows`` when
+            set), so an unchanged round re-attaches and a changed one is a new run.
         generation_model_id: The labeling model.
         demos_per_class: Demos per class drawn from dev (0 = zero-shot).
         dataset_name: The scratch DataSet base name; the corpus run's deliverable name.
         submit_max_wait: Seconds ``CreateJob`` may back off on throttling.
+        max_review_rows: :func:`prepare_round`'s ``max_review_rows`` (``Routing.MaxReviewRows``,
+            the corpus run's review cap); ``None`` sends no cap.
         **options: :func:`prepare_round`'s other keyword arguments (``jury_models``,
             ``target``, ``optimizer``, ``review_dataset_name``, ``confirm_no_seed``, ...).
 
@@ -2340,16 +2356,19 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
     if (
         run_id is None
     ):  # the same spec, model, demos and dataset name re-attach; a change is a new run
-        key = _digest.sha256_json(
-            [
-                _digest.sha256_file(spec),
-                generation_model_id,
-                demos_per_class,
-                dataset_name,
-                input_data,
-                eval_data,
-            ]
-        )
+        key_parts = [
+            _digest.sha256_file(spec),
+            generation_model_id,
+            demos_per_class,
+            dataset_name,
+            input_data,
+            eval_data,
+        ]
+        if max_review_rows is not None:  # a changed cap is a new job, not a re-attach
+            # repr: a cap JSON cannot encode (numpy int, Decimal) reaches prepare_round's refusal
+            cap = max_review_rows if isinstance(max_review_rows, int) else repr(max_review_rows)
+            key_parts.append({"max_review_rows": cap})
+        key = _digest.sha256_json(key_parts)
         run_id = f"{stage}-iter{iteration}-{key[:8]}"
     try:
         plan = prepare_round(
@@ -2372,6 +2391,7 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
             role_arn=role_arn,
             run_id=run_id,
             submit_max_wait=submit_max_wait,
+            max_review_rows=max_review_rows,
             **options,
         )
     except RoundRefused as e:  # a refusal after a split was read: the read is logged
@@ -2880,6 +2900,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
     run_id: Optional[str] = None,
     confirm_no_seed: bool = False,
     selected_val_accuracy: Optional[float] = None,
+    max_review_rows: Optional[int] = None,
     **options: Any,
 ) -> RoundResult:
     """Label the corpus with the shipped spec, certified on the frozen test split (Step 7).
@@ -2917,6 +2938,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
         run_id: Names the run; the same id re-attaches.
         confirm_no_seed: The cold-start opt-out: label with no accuracy promise.
         selected_val_accuracy: The val score that selected the spec, for the review flag.
+        max_review_rows: ``Routing.MaxReviewRows``: review at most this many routed rows,
+            the least confident (see :func:`prepare_round`); ``None`` sends no cap.
         **options: :func:`prepare_round`'s other keyword arguments.
 
     Returns:
@@ -2952,6 +2975,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
         review_dataset_name=review_dataset_name,
         jury_models=jury_models,
         confirm_no_seed=confirm_no_seed,
+        max_review_rows=max_review_rows,
         **options,
     )
     if selected_val_accuracy is None:
