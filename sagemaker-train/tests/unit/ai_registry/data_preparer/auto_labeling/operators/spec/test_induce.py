@@ -22,6 +22,7 @@ import pytest
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec import induce as ind
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import taxonomy as tg
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.taxonomy import (
     parse_label_set,
 )
@@ -790,12 +791,43 @@ class TestLabelSetTable:
             _induce_cls("# spec\n- AGREE: x\n- DISAGREE: y\n")
             == "# spec\n- AGREE: x\n- DISAGREE: y\n"
         )
+
+    def test_ner_bullet_label_set_becomes_the_template_table(self):
+        # NER specs now carry their entity types in the same table the job reads, so a
+        # bullet Label Set (or an `## Entity Types` section) is rewritten too.
         ner = "### Label Set\n- PER: a person.\n"
         rows = [{"text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
         out = ind.induce_spec(
             rows, task="ner", labels=["PER"], gt_field="gt_entities", invoke=lambda p, m, r: ner
         ).spec
-        assert out == ner
+        assert out == "### Label Set\n\n| Label | Definition |\n|---|---|\n| PER | a person. |\n\n"
+        assert [n for n, _ in parse_label_set(out)] == ["PER"]
+
+    @pytest.mark.parametrize("heading", ["## Entity Types", "## Types"])
+    def test_ner_entity_types_heading_becomes_the_table(self, heading):
+        ner = f"{heading}\n- PER: a person.\n- ORG: a company.\n"
+        rows = [{"text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+        out = ind.induce_spec(
+            rows,
+            task="ner",
+            labels=["PER", "ORG"],
+            gt_field="gt_entities",
+            invoke=lambda p, m, r: ner,
+        ).spec
+        assert "| Label | Definition |" in out and [n for n, _ in parse_label_set(out)] == [
+            "PER",
+            "ORG",
+        ]
+
+
+class TestNerPromptAsksForLabelSet:
+    """[NER] build_ner_induction_prompt names the `### Label Set` table the job reads."""
+
+    def test_ner_prompt_names_the_label_set_table(self):
+        rows = [{"text": "Anna met ACME", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+        p = ind.build_ner_induction_prompt(rows, ["PER", "ORG"], "", ["text"])
+        assert "### Label Set" in p and "| Label | Definition |" in p
+        assert "['PER', 'ORG']" in p
 
 
 class TestFenceAndPlaceholders:
@@ -989,3 +1021,82 @@ class TestFenceWalk:
     def test_empty_and_none(self):
         assert ind._strip_outer_fence("") == ""
         assert ind._strip_outer_fence(None) is None
+
+
+class TestNerLabelSetHeading:
+    """[NER] the rewritten entity-type table sits under the Label Set heading the job reads."""
+
+    _ROWS = [{"text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+    _TYPES = ["PER", "ORG", "LOC"]
+
+    def _ner(self, reply, labels=None):
+        return ind.induce_spec(
+            self._ROWS,
+            task="ner",
+            labels=list(labels or self._TYPES),
+            gt_field="gt_entities",
+            invoke=lambda p, m, r: reply,
+        ).spec
+
+    @staticmethod
+    def _under_heading(spec):
+        # What the job's primary parser reads: the table in the Label Set section only.
+        return [n for n, _ in parse_label_set(tg._label_set_block(spec))]
+
+    @pytest.mark.parametrize("heading", ["## Entity Types", "### Types", "## entity type"])
+    def test_entity_types_heading_is_renamed_label_set(self, heading):
+        out = self._ner(f"# NER\n{heading}\n- PER: a person\n- ORG: an org\n- LOC: a place\n")
+        level = heading.split()[0]
+        assert f"{level} Label Set\n" in out and "Entity Types" not in out
+        assert self._under_heading(out) == self._TYPES
+
+    def test_tiebreaker_table_before_entity_types(self):
+        reply = (
+            "# NER\n## Type-vs-type tie-breakers\n| Case | Type |\n|---|---|\n"
+            "| a company named after a person | ORG |\n"
+            "## Entity Types\n- PER: a person\n- ORG: an org\n- LOC: a place\n"
+        )
+        out = self._ner(reply)
+        assert self._under_heading(out) == self._TYPES
+        assert [n for n, _ in parse_label_set(out)] == self._TYPES
+
+    def test_a_label_set_section_is_preferred_over_a_types_section(self):
+        reply = "## Types\nSee below.\n### Label Set\n- PER: a person\n- ORG: an org\n"
+        out = self._ner(reply, labels=["PER", "ORG"])
+        assert "## Types\nSee below." in out and self._under_heading(out) == ["PER", "ORG"]
+
+    def test_classification_types_section_is_rewritten_too(self):
+        spec = _induce_cls("## Types\n- AGREE: belongs.\n- DISAGREE: not.\n")
+        assert spec.startswith("## Label Set\n") and self._under_heading(spec) == [
+            "AGREE",
+            "DISAGREE",
+        ]
+
+    def test_unicode_entity_types_rewrite(self):
+        out = self._ner(
+            "## Entity Types\n- \u4eba\u7269: \u4eba\n- \u7d44\u7e54: \u4f1a\u793e\n",
+            labels=["\u4eba\u7269", "\u7d44\u7e54"],
+        )
+        assert self._under_heading(out) == ["\u4eba\u7269", "\u7d44\u7e54"]
+
+    def test_one_type_ner(self):
+        out = self._ner("### Label Set\n- PER: a person\n", labels=["PER"])
+        assert self._under_heading(out) == ["PER"]
+
+    def test_label_set_wins_over_a_prose_types_section(self):
+        reply = (
+            "# NER\n## Types\nprose about types\n"
+            "## Label Set\n- PER: a person\n- ORG: an org\n- LOC: a place\n"
+        )
+        out = self._ner(reply)
+        assert [n for n, _ in parse_label_set(out)] == self._TYPES, out
+        assert self._under_heading(out) == self._TYPES
+
+    def test_level3_entity_types_heading_renamed(self):
+        reply = (
+            "# NER\n### Entity Types\n- PER: a person\n- ORG: an org\n- LOC: a place\n"
+            "### Rules\n- r\n"
+        )
+        out = self._ner(reply)
+        assert "### Label Set" in out and tg._label_set_block(out).strip(), out
+        assert self._under_heading(out) == self._TYPES

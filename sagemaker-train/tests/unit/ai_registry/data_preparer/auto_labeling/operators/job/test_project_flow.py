@@ -77,6 +77,21 @@ class TestInspectData:
         assert data.gate["decision"] in ("go", "review-before-spend")
         assert data.region == "us-west-2" and data.spec.endswith("labeling_spec.md")
 
+    def test_ner_seed_types_reach_the_gate(self, tmp_path):
+        # [NER] inspect_labeling_data passes the seed rows to the gate, which checks the
+        # seed's entity types against the Label Set without the caller passing labels.
+        spec = tmp_path / "spec.md"
+        spec.write_text("# NER\n### Label Set\n| Label | Definition |\n|---|---|\n| ORG | org |\n")
+        seed = tmp_path / "seed.jsonl"
+        _jsonl(
+            seed, [{"id": "1", "text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+        )
+        data = inspect_labeling_data(
+            spec=str(spec), seed=str(seed), task="ner", text_fields=["text"]
+        )
+        assert data.gate["decision"] == "review-before-spend"
+        assert [i["type"] for i in data.gate["issues"]] == ["seed_types_missing_from_label_set"]
+
     def test_needs_a_corpus_or_a_seed(self, project):
         with pytest.raises(DataPreparerOperatorError, match="corpus, a seed"):
             inspect_labeling_data(spec=str(project / "labeling_spec.md"))

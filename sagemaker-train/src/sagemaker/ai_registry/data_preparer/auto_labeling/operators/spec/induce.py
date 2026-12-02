@@ -121,6 +121,11 @@ REPLY_KEYS_LINE = (
 _LABEL_SET_SECTION = re.compile(
     r"(?im)^(#+[ \t]*label[ \t]*set\b[^\n]*\n)(.*?)(?=^#+\s|\Z)", re.DOTALL
 )
+# An NER spec often names its entity types under `## Entity Types` (or `## Types`)
+# instead. The job reads only a `Label Set` heading, so the rewrite renames this heading.
+_TYPES_SECTION = re.compile(
+    r"(?im)^((#+)[ \t]*(?:entity[ \t]*types?|types?)[ \t]*\n)(.*?)(?=^#+\s|\Z)", re.DOTALL
+)
 # The name starts and ends on a non-space character, so a run of spaces is scanned
 # once (from the character before it) and the match stays linear on a long line.
 _LABEL_BULLET = re.compile(
@@ -257,16 +262,27 @@ def _label_set_as_table(spec, labels):
     (bold or backticked names too) naming each of ``labels`` once is rewritten; the
     labels keep the spelling given in ``labels`` and the order of the bullets; a ``|`` in a
     label or a definition gets a backslash before it, which the labeling job reads back as
-    a literal ``|`` and not a column break. Any other spec, including one that already has a
-    table, is returned unchanged, and so is one with a row made only of dashes, colons and
-    spaces (a ``-`` label with no definition), which the job would read as a separator row.
+    a literal ``|`` and not a column break. A
+    ``Label Set`` section is used when there is one; otherwise an ``Entity Types`` or
+    ``Types`` section (an NER spec names its entity types there, and so may a
+    classification spec), whose heading is then renamed ``Label Set`` at the same level,
+    since the labeling job reads only a ``Label Set`` heading. Any other spec, including
+    one that already has a table, is returned unchanged, and so is one with a row made only
+    of dashes, colons and spaces (a ``-`` label with no definition), which the job would
+    read as a separator row.
     """
     match = _LABEL_SET_SECTION.search(spec)
+    heading = match.group(1) if match else None
+    body = 2
+    if not match:
+        match = _TYPES_SECTION.search(spec)
+        heading = f"{match.group(2)} Label Set\n" if match else None
+        body = 3
     if not match or not labels:
         return spec
     wanted = {str(label).lower(): str(label) for label in labels}
     rows, seen = [], set()
-    for line in match.group(2).splitlines():
+    for line in match.group(body).splitlines():
         if not line.strip():
             continue
         bullet = _LABEL_BULLET.match(line.strip())
@@ -286,7 +302,7 @@ def _label_set_as_table(spec, labels):
     if seen != set(wanted):
         return spec
     table = "\n".join(["", "| Label | Definition |", "|---|---|", *rows, "", ""])
-    return spec[: match.start(2)] + table + spec[match.end(2) :]
+    return spec[: match.start(1)] + heading + table + spec[match.end(body) :]
 
 
 def _row_text(row, text_fields):
@@ -597,7 +613,9 @@ follow to reproduce these labels on NEW unseen text.
 
 Write a markdown labeling spec with:
 1. A one-line task description.
-2. The type list with a one-line definition each.
+2. A `### Label Set` section listing the entity types as a `| Label | Definition |` \
+table, one row per type, using these type names exactly: {labels}. The labeling job \
+reads the entity types from this table and refuses a spec without it.
 3. For EACH type, 2-4 concrete discriminating rules drawn from the contexts above \
 (what cues push a span INTO this type vs a confusable other type). Be specific, not generic.
 4. A "Type-vs-type tie-breakers" section for the ambiguous cases the examples reveal.
@@ -803,8 +821,7 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             reply_keys_line=reply_keys_line,
         )
     spec = _strip_outer_fence(_safe_spec_text(call(prompt, model_id, region)))
-    if task != "ner":
-        spec = _label_set_as_table(spec, labels)
+    spec = _label_set_as_table(spec, labels)
     notes.extend(_placeholder_warnings(spec))
     summary = {"labels": labels, "induce_rows": len(rows), "chars": len(spec)}
     return InducedSpec(spec=spec, prompt=prompt, summary=summary, warnings=notes)
