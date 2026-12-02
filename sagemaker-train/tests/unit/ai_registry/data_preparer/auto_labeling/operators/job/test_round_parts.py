@@ -313,7 +313,9 @@ def test_labels_from_job():
     }
     assert out[2] == {"id": 3, "label": None, "_failed_reason": "kept", "_failed": True}
     assert out[3] == rows[3]  # a person's row is left alone
-    assert out[4] == {**rows[4]}
+    # A customer input column named jury_votes is replaced by this run's ballots
+    # (derived from ballots=[{}]), not kept, so it cannot shadow the run's votes.
+    assert out[4] == {**rows[4], "jury_votes": [{}]}
     assert rows[0] == {
         "id": 1,
         "label": "a",
@@ -605,3 +607,56 @@ def test_request_sha256(tmp_path):
     ident = L.file_identity(str(f))
     assert ident["path"] == str(f) and ident["size"] == os.path.getsize(f) and "mtime_ns" in ident
     assert L.sha256_text(None) is None and L.sha256_text("x") == hashlib.sha256(b"x").hexdigest()
+
+
+def test_jury_votes_input_column_is_replaced_by_ballots(caplog):
+    # A model-labeled row whose input carried a jury_votes column: the run's
+    # ballots win, and the collision is logged.
+    import logging
+
+    rows = [
+        {
+            "id": "r1",
+            "label": "a",
+            "jury_votes": "3 of 5 raters",
+            "ballots": [{"model": "m1", "label": "a"}, {"model": "m2", "label": "a"}],
+        }
+    ]
+    with caplog.at_level(logging.WARNING):
+        out = L.labels_from_job(rows, "classification")
+    assert out[0]["jury_votes"] == [{"model": "m1", "label": "a"}, {"model": "m2", "label": "a"}]
+    assert any("shadowing this run's ballots" in r.message for r in caplog.records)
+
+
+def test_jury_votes_kept_for_a_people_labeled_row():
+    # A person's row is left alone, so a jury_votes column on it is untouched.
+    rows = [{"id": "r1", "label": "a", "_labeled_by": "people", "jury_votes": "mine"}]
+    assert L.labels_from_job(rows, "classification")[0]["jury_votes"] == "mine"
+
+
+def test_jury_votes_shadow_warning_is_logged_once_per_call(caplog):
+    # One aggregated warning, not one per row, on a large corpus.
+    import logging
+
+    rows = [
+        {"id": i, "label": "a", "jury_votes": "x", "ballots": [{"model": "m", "label": "a"}]}
+        for i in range(1000)
+    ]
+    with caplog.at_level(logging.WARNING):
+        out = L.labels_from_job(rows, "classification")
+    (msg,) = [r.getMessage() for r in caplog.records if "shadowing" in r.getMessage()]
+    assert "on 1000 row(s) (first id 0)" in msg
+    assert all(r["jury_votes"] == [{"model": "m", "label": "a"}] for r in out)
+
+
+def test_jury_votes_kept_without_ballots():
+    # A single-model run writes no ballots, so the input column is not replaced (inspect
+    # warns about it as a reserved name instead).
+    out = L.labels_from_job([{"id": 1, "label": "a", "jury_votes": "mine"}], "classification")
+    assert out[0]["jury_votes"] == "mine"
+
+
+def test_jury_votes_from_ner_ballots():
+    b = [{"model": "m", "entities": [{"type": "PER", "text": "Anna"}]}]
+    out = L.labels_from_job([{"id": 1, "entities": [], "jury_votes": [], "ballots": b}], "ner")
+    assert out[0]["jury_votes"][0]["entities"] == b[0]["entities"]

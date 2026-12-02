@@ -182,6 +182,11 @@ BLIND_FIELDS = (
     *STATED_CONFIDENCE_FIELDS,
 )
 
+# The labeling job's per-row NER span checks: the row's spans the jurors bounded
+# differently, spans not found in the row's text, and spans that match the text only up
+# to case. Written on NER rows, and moved into MODEL_OUTPUT_FIELD on a row people labeled.
+NER_SPAN_CHECK_FIELDS = ("n_boundary_disagreements", "n_spans_unanchored", "n_spans_case_only")
+
 # Per-run outputs of the labeling job (and of the earlier client-side engine and
 # calibration, which older files still carry). Two labeling runs of the same rows
 # differ in these (even at temperature 0), so they do not identify the row: the seed
@@ -229,6 +234,9 @@ MODEL_OUTPUT_FIELDS = frozenset(
         "failed_jurors",
         "n_out_of_scale",
         "n_types_dropped",
+        # the job's NER span checks (per row): spans the jurors bounded differently, spans
+        # not found in the text, and spans that match it only up to case.
+        *NER_SPAN_CHECK_FIELDS,
         "prediction_error",
         "accepted",
         *STATED_CONFIDENCE_FIELDS,
@@ -260,6 +268,7 @@ JOB_ROW_FIELDS = frozenset(
         "failed_jurors",
         "n_out_of_scale",
         "n_types_dropped",
+        *NER_SPAN_CHECK_FIELDS,
         "accepted",
         "routed",
         "source",

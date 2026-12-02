@@ -49,6 +49,8 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators._rows import (
     report_client_read,
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (
+    BLIND_FIELD_SET,
+    JOB_ROW_FIELDS,
     OPTION_RESERVED_FIELDS,
     REVIEW_HIDDEN_FIELDS,
     reserved_field_reason,
@@ -432,6 +434,44 @@ def reserved_text_columns(row, exclude=()):
     return out
 
 
+# Names the labeling job writes on a labeled row (replacing an input column of that
+# name) or that a review row hides, whatever the column's type. reserved_text_columns
+# only covers non-empty string columns passed as text fields, so a numeric
+# `n_responders` or a list `jury_votes` input column slips past it; this check does not.
+_RESERVED_DATA_FIELDS = JOB_ROW_FIELDS | BLIND_FIELD_SET
+
+
+def reserved_data_columns(row, exclude=()):
+    """Input columns of ``row`` (any type) whose names the job writes or a review hides.
+
+    In the row's order, leaving out gold (``gt_*``), ``_`` markers and ``exclude``. Such
+    a column is replaced by the job's value on the labeled row, or dropped from a review
+    row and a seed merge, so the customer's value is lost without warning. ``id`` is
+    covered by its own check, so it is not repeated here.
+    """
+    out = []
+    for k in row:
+        if (
+            k in exclude
+            or k == "id"
+            or k.startswith((_GT_PREFIX, "_"))
+            or k not in _RESERVED_DATA_FIELDS
+        ):
+            continue
+        out.append(k)
+    return out
+
+
+def _reserved_data_warning(where, fields):
+    return (
+        f"the {where}'s first row has column(s) {', '.join(fields)} whose names the "
+        "labeling job writes on the labeled row (or a review row hides), so the job "
+        "replaces the input value without warning and `jury_votes` would otherwise "
+        "shadow this run's ballots. Rename the column(s) in the corpus and the seed if "
+        "the customer value must survive"
+    )
+
+
 def _reserved_warning(where, fields, passed=False):
     why = "; ".join(f"`{f}`: {reserved_field_reason(f)}" for f in fields)
     lead = (
@@ -527,6 +567,10 @@ def inspect(  # pylint: disable=too-many-positional-arguments
         result["corpus"]["reserved_text_fields"] = reserved
         if reserved:
             result["warnings"].append(_reserved_warning("corpus", reserved))
+        reserved_data = reserved_data_columns(row, exclude=set(reserved))
+        result["corpus"]["reserved_data_fields"] = reserved_data
+        if reserved_data:
+            result["warnings"].append(_reserved_data_warning("corpus", reserved_data))
         if passed_fields:
             unpassed = unpassed_text_fields(row, passed_fields)
             result["corpus"]["unpassed_text_fields"] = unpassed
@@ -539,7 +583,10 @@ def inspect(  # pylint: disable=too-many-positional-arguments
                 'its id ("0", "1", ...), so a seed cannot be joined to its rows by id. A '
                 "seed labeled outside the corpus still certifies (the job labels its rows to "
                 'score them) when its ids are not positions: a seed row with id "7" is '
-                "scored against the corpus's eighth row"
+                "scored against the corpus's eighth row. A positional id also changes if "
+                "rows are reordered or filtered between runs, so anything that joins two "
+                "runs on `id` (a refold, a seed overlay, a relabel) would pair the wrong "
+                "rows; add your own key as `id` before the first run"
             )
     if seed:
         head = read_head(seed, region, resolve_arn=resolve_arn)
@@ -563,6 +610,14 @@ def inspect(  # pylint: disable=too-many-positional-arguments
             corpus and set(reserved) <= set(result["corpus"]["reserved_text_fields"])
         ):
             result["warnings"].append(_reserved_warning("seed", reserved))
+        reserved_data = reserved_data_columns(
+            row, exclude=set(reserved) | ({label_field} if label_field else set())
+        )
+        result["seed"]["reserved_data_fields"] = reserved_data
+        if reserved_data and not (
+            corpus and set(reserved_data) <= set(result["corpus"].get("reserved_data_fields") or [])
+        ):
+            result["warnings"].append(_reserved_data_warning("seed", reserved_data))
         if passed_fields:
             unpassed = unpassed_text_fields(
                 row, passed_fields, exclude={label_field} if label_field else ()

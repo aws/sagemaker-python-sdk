@@ -26,6 +26,7 @@ report (:func:`held_out_report_from_job`) and the run's record for the run log
 from __future__ import absolute_import
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -46,6 +47,8 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request imp
     PREDICTION_FIELDS,
     SPOT_CHECK_ROWS,
 )
+
+_log = logging.getLogger(__name__)
 
 # The run id goes into every scratch DataSet name (`<dataset>-<stage>-<run id>`), so it
 # is bounded: 40 characters.
@@ -531,9 +534,15 @@ def labels_from_job(rows, task):
     ``confidence_score`` beside ``confidence`` on a model-labeled row, ``jury_votes`` from
     the job's ``ballots``, and ``_failed`` / ``_failed_reason`` on a row whose prediction is
     null.
+
+    ``jury_votes`` is always derived from this run's ``ballots`` when ``ballots`` is
+    present: a customer input column named ``jury_votes`` would otherwise shadow the run's
+    votes (the service does not reserve that name). A shadowed column is replaced, and
+    one warning per call gives the number of rows and the first row id.
     """
     pred_field = PREDICTION_FIELDS[task]
     out = []
+    shadowed, first_id = 0, None
     for r in rows:
         r = dict(r)
         if r.get("_labeled_by") != "people":
@@ -543,13 +552,26 @@ def labels_from_job(rows, task):
                 and not isinstance(r.get("confidence"), bool)
             ):
                 r["confidence_score"] = r["confidence"]
-            if "jury_votes" not in r and isinstance(r.get("ballots"), list):
-                r["jury_votes"] = [jury_vote(b, pred_field) for b in r["ballots"]]
+            if isinstance(r.get("ballots"), list):
+                derived = [jury_vote(b, pred_field) for b in r["ballots"]]
+                if "jury_votes" in r and r["jury_votes"] != derived:
+                    if not shadowed:
+                        first_id = r.get("id")
+                    shadowed += 1
+                r["jury_votes"] = derived
             if r.get(pred_field) is None:
                 r["_failed"] = True
                 if r.get("prediction_error") and "_failed_reason" not in r:
                     r["_failed_reason"] = r["prediction_error"]
         out.append(r)
+    if shadowed:
+        _log.warning(
+            "input column 'jury_votes' was shadowing this run's ballots on %d row(s) (first "
+            "id %r); replaced it with the job's votes. Rename the input column so it is not "
+            "confused with a job output field.",
+            shadowed,
+            first_id,
+        )
     return out
 
 

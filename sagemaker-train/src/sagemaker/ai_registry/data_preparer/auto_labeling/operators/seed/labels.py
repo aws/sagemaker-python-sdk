@@ -52,6 +52,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import 
     LEGACY_REVIEW_REASON_FIELDS,
     MODEL_OUTPUT_FIELD,
     MODEL_OUTPUT_FIELDS,
+    NER_SPAN_CHECK_FIELDS,
     REVIEW_REASON_FIELD,
     REVIEWED_UNTAGGED,
     SEED_METADATA_FIELDS,
@@ -104,6 +105,7 @@ OVERLAY_MODEL_FIELDS = (
     "failed_jurors",
     "n_out_of_scale",
     "n_types_dropped",
+    *NER_SPAN_CHECK_FIELDS,
 )
 # The key overlay_seed_rows copies each seed row's gold value under, whatever the file
 # names it, so one build_overlay pass reads every seed file.

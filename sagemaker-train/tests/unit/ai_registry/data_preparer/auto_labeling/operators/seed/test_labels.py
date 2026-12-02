@@ -117,6 +117,41 @@ def test_check_seed_append():
 # ---- merge -------------------------------------------------------------------------------------
 
 
+def test_ner_span_checks_are_model_output_not_seed_input():
+    # Two runs of the same row differ in these, so the seed merge must not read them as
+    # input fields (a false content mismatch).
+    row = {
+        "id": "r1",
+        "text": "t",
+        "gt_label": [],
+        "label": [],
+        "n_boundary_disagreements": 1,
+        "n_spans_unanchored": 2,
+        "n_spans_case_only": 0,
+    }
+    assert S.seed_input_fields(row, "id", "gt_label", "label") == ["text"]
+
+
+def test_overlay_moves_ner_span_checks_into_the_model_output(tmp_path):
+    # The job's finalizer moves them into _model_output on a row people labeled; the
+    # overlay does the same.
+    names = ("n_boundary_disagreements", "n_spans_unanchored", "n_spans_case_only")
+    assert set(names) <= set(S.OVERLAY_MODEL_FIELDS)
+    checks = {"n_boundary_disagreements": 1, "n_spans_unanchored": 2, "n_spans_case_only": 0}
+    labeled = [{"id": "r1", "text": "Ann", "entities": [], **checks}]
+    overlay = [
+        {
+            "id": "r1",
+            "entities": [{"type": "PER", "text": "Ann"}],
+            "provenance": "human_verified",
+            "_labeled_by": "people",
+        }
+    ]
+    _, rows = _run_overlay_code(tmp_path, labeled, overlay, pred_field="entities")
+    assert rows[0]["_model_output"] == {"entities": [], **checks}
+    assert not set(names) & set(rows[0])
+
+
 def test_seed_input_fields_and_review_tag():
     row = {
         "id": "r1",
