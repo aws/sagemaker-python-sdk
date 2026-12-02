@@ -178,6 +178,10 @@ class MultiTurnRLTrainer(BaseTrainer):
 
     _customization_technique = "MTRL"
 
+    # MTRL submits through a different backend; how it applies recipe keys outside the
+    # override spec has not been confirmed, so keep forwarding them unchanged.
+    _serverless_overrides_spec_only: ClassVar[bool] = False
+
     _pipeline_caller_name: ClassVar[str] = "create_job"
 
     def __init__(
