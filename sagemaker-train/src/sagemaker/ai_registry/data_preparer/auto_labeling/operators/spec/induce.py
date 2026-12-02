@@ -113,6 +113,92 @@ REPLY_KEYS_LINE = (
 )
 
 
+# The model restates the label set under `### Label Set` in a form it picks (`- AGREE: ...`,
+# `- **AGREE**: ...`, a table). The labeling job reads the Label Set from the template's
+# `| Label | Definition |` table, `- **name:**` bullets or plain `- name: ...` bullets, and
+# refuses a spec it cannot read ("spec.md has no Label Set"). The rewrite still writes the
+# table, the form every reader of the Label Set takes.
+_LABEL_SET_SECTION = re.compile(
+    r"(?im)^(#+[ \t]*label[ \t]*set\b[^\n]*\n)(.*?)(?=^#+\s|\Z)", re.DOTALL
+)
+# The name starts and ends on a non-space character, so a run of spaces is scanned
+# once (from the character before it) and the match stays linear on a long line.
+_LABEL_BULLET = re.compile(
+    r"^\s*[-*+]\s+(?P<name>\S(?:.*?\S)??)\s*(?::|\s[\u2013\u2014-]\s)\s*(?P<definition>.*)$"
+)
+
+
+def _bullet_definition(raw_name, definition):
+    """A Label Set bullet's definition, with the name's bold or italic marks removed.
+
+    The name's closing marks can land in the definition: at its start in
+    ``- **AGREE:** belongs`` (``***`` for a bold-italic name), or at its end when the
+    bold covers the whole bullet, ``- **AGREE: belongs**``. Those marks go, and so does
+    a wrapper around the whole definition, ``- AGREE: **belongs**``. Any other
+    emphasis is the definition's own and stays: ``**important** cases`` and
+    ``cases *rare*`` are kept as written. A ``|`` is escaped for the table cell.
+    """
+    text = definition.strip()
+    lead = raw_name[: len(raw_name) - len(raw_name.lstrip("*"))]
+    if lead and not raw_name.endswith("*"):
+        if text.startswith(lead):
+            text = text[len(lead) :].lstrip()
+        elif text.endswith(lead) and text[: -len(lead)].count(lead) % 2 == 0:
+            text = text[: -len(lead)].rstrip()
+    for mark in ("***", "**", "*"):
+        inner = text[len(mark) : -len(mark)]
+        if (
+            len(text) > 2 * len(mark)
+            and text.startswith(mark)
+            and text.endswith(mark)
+            and "*" not in inner
+        ):
+            text = inner.strip()
+            break
+    if not text.strip("*"):  # only marks: an empty definition, as before
+        text = ""
+    return text.replace("|", "\\|")
+
+
+def _label_set_as_table(spec, labels):
+    """The spec with a bullet Label Set rewritten as the template's two-column table.
+
+    Only a Label Set whose every non-blank line is a ``- <label>: <definition>`` bullet
+    (bold or backticked names too) naming each of ``labels`` once is rewritten; the
+    labels keep the spelling given in ``labels`` and the order of the bullets; a ``|`` in a
+    label or a definition gets a backslash before it, which the labeling job reads back as
+    a literal ``|`` and not a column break. Any other spec, including one that already has a
+    table, is returned unchanged, and so is one with a row made only of dashes, colons and
+    spaces (a ``-`` label with no definition), which the job would read as a separator row.
+    """
+    match = _LABEL_SET_SECTION.search(spec)
+    if not match or not labels:
+        return spec
+    wanted = {str(label).lower(): str(label) for label in labels}
+    rows, seen = [], set()
+    for line in match.group(2).splitlines():
+        if not line.strip():
+            continue
+        bullet = _LABEL_BULLET.match(line.strip())
+        if not bullet:
+            return spec
+        raw_name = bullet.group("name").strip(": \t")
+        name = raw_name.strip("*`: \t").lower()
+        if name not in wanted or name in seen:
+            return spec
+        seen.add(name)
+        definition = _bullet_definition(raw_name, bullet.group("definition"))
+        label = wanted[name].replace("|", "\\|")  # as the definition: not a column break
+        row = f"| {label} | {definition} |"
+        if set(row.replace("|", "").strip()) <= set("-: "):
+            return spec  # the job would read this row as the table's separator and skip it
+        rows.append(row)
+    if seen != set(wanted):
+        return spec
+    table = "\n".join(["", "| Label | Definition |", "|---|---|", *rows, "", ""])
+    return spec[: match.start(2)] + table + spec[match.end(2) :]
+
+
 def _row_text(row, text_fields):
     """A row's input field(s) on one line, capped at 400 characters.
 
@@ -624,6 +710,8 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             reply_keys_line=reply_keys_line,
         )
     spec = _safe_spec_text(call(prompt, model_id, region))
+    if task != "ner":
+        spec = _label_set_as_table(spec, labels)
     summary = {"labels": labels, "induce_rows": len(rows), "chars": len(spec)}
     return InducedSpec(spec=spec, prompt=prompt, summary=summary, warnings=notes)
 

@@ -14,10 +14,50 @@
 
 from __future__ import absolute_import
 
+import random
+import subprocess
+import sys
+
 import pytest
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec import induce as ind
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.taxonomy import (
+    parse_label_set,
+)
+
+# A regex that backtracks super-linearly can run for minutes, and a signal does not reliably
+# interrupt it, so the timing tests run the match in a child process under a hard timeout: a
+# regression fails in seconds and never hangs the suite. The child reports its own CPU time,
+# which a loaded machine does not stretch.
+_TIMED_MATCH = """
+import re, sys, time
+pattern, flags, method = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+regex = re.compile(pattern, flags)
+text = sys.stdin.buffer.read().decode("utf-8")
+start = time.process_time()
+found = getattr(regex, method)(text) is not None
+print(time.process_time() - start, found)
+"""
+_HARD_TIMEOUT = 20  # seconds of wall time before the child is stopped
+_CPU_LIMIT = 2.0  # seconds of CPU for a match that takes a few milliseconds
+
+
+def _timed_match(regex, method, text):
+    """``(cpu_seconds, found)`` of ``regex.<method>(text)``; fails if it does not finish."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-S", "-c", _TIMED_MATCH, regex.pattern, str(regex.flags), method],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=_HARD_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the match did not finish in {_HARD_TIMEOUT} s: the pattern is super-linear")
+    assert done.returncode == 0, done.stderr.decode()
+    seconds, found = done.stdout.decode().split()
+    return float(seconds), found == "True"
 
 
 def _cls_rows(n=6):
@@ -583,3 +623,176 @@ class TestSanitisationPairing:
         # A raw data newline would leave the substring "a\nb" at the character level
         # (distinct from the structural newlines that separate prompt sections).
         assert "a\nb" not in prompt, "raw newline from row data leaked into prompt"
+
+
+# ---------------------------------------------------------------------------
+# Label Set form: the job reads the template's table (or **bold** bullets) and refuses
+# plain `- AGREE: ...` bullets with "spec.md has no Label Set".
+# ---------------------------------------------------------------------------
+
+_SPEC_HEAD = "## Labelling Configuration\n\n### Label Set\n"
+_SPEC_TAIL = "\n### Labelling Rules\n**AGREE**\n- It is the thing.\n\n## Output Schema\n{}\n"
+_TABLE = (
+    "\n| Label | Definition |\n|---|---|\n"
+    "| AGREE | the listing belongs. |\n| DISAGREE | it does not. |\n\n"
+)
+
+
+def _induce_cls(reply, labels=("AGREE", "DISAGREE"), task="classification"):
+    rows = [{"text": "x", "gt_label": "AGREE"}, {"text": "y", "gt_label": "DISAGREE"}]
+    return ind.induce_spec(
+        rows, task=task, labels=list(labels), text_fields=["text"], invoke=lambda p, m, r: reply
+    ).spec
+
+
+class TestLabelSetTable:
+    @pytest.mark.parametrize(
+        "bullets",
+        [
+            "- AGREE: the listing belongs.\n- DISAGREE: it does not.\n",
+            "- **AGREE**: the listing belongs.\n- **DISAGREE**: it does not.\n",
+            "- **AGREE:** the listing belongs.\n- **DISAGREE:** it does not.\n",
+            "* `AGREE` \u2014 the listing belongs.\n\n* `DISAGREE` - it does not.\n",
+            "- agree: the listing belongs.\n- disagree: it does not.\n",
+        ],
+    )
+    def test_bullet_label_set_becomes_the_template_table(self, bullets):
+        spec = _induce_cls(_SPEC_HEAD + bullets + _SPEC_TAIL)
+        assert spec == _SPEC_HEAD + _TABLE + _SPEC_TAIL.lstrip("\n")
+        assert [n for n, _ in parse_label_set(spec)] == ["AGREE", "DISAGREE"]
+
+    def test_name_ends_at_the_first_separator(self):
+        # A colon or dash inside the definition stays in the definition, also for a
+        # one-character name.
+        reply = _SPEC_HEAD + "- a: the listing: belongs - mostly.\n- b - not: no.\n" + _SPEC_TAIL
+        spec = _induce_cls(reply, labels=("a", "b"))
+        assert "\n| a | the listing: belongs - mostly. |\n| b | not: no. |\n" in spec
+
+    # Each line takes a quadratic pattern (a name that may hold spaces, then a separator
+    # search from every split point) 20 s or more, and the real one a few milliseconds.
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "- a" + " " * 40_000 + "x",
+            "- a" + "\t" * 40_000 + "x",
+            "- a" + " \t" * 20_000 + "x",
+            "- a" + "\u00a0" * 40_000 + "x",
+            "- a" + " " * 40_000 + "-x",
+        ],
+        ids=["spaces", "tabs", "space-tab", "no-break-space", "run-then-dash"],
+    )
+    def test_long_whitespace_bullet_is_linear(self, line):
+        cpu, found = _timed_match(ind._LABEL_BULLET, "match", line.strip())
+        assert not found and cpu < _CPU_LIMIT
+        spec = _SPEC_HEAD + "- AGREE: the listing belongs.\n" + line + "\n" + _SPEC_TAIL
+        assert _induce_cls(spec) == spec
+
+    def test_a_pipe_in_a_label_is_escaped_like_one_in_a_definition(self):
+        # The job splits a table row on "|" and reads "\\|" as a literal pipe, so an
+        # unescaped "a|b" would be read as the label "a" with the definition "b".
+        spec = "## Label Set\n- a|b: yes|no\n- c: no\n"
+        out = ind._label_set_as_table(spec, ["a|b", "c"])
+        assert out == (
+            "## Label Set\n\n| Label | Definition |\n|---|---|\n"
+            "| a\\|b | yes\\|no |\n| c | no |\n\n"
+        )
+        assert parse_label_set(out) == [("a|b", "yes|no"), ("c", "no")]
+
+    @pytest.mark.parametrize(
+        "label, definition",
+        [("-", ""), ("- -", ""), ("--", "-"), ("-", ":"), ("--", ": -")],
+        ids=["dash", "dash-space-dash", "dashes-with-dash", "dash-with-colon", "dashes-mixed"],
+    )
+    def test_a_row_the_job_would_read_as_a_separator_is_not_rewritten(self, label, definition):
+        spec = f"## Label Set\n- {label}: {definition}\n- c: no\n"
+        assert ind._label_set_as_table(spec, [label, "c"]) == spec
+
+    def test_the_table_reads_back_as_the_bullets_did(self):
+        # 3000 seeded Label Sets built from pipes, backslashes, backticks, spaces and
+        # non-ASCII text: whatever is rewritten parses back to its own labels and
+        # definitions, and the rest is returned unchanged.
+        rnd = random.Random(20260101)
+        label_chars = list("abcXYZ019 _-|\\`") + ["\u00e9", "\u65e5\u672c", "\u00df", "\\|"]
+        text_chars = list("abcdef 019.,;()|\\`-_/") + ["\u00e9", "\u65e5\u672c", "\\|", "``"]
+        rewritten = 0
+        for _ in range(3000):
+            labels = []
+            while len(labels) < rnd.randint(1, 5):
+                label = "".join(rnd.choice(label_chars) for _ in range(rnd.randint(1, 6))).strip()
+                if label and ":" not in label and label.lower() not in map(str.lower, labels):
+                    labels.append(label)
+            defs = [
+                "".join(rnd.choice(text_chars) for _ in range(rnd.randint(0, 12))).strip()
+                for _ in labels
+            ]
+            spec = "# S\n\n## Label Set\n"
+            spec += "".join(f"- {n}: {d}\n" for n, d in zip(labels, defs)) + "\n## Rules\nr\n"
+            out = ind._label_set_as_table(spec, labels)
+            if out == spec:
+                continue
+            rewritten += 1
+            want = [(n.strip("*`").strip(), d.strip("*`").strip()) for n, d in zip(labels, defs)]
+            assert parse_label_set(out) == want, spec
+        assert rewritten > 1000
+
+    @pytest.mark.parametrize(
+        "bullet, definition",
+        [
+            ("- **AGREE:** belongs.", "belongs."),
+            ("- *AGREE:* belongs.", "belongs."),
+            ("- ***AGREE:*** belongs.", "belongs."),
+            ("- ***AGREE:*** **important** cases.", "**important** cases."),
+            ("- AGREE: ***belongs.***", "belongs."),
+            ("- **AGREE: belongs.**", "belongs."),
+            (
+                "- **AGREE: the claim is *directly* supported.**",
+                "the claim is *directly* supported.",
+            ),
+            ("- **AGREE:** **", ""),
+            ("- **AGREE: the **direct** claim.**", "the **direct** claim."),
+            ("- *AGREE: cases with *x* inside*", "cases with *x* inside"),
+            ("- **AGREE**: **belongs.**", "belongs."),
+            ("- AGREE: *belongs.*", "belongs."),
+            ("- AGREE: **important** cases.", "**important** cases."),
+            ("- AGREE: cases *rare*", "cases *rare*"),
+            ("- **AGREE:** **a** or **b**", "**a** or **b**"),
+            ("- AGREE: 2 * 3 rows", "2 * 3 rows"),
+        ],
+    )
+    def test_only_the_names_emphasis_marks_leave_the_definition(self, bullet, definition):
+        reply = _SPEC_HEAD + bullet + "\n- DISAGREE: not.\n" + _SPEC_TAIL
+        assert f"\n| AGREE | {definition} |\n| DISAGREE | not. |\n" in _induce_cls(reply)
+
+    def test_plain_bullets_are_read_before_and_after(self):
+        # Plain bullets are a readable Label Set (parse_label_set reads them), and the table
+        # the rewrite writes keeps the same names and definitions.
+        reply = _SPEC_HEAD + "- AGREE: a | b.\n- DISAGREE: not.\n" + _SPEC_TAIL
+        rows = [("AGREE", "a | b."), ("DISAGREE", "not.")]
+        assert parse_label_set(reply) == rows
+        assert parse_label_set(_induce_cls(reply)) == rows
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            _TABLE,  # already the table
+            "- AGREE: belongs.\n",  # a label missing
+            "- AGREE: belongs.\n- DISAGREE: not.\n- MAYBE: unsure.\n",  # a label not in the set
+            "- AGREE: belongs.\n- AGREE: again.\n- DISAGREE: not.\n",  # a label twice
+            "Two labels.\n- AGREE: belongs.\n- DISAGREE: not.\n",  # prose the table would drop
+        ],
+    )
+    def test_other_label_sets_are_left_alone(self, body):
+        reply = _SPEC_HEAD + body + _SPEC_TAIL
+        assert _induce_cls(reply) == reply
+
+    def test_spec_without_label_set_and_ner_are_left_alone(self):
+        assert (
+            _induce_cls("# spec\n- AGREE: x\n- DISAGREE: y\n")
+            == "# spec\n- AGREE: x\n- DISAGREE: y\n"
+        )
+        ner = "### Label Set\n- PER: a person.\n"
+        rows = [{"text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+        out = ind.induce_spec(
+            rows, task="ner", labels=["PER"], gt_field="gt_entities", invoke=lambda p, m, r: ner
+        ).spec
+        assert out == ner
