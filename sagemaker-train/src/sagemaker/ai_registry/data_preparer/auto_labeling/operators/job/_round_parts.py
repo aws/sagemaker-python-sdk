@@ -127,6 +127,12 @@ _JOB_SUMMARY_KEYS = (
     "RowsHumanLabeled",
     "RowsFailed",
     "RowsMissing",
+    # Corpus rows a juror or a resample draw cast no ballot on, and their share. The job
+    # writes them when a vote or resample strategy produced the rows, and None otherwise.
+    # The share is also None when no corpus row was labeled. A lost ballot caps the
+    # row's agreement.
+    "RowsJurorFailed",
+    "RowsJurorFailedShare",
     "HeldOutAccuracy",
     "HeldOutLowerBound95",
     "HeldOutRows",
@@ -647,6 +653,73 @@ def juror_shortfall(rows, juror_model_ids):
     }
 
 
+# The job's lost-ballot warning (labeling_summary.json "Warnings"): "N of M rows (x%) are
+# missing a juror's ballot", or "... are missing a sample" on a resample run. Read only when
+# RowsJurorFailedShare is absent or exactly the threshold (_job_warned_on_lost_ballots).
+# The numbers are bounded and the match cannot start inside a digit run, so a warning with a
+# very long run of digits is scanned once, not once per digit.
+_LOST_BALLOT_WARNING_RE = re.compile(
+    r"(?<!\d)\d{1,18} of \d{1,18} rows \([\d.]{1,12}%\) are missing "
+    r"(?:a juror's ballot|a sample)"
+)
+# The job warns on lost ballots when RowsJurorFailedShare is above this share. A mirror of
+# the labeling service's WARN_JUROR_FAILED_SHARE, which the summary does not carry.
+JOB_JUROR_FAILED_WARN_SHARE = 0.01
+
+
+def _job_warned_on_lost_ballots(summary):
+    """Whether the job warned on lost ballots: from its share, else from its warning's text.
+
+    The job compares the unrounded share, and the summary rounds it to 6 places, so a share
+    of exactly the threshold may hide a warning (201 of 20,099 rows): there, as on an older
+    job without the share, the warning's text decides.
+    """
+    share = summary.get("RowsJurorFailedShare")
+    if isinstance(share, (int, float)) and not isinstance(share, bool):
+        if share != JOB_JUROR_FAILED_WARN_SHARE:
+            return share > JOB_JUROR_FAILED_WARN_SHARE
+    return any(
+        isinstance(w, str) and _LOST_BALLOT_WARNING_RE.search(w)
+        for w in summary.get("Warnings") or []
+    )
+
+
+def lost_ballot_reason(summary):
+    """The JURY DEGRADED warning's last sentences: what the job says about the lost ballots.
+
+    A job that writes ``RowsJurorFailed`` counts the rows with a lost ballot over every
+    corpus row and, when ``RowsJurorFailedShare`` is above its warning share (1%), warns
+    with their causes: point to that warning, or name the count when it did not warn. A
+    summary without ``RowsJurorFailedShare``, or with exactly 0.01, falls back to matching
+    the warning's text. The job counts a reply with no usable answer as a lost ballot too,
+    so a count of 0 means the job and the SDK's per-juror check disagree on the ballots. A
+    job without ``RowsJurorFailed`` (older) names no cause.
+    """
+    count = (summary or {}).get("RowsJurorFailed")
+    if count is None:
+        return (
+            "The job does not say why a reply was dropped; a model refusal is the usual "
+            "cause. Consider another juror."
+        )
+    if _job_warned_on_lost_ballots(summary):
+        return (
+            "The job's own warning on lost ballots (WARNING (job), below) counts them by cause "
+            "(throttle or capacity, access or validation, no span in the input, other) and "
+            "says what to do for each."
+        )
+    if count == 0:
+        return (
+            "The job counts no row with a lost ballot (rows_juror_failed is 0), so the job and "
+            "this check disagree on the ballots, for example a juror's ballots under a model id "
+            "other than the one in juror_model_ids; the job log has each juror's replies."
+        )
+    rows = "row" if count == 1 else "rows"
+    return (
+        f"The job counts {count} {rows} with a lost ballot (rows_juror_failed) and its "
+        "warnings name no cause; the job log has each lost ballot's error."
+    )
+
+
 def review_model_outputs(path):
     """The model's answer of each review row from the job's side file (``review.model_output.jsonl``)."""
     rows = []
@@ -797,6 +870,10 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
         "tokens": usage.get("aggregate"),
         "per_model": usage.get("per_model"),
         "token_usage_report": (results or {}).get("token_usage_uri") if usage else None,
+        # Rows missing a juror's or a resample draw's ballot. None when no vote or resample
+        # strategy ran, or on a job from before the field existed.
+        "rows_juror_failed": summary.get("RowsJurorFailed"),
+        "rows_juror_failed_share": summary.get("RowsJurorFailedShare"),
         "s3_paths": paths,
     }
     run_report = {

@@ -1007,6 +1007,181 @@ def test_job_summary_warnings(proj, monkeypatch):
     assert s["confidence_method"] == "stated" and s["stated_confidence_missing_rate"] == 0.5
 
 
+def test_juror_failed_rows_reach_the_summary_and_the_job_card(proj, monkeypatch):
+    # [Jury missing votes] the job's RowsJurorFailed / RowsJurorFailedShare were read from
+    # a fixed key list that did not name them, so they were dropped.
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "RowsJurorFailed": 3,
+        "RowsJurorFailedShare": 0.3,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A],
+    }
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    s = R.round_summary(outs)
+    assert (s["rows_juror_failed"], s["rows_juror_failed_share"]) == (3, 0.3)
+    (card,) = outs.record.jobs
+    assert (card["rows_juror_failed"], card["rows_juror_failed_share"]) == (3, 0.3)
+    assert outs.record.artifact["job_summary"]["RowsJurorFailed"] == 3
+
+
+def test_juror_failed_rows_are_none_without_a_vote(proj, monkeypatch):
+    fake = _Fake().install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    assert R.round_summary(outs).get("rows_juror_failed") is None
+    assert outs.record.jobs[0]["rows_juror_failed"] is None
+
+
+@pytest.mark.parametrize(
+    "count,share",
+    # (0, None): the count is an int but no corpus row was labeled, so the share is None.
+    # One JurorModelIds entry with an int count: a single-model resample run reports it.
+    [(0, 0.0), (0, None), (416, 0.32), (None, None), (1, 1e-06)],
+)
+def test_juror_failed_values_pass_through_unchanged(proj, monkeypatch, count, share):
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A],
+        "RowsJurorFailed": count,
+        "RowsJurorFailedShare": share,
+    }
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    s = R.round_summary(outs)
+    card = outs.record.jobs[0]
+    assert (s["rows_juror_failed"], s["rows_juror_failed_share"]) == (count, share)
+    assert (card["rows_juror_failed"], card["rows_juror_failed_share"]) == (count, share)
+    assert type(card["rows_juror_failed"]) is type(count)
+
+
+def test_juror_failed_keys_absent_on_an_older_job(proj, monkeypatch):
+    summary = {"Status": "Certified", "RowsLabeled": 10, "Warnings": [], "JurorModelIds": [MODEL_A]}
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    assert "RowsJurorFailed" not in outs.record.artifact["job_summary"]
+    assert outs.record.jobs[0]["rows_juror_failed"] is None
+
+
+class _LostBallotFake(_Fake):
+    """The corpus run's review side file, with no usable ballot from MODEL_C on any row."""
+
+    def read(self, **kw):
+        res = super().read(**kw)
+        ballots = [
+            {"model": MODEL_A, "label": "a"},
+            {"model": MODEL_B, "label": "a"},
+            {"model": MODEL_C, "label": None},
+        ]
+        rows = [
+            {
+                "id": f"c{i}",
+                "pred_field": "label",
+                "model_output": {"label": "a", "ballots": ballots},
+            }
+            for i in range(4)
+        ]
+        Path(res["files"]["ReviewModelOutput"]).write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
+        return res
+
+
+_LOST_BALLOT_WARNING = (
+    "4 of 10 rows (40.0%) are missing a juror's ballot (openai.gpt-oss-120b-1:0 on 4); with "
+    "one ballot missing, a 3-juror row's agreement is at most 0.6667, under the 0.75 agreement "
+    "floor, so these rows cannot be auto-accepted and are routed to review. 4 of the 4 lost "
+    "ballots are throttle or capacity errors (ThrottlingException): rerun the job when the "
+    "model has more quota, or give it more"
+)
+
+
+def _degraded_round(proj, monkeypatch, **extra):
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "RowsAccepted": 6,
+        "RowsRouted": 4,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A, MODEL_B, MODEL_C],
+    }
+    summary.update(extra)
+    fake = _LostBallotFake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(), fake)
+    (degraded,) = [w for w in outs.warnings if "JURY DEGRADED" in w]
+    assert degraded.startswith(
+        f"WARNING: JURY DEGRADED: juror {MODEL_C} cast no usable ballot on 4/4 review rows (100%)"
+    )
+    return degraded, outs
+
+
+def test_jury_degraded_keeps_the_old_reason_on_a_job_without_rows_juror_failed(proj, monkeypatch):
+    # An older job does not count lost ballots, so the SDK cannot point at a cause.
+    degraded, _ = _degraded_round(proj, monkeypatch)
+    assert degraded.endswith(
+        "The job does not say why a reply was dropped; a model refusal is the usual cause. "
+        "Consider another juror."
+    )
+
+
+def test_jury_degraded_points_to_the_jobs_lost_ballot_warning(proj, monkeypatch):
+    # The job now counts lost ballots (RowsJurorFailed) and warns with their causes, so
+    # the SDK must not say the job gives no reason or guess a refusal.
+    degraded, outs = _degraded_round(
+        proj,
+        monkeypatch,
+        RowsJurorFailed=4,
+        RowsJurorFailedShare=0.4,
+        Warnings=[_LOST_BALLOT_WARNING],
+    )
+    assert "does not say why" not in degraded and "refusal" not in degraded
+    assert "Consider another juror" not in degraded
+    assert degraded.endswith(
+        "The job's own warning on lost ballots (WARNING (job), below) counts them by cause "
+        "(throttle or capacity, access or validation, no span in the input, other) and says "
+        "what to do for each."
+    )
+    assert outs.warnings[-1] == f"WARNING (job): {_LOST_BALLOT_WARNING}"
+    assert outs.warnings.index(degraded) < len(outs.warnings) - 1
+
+
+@pytest.mark.parametrize(
+    "count, share, ending",
+    [
+        # The job counts a reply with no usable answer as a lost ballot too, so 0 means it
+        # saw every ballot: the SDK must say the two disagree, not that the job counts 0.
+        (
+            0,
+            0.0,
+            "The job counts no row with a lost ballot (rows_juror_failed is 0), so the job and "
+            "this check disagree on the ballots, for example a juror's ballots under a model id "
+            "other than the one in juror_model_ids; the job log has each juror's replies.",
+        ),
+        (
+            3,
+            0.005,
+            "The job counts 3 rows with a lost ballot (rows_juror_failed) and its warnings "
+            "name no cause; the job log has each lost ballot's error.",
+        ),
+    ],
+    ids=["0", "3"],
+)
+def test_jury_degraded_names_rows_juror_failed_when_the_job_did_not_warn(
+    proj, monkeypatch, count, share, ending
+):
+    # A job that counts lost ballots but stayed under its warning share (1%): no cause
+    # list to point at, and still no claim that the job gives no reason.
+    degraded, _ = _degraded_round(
+        proj, monkeypatch, RowsJurorFailed=count, RowsJurorFailedShare=share
+    )
+    assert "does not say why" not in degraded and "refusal" not in degraded
+    assert "0 rows with a lost ballot" not in degraded
+    assert degraded.endswith(ending)
+
+
 def test_round_summary_places_the_run_log_entry():
     outs = R.RoundOutputs(summary={"stage": "corpus", "unrefined_spec": True, "deliverable": "d"})
     assert list(R.round_summary(outs, "e1", "E")) == [

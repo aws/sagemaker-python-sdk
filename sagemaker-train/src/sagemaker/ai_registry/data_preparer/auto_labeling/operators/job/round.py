@@ -88,6 +88,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._round_part
     juror_shortfall,
     labels_from_job,
     labels_missing_from_spec,
+    lost_ballot_reason,
     no_seed_message,
     read_local_rows,
     read_task_sample,
@@ -1875,8 +1876,7 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
             f"WARNING: JURY DEGRADED: juror {m} cast no usable ballot on "
             f"{d['missing']}/{d['rows']} {'review ' if 'review' in shortfall.get('scope', '') else ''}"
             f"rows ({100 * d['missing_rate']:.0f}%); those rows "
-            "were voted by the other jurors only. The job does not say why a reply was "
-            "dropped; a model refusal is the usual cause. Consider another juror."
+            f"were voted by the other jurors only. {lost_ballot_reason(summary)}"
         )
     verbalized_missing = verbalized_confidence_missing(summary)
     if verbalized_missing and verbalized_missing["high"]:
@@ -2075,6 +2075,8 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
         "rows_routed": summary.get("RowsRouted"),
         "rows_human_labeled": summary.get("RowsHumanLabeled"),
         "rows_missing": summary.get("RowsMissing"),
+        "rows_juror_failed": summary.get("RowsJurorFailed"),
+        "rows_juror_failed_share": summary.get("RowsJurorFailedShare"),
         "spot_check_rows": summary.get("SpotCheckRows"),
         "spot_check_withdraw_at": summary.get("SpotCheckWithdrawAt"),
         "failure_rows": summary.get("FailureRows"),

@@ -17,6 +17,8 @@ from __future__ import absolute_import
 import hashlib
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -362,6 +364,130 @@ def test_ballots_and_juror_shortfall():
     assert L.juror_shortfall(rows[2:], ["m1"]) is None and L.juror_shortfall([], None) is None
 
 
+def test_lost_ballot_reason_follows_what_the_job_reports():
+    # An older job names no cause; a job with RowsJurorFailed is pointed to.
+    assert L.lost_ballot_reason({}).startswith("The job does not say why")
+    assert L.lost_ballot_reason({"RowsJurorFailed": None}).startswith("The job does not say why")
+    ballot = "3 of 30 rows (10.0%) are missing a juror's ballot (m on 3); ..."
+    sample = "2 of 40 rows (5.0%) are missing a sample (m on 2); ..."
+    for w in (ballot, sample):
+        reason = L.lost_ballot_reason({"RowsJurorFailed": 3, "Warnings": ["other", w]})
+        assert reason.startswith("The job's own warning on lost ballots")
+    assert L.lost_ballot_reason({"RowsJurorFailed": 1, "Warnings": ["other"]}).startswith(
+        "The job counts 1 row with a lost ballot (rows_juror_failed)"
+    )
+    assert L.lost_ballot_reason({"RowsJurorFailed": 2, "Warnings": None}).startswith(
+        "The job counts 2 rows with"
+    )
+    zero = L.lost_ballot_reason({"RowsJurorFailed": 0, "Warnings": []})
+    assert zero.startswith("The job counts no row with a lost ballot (rows_juror_failed is 0)")
+    assert "disagree" in zero and "0 rows" not in zero
+
+
+# A regex that backtracks super-linearly can run for minutes, and a signal does not reliably
+# interrupt it, so the timing tests run the match in a child process under a hard timeout: a
+# regression fails in seconds and never hangs the suite. The child reports its own CPU time,
+# which a loaded machine does not stretch.
+_TIMED_MATCH = """
+import re, sys, time
+pattern, flags, method = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+regex = re.compile(pattern, flags)
+text = sys.stdin.buffer.read().decode("utf-8")
+start = time.process_time()
+found = getattr(regex, method)(text) is not None
+print(time.process_time() - start, found)
+"""
+_HARD_TIMEOUT = 20  # seconds of wall time before the child is stopped
+_CPU_LIMIT = 2.0  # seconds of CPU for a match that takes a few milliseconds
+
+
+def _timed_match(regex, method, text):
+    """``(cpu_seconds, found)`` of ``regex.<method>(text)``; fails if it does not finish."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-S", "-c", _TIMED_MATCH, regex.pattern, str(regex.flags), method],
+            input=text.encode("utf-8"),
+            capture_output=True,
+            timeout=_HARD_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the match did not finish in {_HARD_TIMEOUT} s: the pattern is super-linear")
+    assert done.returncode == 0, done.stderr.decode()
+    seconds, found = done.stdout.decode().split()
+    return float(seconds), found == "True"
+
+
+_POINTS = "The job's own warning on lost ballots"
+_BALLOT_TEXT = "3 of 30 rows (10.0%) are missing a juror's ballot (m on 3); ..."
+
+
+@pytest.mark.parametrize(
+    "share, points",
+    [(0.0, False), (0.005, False), (0.009999, False), (0.010001, True), (0.4, True), (1, True)],
+    ids=["0", "0.5pct", "just-under-1pct", "just-over-1pct", "40pct", "int-1"],
+)
+def test_lost_ballot_reason_keys_off_the_share_over_one_percent(share, points):
+    # The job warns when RowsJurorFailedShare is above 0.01 (the service's WARN_JUROR_FAILED_SHARE),
+    # and the warning's text is not read when the share decides.
+    assert L.JOB_JUROR_FAILED_WARN_SHARE == 0.01
+    for warnings in ([], ["other"], [_BALLOT_TEXT]):
+        summary = {"RowsJurorFailed": 3, "RowsJurorFailedShare": share, "Warnings": warnings}
+        assert L.lost_ballot_reason(summary).startswith(_POINTS) is points
+
+
+def test_lost_ballot_reason_at_exactly_one_percent_reads_the_text():
+    # The summary rounds the share to 6 places: 201 of 20,099 rows is 0.0100005 unrounded
+    # (the job warns) and 0.01 in the summary, so at exactly 0.01 the text decides.
+    assert round(201 / 20099, 6) == 0.01 and 201 / 20099 > 0.01
+    warned = {"RowsJurorFailed": 201, "RowsJurorFailedShare": 0.01, "Warnings": [_BALLOT_TEXT]}
+    quiet = {"RowsJurorFailed": 200, "RowsJurorFailedShare": 0.01, "Warnings": ["other"]}
+    assert L.lost_ballot_reason(warned).startswith(_POINTS)
+    assert L.lost_ballot_reason(quiet).startswith("The job counts 200 rows with")
+
+
+def test_lost_ballot_reason_falls_back_to_the_text_without_a_share():
+    # An older job without RowsJurorFailedShare (or a None share): the text decides.
+    for extra in ({}, {"RowsJurorFailedShare": None}, {"RowsJurorFailedShare": True}):
+        with_text = {"RowsJurorFailed": 3, "Warnings": [_BALLOT_TEXT], **extra}
+        without = {"RowsJurorFailed": 3, "Warnings": ["other"], **extra}
+        assert L.lost_ballot_reason(with_text).startswith(_POINTS)
+        assert L.lost_ballot_reason(without).startswith("The job counts 3 rows with")
+
+
+# Each warning takes the unbounded pattern (\d+ runs, searched from every digit) 10 s or more,
+# and the real one a few milliseconds.
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "1" * 150_000 + " x",
+        "1 of " + "1" * 150_000,
+        "1 of 1 rows (" + "1" * 150_000,
+        "1" * 50_000 + " of " + "1" * 50_000,
+    ],
+    ids=["digits", "digits-after-of", "digits-in-percent", "digits-around-of"],
+)
+def test_lost_ballot_warning_search_is_linear_on_a_long_digit_run(warning):
+    cpu, found = _timed_match(L._LOST_BALLOT_WARNING_RE, "search", warning)
+    assert not found and cpu < _CPU_LIMIT
+    summary = {"RowsJurorFailed": 3, "Warnings": [warning]}
+    assert not L._job_warned_on_lost_ballots(summary)
+    assert L.lost_ballot_reason(summary).startswith("The job counts 3 rows with")
+
+
+def test_lost_ballot_warning_with_a_count_of_19_digits_is_not_read():
+    # The counts are bounded at 18 digits, as a row count cannot be larger.
+    tail = " of 3 rows (10.0%) are missing a juror's ballot"
+    assert L._job_warned_on_lost_ballots({"Warnings": ["9" * 18 + tail]})
+    assert not L._job_warned_on_lost_ballots({"Warnings": ["9" * 19 + tail]})
+
+
+def test_lost_ballot_warning_with_large_counts_is_still_read():
+    big = "1234567 of 98765432 rows (1.25%) are missing a sample (m on 3)"
+    assert L._job_warned_on_lost_ballots({"Warnings": [big]})
+    assert L._job_warned_on_lost_ballots({"Warnings": ["x " + big]})
+
+
 def test_review_model_outputs(tmp_path):
     side = tmp_path / "review.model_output.jsonl"
     side.write_text(
@@ -584,6 +710,8 @@ def test_manifest_job_card_carries_the_jobs_token_report():
         "tokens",
         "per_model",
         "token_usage_report",
+        "rows_juror_failed",
+        "rows_juror_failed_share",
         "s3_paths",
     ]
     # the run report's paths are unchanged: the token report is a job-card field
