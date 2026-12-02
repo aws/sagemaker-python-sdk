@@ -210,6 +210,47 @@ class TestReviewWindow:
         )
         assert w["started_at"] == "2027-02-01T00:00:00Z" and w["closed"] is None
 
+    def test_a_closed_review_stays_closed(self):
+        # day 31: a partial fold closes the review as expired and withdraws the certificate
+        closed = dict(
+            self._incomplete(expires="2026-12-31T10:00:00Z"),
+            spot_check={"status": "failed", "withdrawn_by": "expired"},
+        )
+        later = "2027-01-02T00:00:00Z"
+        w = B.review_window(closed, job_summary_sha256="J", review_sha256="R", now=later)
+        assert w == {
+            "started_at": self.T0,
+            "expires_at": "2026-12-31T10:00:00Z",
+            "closed": "expired",
+            "closed_earlier": True,
+        }
+        # day 32: folding the same review again, even complete, does not bring it back
+        _, rep = B.fold_human_labels(
+            [{"id": "c0", "split": "spot_check", "label": "pos", "calib_accepted": True}],
+            [{"id": "c0", "gt_label": "pos"}],
+            review_closed=w["closed"],
+            review_closed_earlier=w["closed_earlier"],
+        )
+        assert rep["certificate_withdrawn"] and rep["spot_check"]["withdrawn_by"] == "expired"
+        # a re-run (another job summary) or a review failed on its errors starts afresh
+        w = B.review_window(closed, job_summary_sha256="J2", review_sha256="R", now=later)
+        assert w["closed"] is None and "closed_earlier" not in w
+        on_errors = dict(closed, spot_check={"status": "failed", "withdrawn_by": "errors"})
+        w = B.review_window(on_errors, job_summary_sha256="J", review_sha256="R", now=later)
+        assert (w["started_at"], w["closed"]) == (later, None)
+
+    def test_now_needs_a_timezone(self):
+        with pytest.raises(ValueError, match="timezone"):
+            B.review_window(
+                None, job_summary_sha256="J", review_sha256="R", now="2026-12-05T00:00:00"
+            )
+        # a stored time without a zone reads as UTC
+        prior = self._incomplete(started="2026-12-01T10:00:00", expires="2026-12-31T10:00:00")
+        w = B.review_window(
+            prior, job_summary_sha256="J", review_sha256="R", now="2027-01-01T00:00:00+00:00"
+        )
+        assert w["closed"] == "expired"
+
     def test_ids_fingerprint_ignores_order(self):
         a = B.review_ids_sha256([{"id": 1}, {"id": "2"}, "junk", {"text": "no id"}])
         assert (

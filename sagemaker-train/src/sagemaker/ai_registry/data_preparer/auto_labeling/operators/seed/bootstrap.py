@@ -870,6 +870,7 @@ def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positiona
     *,
     unresolved: int = 0,
     closed: Optional[str] = None,
+    closed_earlier: bool = False,
 ) -> Dict[str, Any]:
     """The report keys of the spot-check verdict.
 
@@ -886,7 +887,9 @@ def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positiona
     (``certificate_active`` false), not withdrawn, so the same review can be finished
     later. When the review is ``closed`` (:data:`REVIEW_CLOSED_REASONS`: abandoned,
     expired, or its inputs changed) with rows still to come back, it fails and the
-    certificate is withdrawn. ``no_model_answer`` counts returned rows with no model
+    certificate is withdrawn. A review an earlier fold closed (``closed_earlier``) stays
+    failed even when this fold has every row: the certificate it withdrew does not come
+    back. ``no_model_answer`` counts returned rows with no model
     answer to compare (a blind row whose answers were never joined back): neither errors
     nor confirmations, and while any remain the verdict is incomplete
     (``spot_check["complete"]`` false).
@@ -903,6 +906,8 @@ def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positiona
         unresolved: Rows that came back unsure or skipped.
         closed: Why the review is closed, one of :data:`REVIEW_CLOSED_REASONS`, else
             ``None`` (still open).
+        closed_earlier: An earlier fold already closed this review (``closed`` gives
+            why); see :func:`review_window`.
 
     Returns:
         The keys to add to the fold's report; empty when there were no spot-check rows.
@@ -918,7 +923,7 @@ def spot_check_verdict(  # pylint: disable=too-many-arguments,too-many-positiona
     errors = corrected + unresolved + conflicts
     if errors >= withdraw_at:
         status, withdrawn_by = SPOT_CHECK_FAILED, "errors"
-    elif not_returned and closed:
+    elif closed and (not_returned or closed_earlier):
         status, withdrawn_by = SPOT_CHECK_FAILED, closed
     elif not_returned:
         status, withdrawn_by = SPOT_CHECK_INCOMPLETE, None
@@ -996,7 +1001,10 @@ def review_window(  # pylint: disable=too-many-arguments
     changed (``inputs_changed``), when it is older (``expired``), or when the user stops
     it (``abandon``: ``abandoned``). A fold against another job (a re-run) closes the
     earlier job's review as ``inputs_changed`` (``closed_review``) and starts this job's.
-    A first fold, or one after a complete or failed fold, starts a new review at ``now``.
+    A review a fold closed stays closed: a later fold of the same job and review set gets
+    the same ``closed`` reason with ``closed_earlier`` true, so the certificate it withdrew
+    does not come back by folding again. A first fold, or one after a complete fold or one
+    failed on its errors, starts a new review at ``now``.
 
     Example::
 
@@ -1013,7 +1021,7 @@ def review_window(  # pylint: disable=too-many-arguments
         prior: The last fold's report, or ``None``.
         job_summary_sha256: The fingerprint of the job summary this fold reads.
         review_sha256: :func:`review_ids_sha256` of this fold's review set.
-        now: The current time, ISO 8601 UTC (``2026-12-01T10:00:00Z``).
+        now: The current time, ISO 8601 with a timezone (``2026-12-01T10:00:00Z``).
         expiry_days: Days an incomplete review stays open; ``None`` never expires.
         abandon: The user stopped the review.
 
@@ -1021,12 +1029,25 @@ def review_window(  # pylint: disable=too-many-arguments
         ``{"started_at", "expires_at", "closed"}``, ``closed`` a reason of
         :data:`REVIEW_CLOSED_REASONS` or ``None``; also ``"closed_review"`` (the earlier
         review's start time) when a changed job or review set closed an earlier review
-        and this fold starts a new one.
+        and this fold starts a new one, and ``"closed_earlier": True`` when an earlier
+        fold had closed this review already.
+
+    Raises:
+        ValueError: ``now`` has no timezone (it is compared with stored UTC times).
     """
-    from datetime import datetime, timedelta  # pylint: disable=import-outside-toplevel
+    from datetime import (  # pylint: disable=import-outside-toplevel
+        datetime,
+        timedelta,
+        timezone,
+    )
 
     def _at(value):
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        # Stored times are written in UTC with a Z; read one without a zone as UTC.
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+    if datetime.fromisoformat(str(now).replace("Z", "+00:00")).tzinfo is None:
+        raise ValueError(f"now must carry a timezone (e.g. 2026-12-01T10:00:00Z), got {now!r}")
 
     def _expires(start):
         if expiry_days is None:
@@ -1036,6 +1057,21 @@ def review_window(  # pylint: disable=too-many-arguments
     prior = prior if isinstance(prior, dict) else {}
     sc = prior.get("spot_check") if isinstance(prior.get("spot_check"), dict) else {}
     window = prior.get("review") if isinstance(prior.get("review"), dict) else {}
+    if (
+        sc.get("status") == SPOT_CHECK_FAILED
+        and sc.get("withdrawn_by") in REVIEW_CLOSED_REASONS
+        and window.get("started_at")
+        and prior.get("job_summary_sha256") == job_summary_sha256
+        and window.get("review_sha256") == review_sha256
+    ):
+        # An earlier fold closed this very review: it stays closed, or folding the same
+        # partial export again would reopen it with a fresh window.
+        return {
+            "started_at": window["started_at"],
+            "expires_at": window.get("expires_at") or _expires(window["started_at"]),
+            "closed": sc["withdrawn_by"],
+            "closed_earlier": True,
+        }
     open_before = sc.get("status") == SPOT_CHECK_INCOMPLETE and window.get("started_at")
     if not open_before:
         return {
@@ -1233,6 +1269,7 @@ def fold_human_labels(  # noqa: C901
     spot_check_reviewed: bool = True,
     known_spot_check: Optional[Mapping[str, Any]] = None,
     review_closed: Optional[str] = None,
+    review_closed_earlier: bool = False,
 ) -> Tuple[List[Dict], Dict[str, Any]]:
     """Merge the rows people reviewed with the labels they returned into seed rows.
 
@@ -1249,7 +1286,8 @@ def fold_human_labels(  # noqa: C901
     A review row with no answer yet leaves the review incomplete, not wrong: the report's
     ``review_progress`` counts the rows, answered and remaining, and a spot-check row
     still to come back makes the verdict incomplete unless ``review_closed`` says the
-    review is over.
+    review is over; a review an earlier fold closed (``review_closed_earlier``, from
+    :func:`review_window`) stays failed.
 
     Example::
 
@@ -1283,6 +1321,8 @@ def fold_human_labels(  # noqa: C901
         review_closed: Why the review is over with rows unanswered
             (:data:`REVIEW_CLOSED_REASONS`), from :func:`review_window`; ``None`` while
             it is open.
+        review_closed_earlier: An earlier fold already closed this review
+            (``review_window``'s ``closed_earlier``): it stays failed.
 
     Returns:
         ``(seed_rows, report)``.
@@ -1442,6 +1482,7 @@ def fold_human_labels(  # noqa: C901
             basis=basis,
             unresolved=spot_unresolved,
             closed=review_closed,
+            closed_earlier=review_closed_earlier,
         )
     )
     return seed, report
