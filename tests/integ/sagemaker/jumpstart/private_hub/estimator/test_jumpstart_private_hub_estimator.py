@@ -36,6 +36,10 @@ from tests.integ.sagemaker.jumpstart.utils import (
 
 MAX_INIT_TIME_SECONDS = 5
 
+# Version the llama-2-7b tests were written for (TGI image, ml.g5.2xlarge). Later
+# catalog versions (5.x) moved to a different image and instance list.
+LLAMA_2_7B_PINNED_VERSION = "4.25.0"
+
 TEST_MODEL_IDS = {
     "huggingface-spc-bert-base-cased",
     "meta-textgeneration-llama-2-7b",
@@ -140,10 +144,11 @@ def test_jumpstart_hub_estimator_with_session(setup, add_model_references):
 @x_fail_if_ice
 def test_jumpstart_hub_gated_estimator_with_eula(setup, add_model_references):
 
-    model_id, model_version = "meta-textgeneration-llama-2-7b", "*"
+    model_id, model_version = "meta-textgeneration-llama-2-7b", LLAMA_2_7B_PINNED_VERSION
 
     estimator = JumpStartEstimator(
         model_id=model_id,
+        model_version=model_version,
         hub_name=os.environ[ENV_VAR_JUMPSTART_SDK_TEST_HUB_NAME],
         tags=[{"Key": JUMPSTART_TAG, "Value": os.environ[ENV_VAR_JUMPSTART_SDK_TEST_SUITE_ID]}],
         instance_type="ml.g5.2xlarge",
@@ -182,10 +187,11 @@ def test_jumpstart_hub_gated_estimator_with_eula(setup, add_model_references):
 
 def test_jumpstart_hub_gated_estimator_without_eula(setup, add_model_references):
 
-    model_id, model_version = "meta-textgeneration-llama-2-7b", "*"
+    model_id, model_version = "meta-textgeneration-llama-2-7b", LLAMA_2_7B_PINNED_VERSION
 
     estimator = JumpStartEstimator(
         model_id=model_id,
+        model_version=model_version,
         hub_name=os.environ[ENV_VAR_JUMPSTART_SDK_TEST_HUB_NAME],
         tags=[{"Key": JUMPSTART_TAG, "Value": os.environ[ENV_VAR_JUMPSTART_SDK_TEST_SUITE_ID]}],
         instance_type="ml.g5.2xlarge",
