@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.257.8 (2026-12-03)
+
+### Enhancements
+* Add autogluon support for v2 (#5891)
+* Update SDK to use latest LMI v30 image for sdk v2.x (#6484)
+* Emit telemetry for v2 -> v3 migration warnings (#6593)
+
+### Bug Fixes
+* Validate ECR registry host before docker login (#6616)
+* Align recipe git clone error handling with git_utils (#6549)
+* Use a distinct source URI for the FP pipeline version context (#6541)
+
 ## v2.257.7 (2026-10-07)
 
 ### Enhancements
