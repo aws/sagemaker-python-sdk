@@ -158,6 +158,8 @@ Seed: what am I measuring against, and is it still trustworthy?
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.bootstrap.review_rows_from_side_file
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.bootstrap.review_path_of
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.bootstrap.spot_check_message
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.bootstrap.review_window
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.bootstrap.review_ids_sha256
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed._bounds.calibration_sample_size
 .. autoexception:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.split.SplitGuardError
 .. autoexception:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.labels.SeedAppendRefused

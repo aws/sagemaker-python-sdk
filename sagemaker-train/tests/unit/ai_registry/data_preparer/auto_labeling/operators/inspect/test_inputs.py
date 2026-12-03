@@ -60,14 +60,65 @@ class TestReadFirstRow:
         assert rb == len(json.dumps(row)) + 1 and size == rb * 10
         assert ii.estimate_rows(size, rb) == 10 and ii.estimate_rows(0, rb) is None
 
-    def test_gzip_scales_the_first_row_by_the_chunk_ratio(self, tmp_path):
+    def test_a_short_first_row_does_not_inflate_the_estimate(self, tmp_path):
+        # finding #2: a short first row over long rows multiplied the estimate. The
+        # mean over the window's complete lines is the divisor, not the first line.
+        rows = [{"id": "0", "text": "hi"}] + [
+            {"id": str(i), "text": "long ticket text " * 40} for i in range(1, 2000)
+        ]
+        p = _jsonl(tmp_path / "c.jsonl", rows)
+        head = ii.read_head(p)
+        assert head.row == rows[0] and head.first_row_bytes == len(json.dumps(rows[0])) + 1
+        assert not head.exact and 60 < head.rows_measured < 100
+        est = ii.estimate_rows(head.size_bytes, head.row_bytes)
+        assert abs(est - 2000) / 2000 < 0.02
+        # the first row alone would have said ~20x as many rows
+        assert ii.estimate_rows(head.size_bytes, head.first_row_bytes) > 20 * 2000 / 2
+
+    def test_a_file_that_fits_the_window_is_counted_exactly(self, tmp_path):
+        rows = [{"id": str(i), "text": "x" * (i * 7 % 300)} for i in range(25)]
+        p = _jsonl(tmp_path / "c.jsonl", rows, prefix="")
+        with open(p, "a") as fh:
+            fh.write("\n")  # a blank line is not a row
+        head = ii.read_head(p)
+        assert head.exact and head.rows_measured == 25
+        assert ii.estimate_rows(head.size_bytes, head.row_bytes) == 25
+        # no trailing newline: the last line still counts when the file ends there
+        q = tmp_path / "n.jsonl"
+        q.write_text("\n".join(json.dumps(r) for r in rows))
+        assert ii.read_head(str(q)).rows_measured == 25
+
+    def test_the_line_the_window_cuts_is_not_measured(self, tmp_path):
+        p = _jsonl(tmp_path / "c.jsonl", [{"id": "1", "text": "a" * 90}] * 10)
+        head = ii.read_head(p, window=350)  # three 114-byte lines, then a cut one
+        assert not head.exact and head.rows_measured == 3
+        assert head.row_bytes == 114 and ii.estimate_rows(head.size_bytes, head.row_bytes) == 10
+
+    def test_only_the_first_row_is_parsed_and_announced(self, tmp_path, monkeypatch):
+        reads = []
+        monkeypatch.setattr(ii, "report_client_read", lambda what, n: reads.append((what, n)))
+        # the lines after the first are counted by their newlines, even when not JSON
+        p = tmp_path / "c.jsonl"
+        p.write_text('{"id": "1"}\nnot json\n{"broken\n')
+        head = ii.read_head(str(p))
+        assert head.rows_measured == 3 and head.exact
+        assert reads == [("inspect_input.read_first_row", 1)]
+
+    def test_gzip_scales_the_line_lengths_by_the_chunk_ratio(self, tmp_path):
         rows = [{"id": str(i), "text": "hello " * 20} for i in range(50)]
         raw = "".join(json.dumps(r) + "\n" for r in rows).encode()
         p = tmp_path / "c.jsonl.gz"
         p.write_bytes(gzip.compress(raw))
         row, rb, size, _ = ii.read_first_row(str(p))
         assert row == rows[0] and size == p.stat().st_size
-        assert 25 <= ii.estimate_rows(size, rb) <= 100  # scaled, so in the right order of magnitude
+        # the whole object fits the window, so the count is exact
+        assert ii.estimate_rows(size, rb) == 50
+        big = [{"id": str(i), "text": f"ticket {i} " + "word " * (i % 50)} for i in range(40000)]
+        q = tmp_path / "big.jsonl.gz"
+        q.write_bytes(gzip.compress("".join(json.dumps(r) + "\n" for r in big).encode()))
+        head = ii.read_head(str(q))
+        assert not head.exact
+        assert abs(ii.estimate_rows(head.size_bytes, head.row_bytes) - 40000) / 40000 < 0.5
 
     def test_refusals(self, tmp_path):
         with pytest.raises(DataPreparerOperatorError, match="starts with a blank line"):
@@ -167,6 +218,8 @@ class TestInspect:
         assert (
             rep.corpus["fields"] == ["id", "text", "title", "source"]
             and rep.corpus["estimated_rows"] == 4
+            and rep.corpus["estimate_exact"] is True
+            and rep.corpus["rows_measured"] == 4
         )
         assert rep.corpus["reserved_text_fields"] == ["source"] and rep.corpus[
             "unpassed_text_fields"
