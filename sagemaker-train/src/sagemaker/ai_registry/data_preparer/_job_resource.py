@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional
 from botocore.exceptions import ClientError
 from rich.panel import Panel
 
-from sagemaker.ai_registry.data_preparer._s3_session import _STREAM_CHUNK_BYTES, _s3_owner_kwargs
+from sagemaker.ai_registry.data_preparer._s3_session import _STREAM_CHUNK_BYTES
 from sagemaker.core.helper.session_helper import Session
 
 if TYPE_CHECKING:  # import cycle at runtime: the summary module reaches back here
@@ -1607,7 +1607,7 @@ class Job:
             """
             try:
                 resp = s3.get_object(
-                    Bucket=bucket, Key=key, **_s3_owner_kwargs(self._session, bucket)
+                    Bucket=bucket, Key=key, **self._session.s3_owner_kwargs(bucket)
                 )
                 remainder = b""
                 count = 0
@@ -1653,7 +1653,7 @@ class Job:
                     Bucket=bucket,
                     Prefix=search_prefix,
                     PaginationConfig={"MaxItems": 1000},
-                    **_s3_owner_kwargs(self._session, bucket),
+                    **self._session.s3_owner_kwargs(bucket),
                 ):
                     collected.extend(page.get("Contents", []) or [])
                 return collected

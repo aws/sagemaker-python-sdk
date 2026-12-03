@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from sagemaker.ai_registry.data_preparer._api_shape import DqShape
-from sagemaker.ai_registry.data_preparer._s3_session import _STREAM_CHUNK_BYTES, _s3_owner_kwargs
+from sagemaker.ai_registry.data_preparer._s3_session import _STREAM_CHUNK_BYTES
 from sagemaker.ai_registry.data_preparer.configs import DatasetJobConfig
 from sagemaker.ai_registry.data_preparer.constants import JobCategory
 from sagemaker.ai_registry.data_preparer.defaults import DataPreparerDefaults
@@ -1139,7 +1139,7 @@ class DataPreparer(BaseModel):
             bucket, key = parsed.netloc, parsed.path.lstrip("/")
             s3 = boto3.client("s3", region_name=self.sagemaker_session.boto_region_name)
             size = s3.head_object(
-                Bucket=bucket, Key=key, **_s3_owner_kwargs(self.sagemaker_session, bucket)
+                Bucket=bucket, Key=key, **self.sagemaker_session.s3_owner_kwargs(bucket)
             ).get("ContentLength")
             if size is None:
                 return None
@@ -1150,7 +1150,7 @@ class DataPreparer(BaseModel):
             body = s3.get_object(
                 Bucket=bucket,
                 Key=key,
-                **_s3_owner_kwargs(self.sagemaker_session, bucket),
+                **self.sagemaker_session.s3_owner_kwargs(bucket),
             )["Body"].read()
             lines = [line for line in body.splitlines() if line.strip()]
             data_lines = lines[1:] if key.lower().endswith(".csv") else lines
@@ -1226,7 +1226,7 @@ class DataPreparer(BaseModel):
                 Bucket=bucket,
                 Key=key,
                 Range=f"bytes=0-{_PREVIEW_MAX_BYTES - 1}",
-                **_s3_owner_kwargs(self.sagemaker_session, bucket),
+                **self.sagemaker_session.s3_owner_kwargs(bucket),
             )
             raw = obj["Body"].read()
             # Determine truncation from ContentRange (e.g. "bytes 0-1048575/2097152"):
@@ -1320,7 +1320,7 @@ class DataPreparer(BaseModel):
                 Bucket=bucket,
                 Prefix=prefix,
                 MaxKeys=50,
-                **_s3_owner_kwargs(self.sagemaker_session, bucket),
+                **self.sagemaker_session.s3_owner_kwargs(bucket),
             )
             objects = listing.get("Contents", []) or []
             target = next((o["Key"] for o in objects if o["Key"].endswith(".jsonl")), None)
@@ -1331,7 +1331,7 @@ class DataPreparer(BaseModel):
                 return None
 
             resp = s3.get_object(
-                Bucket=bucket, Key=target, **_s3_owner_kwargs(self.sagemaker_session, bucket)
+                Bucket=bucket, Key=target, **self.sagemaker_session.s3_owner_kwargs(bucket)
             )
             # Stream chunk-by-chunk to avoid loading the full dataset into memory.
             # Records are delimited by \n; \r\n endings are handled by strip() on each

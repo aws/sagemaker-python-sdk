@@ -99,12 +99,10 @@ class _ArtifactUploader(object):
 
         # Spot check: enforce ownership only when uploading to the session's default
         # bucket. Cross-account destinations are left untouched.
-        expected_owner = self.sagemaker_session._get_account_id_if_default_bucket(
-            self.artifact_bucket
-        )
-        if expected_owner:
+        owner_kwargs = self.sagemaker_session.s3_owner_kwargs(self.artifact_bucket)
+        if owner_kwargs:
             extra_args = dict(extra_args) if extra_args else {}
-            extra_args["ExpectedBucketOwner"] = expected_owner
+            extra_args.update(owner_kwargs)
 
         self._s3_client.upload_file(
             file_path,
@@ -152,11 +150,7 @@ class _ArtifactUploader(object):
             "Bucket": self.artifact_bucket,
             "Key": artifact_s3_key,
         }
-        expected_owner = self.sagemaker_session._get_account_id_if_default_bucket(
-            self.artifact_bucket
-        )
-        if expected_owner:
-            put_kwargs["ExpectedBucketOwner"] = expected_owner
+        put_kwargs.update(self.sagemaker_session.s3_owner_kwargs(self.artifact_bucket))
 
         self._s3_client.put_object(**put_kwargs)
         etag = self._try_get_etag(artifact_s3_key)
@@ -172,12 +166,11 @@ class _ArtifactUploader(object):
             str: The S3 object ETag if it allows, otherwise return None.
         """
         try:
-            head_kwargs = {"Bucket": self.artifact_bucket, "Key": key}
-            expected_owner = self.sagemaker_session._get_account_id_if_default_bucket(
-                self.artifact_bucket
-            )
-            if expected_owner:
-                head_kwargs["ExpectedBucketOwner"] = expected_owner
+            head_kwargs = {
+                "Bucket": self.artifact_bucket,
+                "Key": key,
+                **self.sagemaker_session.s3_owner_kwargs(self.artifact_bucket),
+            }
 
             response = self._s3_client.head_object(**head_kwargs)
             return response["ETag"]

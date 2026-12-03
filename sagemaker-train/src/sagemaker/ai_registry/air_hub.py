@@ -40,6 +40,30 @@ class AIRHub:
     # and does not require a configured region. See issue #6542.
     _sagemaker_client = None
     _s3_client = None
+    _sagemaker_session: Optional[Session] = None
+
+    @classmethod
+    def _get_sagemaker_session(cls) -> Session:
+        """Return the shared SageMaker ``Session``, creating it on first use.
+
+        The AI Registry has no session parameter on its public API, so it runs on the
+        ambient boto3 credentials and region. Everything that needs the SDK default bucket
+        goes through this ``Session`` so that the bucket name is derived, ownership-checked
+        and created in exactly one place (``Session.default_bucket``).
+        """
+        if cls._sagemaker_session is None:
+            cls._sagemaker_session = Session()
+        return cls._sagemaker_session
+
+    @classmethod
+    def default_bucket(cls) -> str:
+        """Return the SDK default bucket for the ambient credentials and region.
+
+        Delegates to :meth:`sagemaker.core.helper.session_helper.Session.default_bucket`,
+        which refuses the predictable ``sagemaker-{region}-{account_id}`` name when another
+        account owns it and creates the bucket in the caller's account when it is absent.
+        """
+        return cls._get_sagemaker_session().default_bucket()
 
     @classmethod
     def _get_sagemaker_client(cls):
@@ -399,27 +423,17 @@ class AIRHub:
         }
         return client.delete_hub_content(**request)
 
-    @staticmethod
-    def _default_bucket_expected_owner_args(bucket: str) -> dict:
+    @classmethod
+    def _default_bucket_expected_owner_args(cls, bucket: str) -> dict:
         """Return ExtraArgs enforcing bucket ownership for the SDK-derived default bucket.
 
-        The AI Registry derives a predictable default bucket name
-        ``sagemaker-{region}-{account_id}``. Because S3 bucket names are globally
-        unique, another account could pre-create that name and grant the caller
-        access; without a check the SDK would silently read from / write to that
-        foreign-owned bucket. Passing ``ExpectedBucketOwner`` makes S3 reject the
-        call with 403 instead. The guard is applied ONLY when ``bucket`` matches the
-        derived default, so explicitly-provided (possibly cross-account) buckets are
-        left untouched.
+        Delegates to :meth:`Session.s3_owner_kwargs`, the single ownership gate for the
+        predictable default bucket name: ``{"ExpectedBucketOwner": account}`` when
+        ``bucket`` is the SDK-derived default, ``{}`` for explicitly-provided (possibly
+        cross-account) buckets. It fails closed if the caller's account cannot be
+        resolved.
         """
-        try:
-            account_id = boto3.client("sts").get_caller_identity()["Account"]
-            region = boto3.session.Session().region_name
-        except Exception:  # pragma: no cover - identity resolution is best-effort
-            return {}
-        if bucket == f"sagemaker-{region}-{account_id}":
-            return {"ExpectedBucketOwner": account_id}
-        return {}
+        return cls._get_sagemaker_session().s3_owner_kwargs(bucket)
 
     @staticmethod
     @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AIRHub.upload_to_s3")
