@@ -150,6 +150,54 @@ def test_sections_and_certificate(job_proj):
     assert DELIVERABLE["dataset_arn"] in md
 
 
+def _fold(job_proj, **spot):
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (
+        job_summary_sha256,
+    )
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed import bootstrap
+
+    rep = bootstrap.spot_check_verdict(
+        29,
+        spot.get("corrected", 0),
+        spot.get("not_returned", 0),
+        calibrated=True,
+        closed=spot.get("closed"),
+    )
+    rep.update(
+        review_progress={"rows": 179, "answered": 20, "remaining": 159},
+        review={"started_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-31T10:00:00Z"},
+        job_summary_sha256=job_summary_sha256(SUMMARY),
+    )
+    _write(os.path.join(job_proj, "review_seed.fold.json"), rep)
+
+
+def test_an_incomplete_review_leaves_the_certificate_inactive(job_proj):
+    # finding #4: a partial review keeps the certificate inactive, not withdrawn
+    _fold(job_proj, not_returned=20)
+    md = _md(job_proj)
+    assert "Certificate inactive: the review is incomplete, 159 of 179 review rows" in md
+    assert "by 2026-12-31T10:00:00Z" in md
+    # the spot-check rows are blind: no spot-check count or error count until it is finished
+    assert "20 of 29" not in md and "spot-check rows" not in md.split("Certificate inactive")[1]
+    assert "pending: the review is not finished" in md and "errors of 29" not in md
+    assert "Certified by the job" not in md and "Certificate withdrawn" not in md
+    assert "92.0% (95% one-sided, Clopper-Pearson, " not in md or "inactive until the review" in md
+    assert "inactive until the review is finished: do not state it" in md
+
+
+def test_a_closed_incomplete_review_withdraws_the_certificate(job_proj):
+    _fold(job_proj, not_returned=20, closed="expired")
+    md = _md(job_proj)
+    assert "Certificate withdrawn: the review was closed (expired) with 20 spot-check rows" in md
+    assert "Certified by the job" not in md and "withdrawn: do not state it" in md
+
+
+def test_a_finished_review_confirms_the_certificate(job_proj):
+    _fold(job_proj, corrected=2)
+    md = _md(job_proj)
+    assert "Certified by the job" in md and "The spot-check passed: 2 wrong rows of 29" in md
+
+
 def test_review_counts_come_from_the_summary(job_proj):
     md = _md(job_proj)
     assert "**179** rows" in md  # 150 routed + 29 spot-check

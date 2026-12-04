@@ -686,6 +686,37 @@ def test_one_mixed_file_is_never_offered_for_download(proj, monkeypatch):
     assert any("DOWNLOAD = True" in w for w in plan.warnings)
 
 
+def test_the_row_estimate_warns_over_the_cap_and_near_it(proj, monkeypatch):
+    # finding #2: the estimate is size over the mean row length of the first 64 KB; a
+    # corpus between half the cap and the cap is said to be near it, since later rows can be shorter.
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import (
+        inputs as inspect_input,
+    )
+
+    uri = "s3://b/corpus.jsonl"
+    cap = LR.MAX_LABELING_ROWS
+    for rows, said in (
+        (cap + 1, "refuses a larger file at load"),
+        (cap // 2 + 1, f"between {cap // 2:,} and the {cap:,}-row cap"),
+    ):
+        monkeypatch.setattr(
+            inspect_input,
+            "read_first_row",
+            lambda ref, region=None, n=rows: ({"id": 0, "text": "t"}, 10.0, 10 * n, ref),
+        )
+        plan = R.prepare_round(**proj.corpus_kw(input_data=uri))
+        (w,) = [w for w in plan.warnings if "rows by size" in w and "--eval has" not in w]
+        assert f"about {rows:,} rows by size" in w and said in w
+        assert "mean row length" in w and "first 64 KB" in w
+    monkeypatch.setattr(
+        inspect_input,
+        "read_first_row",
+        lambda ref, region=None: ({"id": 0, "text": "t"}, 10.0, 10 * (cap // 2), ref),
+    )
+    plan = R.prepare_round(**proj.corpus_kw(input_data=uri))
+    assert not [w for w in plan.warnings if "rows by size" in w and "--eval has" not in w]
+
+
 # ---- the options -------------------------------------------------------------------------------
 
 
