@@ -126,8 +126,11 @@ def proj(tmp_path):
 class _Fake:
     """The job_client seams: records uploads and submissions, writes a job folder on read."""
 
-    def __init__(self, summary=None, job_status="Completed", submit_error=None, existing=()):
+    def __init__(  # pylint: disable=too-many-arguments
+        self, summary=None, job_status="Completed", submit_error=None, existing=(), token_usage=None
+    ):
         self.summary = summary
+        self.token_usage = token_usage
         self.job_status = job_status
         self.submit_error = submit_error
         self.existing = set(existing)
@@ -241,6 +244,10 @@ class _Fake:
             "labeled_dataset_arn": dataset_arn,
             "review_dataset_arn": review_dataset_arn,
             "artifact_uris": uris,
+            "token_usage": self.token_usage,
+            "token_usage_uri": (
+                "s3://b/out/token_usage_report.json" if self.token_usage is not None else None
+            ),
         }
 
 
@@ -409,6 +416,28 @@ def test_corpus_run_writes_the_deliverable_and_the_side_files(proj, monkeypatch)
     assert keys[-3:] == ["jury_check", "note", "deliverable"]
     assert keys.index("run_log_entry") == keys.index("jury_check") - 1
     assert s["failed_rows"] == 1 and "null prediction" in s["note"]
+
+
+@pytest.mark.parametrize("with_report", [True, False], ids=["token-report", "no-token-report"])
+def test_corpus_run_logs_the_jobs_tokens(proj, monkeypatch, with_report):
+    usage = {
+        "aggregate": {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150},
+        "per_model": [{"region": "us-west-2", "model_id": MODEL_A, "input_tokens": 120}],
+    }
+    fake = _Fake(token_usage=usage if with_report else None).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(), fake)
+    assert outs.run_log_error is None and outs.record.artifact["status"] == "labeled"
+    (job,) = outs.record.jobs
+    got = (job["tokens"], job["per_model"], job["token_usage_report"])
+    if with_report:
+        assert got == (
+            usage["aggregate"],
+            usage["per_model"],
+            "s3://b/out/token_usage_report.json",
+        )
+    else:
+        assert got == (None, None, None)
+    assert "cost_usd" not in job
 
 
 def test_corpus_run_dataset_names(proj, monkeypatch):
