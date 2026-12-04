@@ -278,11 +278,31 @@ class TestTelemetryLogging(unittest.TestCase):
         from sagemaker.core.helper.session_helper import Session
 
         boto_mock = MagicMock(name="boto_session")
-        boto_mock.client("sts").get_caller_identity.return_value = {"Account": "testAccountId"}
+        boto_mock.client("sts").get_caller_identity.return_value = {"Account": "123456789012"}
         session = Session(boto_session=boto_mock)
         account_id = _get_accountId(session)
 
-        self.assertEqual(account_id, "testAccountId")
+        self.assertEqual(account_id, "123456789012")
+
+    def test_get_accountId_mocked_sts_returns_none(self):
+        """A mocked STS answer (a MagicMock, not an ID) is reported as unknown"""
+        from sagemaker.core.helper.session_helper import Session
+
+        session = Session(boto_session=MagicMock(name="boto_session"))
+        account_id = _get_accountId(session)
+
+        self.assertIsNone(account_id)
+
+    def test_get_accountId_not_twelve_digits_returns_none(self):
+        """Only a 12-digit string is a valid AWS account ID"""
+        from sagemaker.core.helper.session_helper import Session
+
+        for value in ("testAccountId", "12345678901", "1234567890123", "", 123456789012):
+            boto_mock = MagicMock(name="boto_session")
+            boto_mock.client("sts").get_caller_identity.return_value = {"Account": value}
+            session = Session(boto_session=boto_mock)
+
+            self.assertIsNone(_get_accountId(session), value)
 
     def test_get_accountId_exception(self):
         """Test to verify the _get_accountId function with exception"""
