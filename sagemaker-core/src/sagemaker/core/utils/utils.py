@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, TypeVar, Generic, Type
 from sagemaker.core.utils.code_injection.codec import transform
 from sagemaker.core.utils.code_injection.constants import Color
 from sagemaker.core.utils.user_agent import get_user_agent_extra_suffix
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 
 def add_indent(text, num_spaces=4):
@@ -488,15 +489,17 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         self.session = session
         self.region_name = region_name
 
-        self.sagemaker_client = session.client("sagemaker", region_name, config=self.config)
-        self.sagemaker_runtime_client = session.client(
-            "sagemaker-runtime", region_name, config=self.config
+        self.sagemaker_client = create_sagemaker_client(
+            session, "sagemaker", region_name, config=self.config
         )
-        self.sagemaker_featurestore_runtime_client = session.client(
-            "sagemaker-featurestore-runtime", region_name, config=self.config
+        self.sagemaker_runtime_client = create_sagemaker_client(
+            session, "sagemaker-runtime", region_name, config=self.config
         )
-        self.sagemaker_metrics_client = session.client(
-            "sagemaker-metrics", region_name, config=self.config
+        self.sagemaker_featurestore_runtime_client = create_sagemaker_client(
+            session, "sagemaker-featurestore-runtime", region_name, config=self.config
+        )
+        self.sagemaker_metrics_client = create_sagemaker_client(
+            session, "sagemaker-metrics", region_name, config=self.config
         )
         self._other_clients: Dict[str, Any] = {}
         self._other_clients_lock = threading.Lock()

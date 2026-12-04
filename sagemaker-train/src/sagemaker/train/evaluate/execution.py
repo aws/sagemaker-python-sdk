@@ -31,6 +31,7 @@ from .constants import (
     _get_pipeline_name,
     _get_pipeline_name_prefix,
 )
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -309,9 +310,9 @@ def _start_pipeline_execution(
 
     # Get boto3 client
     if session:
-        sm_client = session.client("sagemaker", region_name=region)
+        sm_client = create_sagemaker_client(session, "sagemaker", region_name=region)
     else:
-        sm_client = boto3.client("sagemaker", region_name=region)
+        sm_client = create_sagemaker_client(boto3, "sagemaker", region_name=region)
 
     # Start pipeline execution
     logger.info(f"Starting pipeline execution: {execution_display_name}")
@@ -391,9 +392,9 @@ def _extract_output_s3_location_from_steps(
 
         # Get SageMaker client
         if session:
-            sm_client = session.client("sagemaker", region_name=region)
+            sm_client = create_sagemaker_client(session, "sagemaker", region_name=region)
         else:
-            sm_client = boto3.client("sagemaker", region_name=region)
+            sm_client = create_sagemaker_client(boto3, "sagemaker", region_name=region)
 
         for step in raw_steps:
             step_name = getattr(step, "step_name", "")
@@ -901,11 +902,11 @@ class EvaluationPipelineExecution(BaseModel):
             if self._pipeline_execution and hasattr(self._pipeline_execution, "_session"):
                 session = self._pipeline_execution._session
                 if hasattr(session, "boto_session"):
-                    sm_client = session.boto_session.client("sagemaker")
+                    sm_client = create_sagemaker_client(session.boto_session, "sagemaker")
                 else:
-                    sm_client = session.client("sagemaker")
+                    sm_client = create_sagemaker_client(session, "sagemaker")
             else:
-                sm_client = boto3.client("sagemaker")
+                sm_client = create_sagemaker_client(boto3, "sagemaker")
 
             # Stop the pipeline execution using boto3
             sm_client.stop_pipeline_execution(PipelineExecutionArn=self.arn)

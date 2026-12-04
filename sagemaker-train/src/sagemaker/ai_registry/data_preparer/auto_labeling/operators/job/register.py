@@ -54,6 +54,7 @@ from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorE
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.client import _NOT_FOUND_CODES
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 _log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ def _not_found(e):
 def _sm_client(region):
     import boto3
 
-    return boto3.client("sagemaker", region_name=region)
+    return create_sagemaker_client(boto3, "sagemaker", region_name=region)
 
 
 def ai_registry_hub_name(account_id, region):

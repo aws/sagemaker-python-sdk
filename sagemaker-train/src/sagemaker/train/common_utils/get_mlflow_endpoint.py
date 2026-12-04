@@ -34,6 +34,7 @@ from sagemaker.train.common_utils.constants import (
     _TrainingJobConstants,
     _ValidationConstants,
 )
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 
 class MLflowEndpointError(Exception):
@@ -65,7 +66,7 @@ def _get_mlflow_tracking_server_endpoint(
         raise ValueError(_ValidationConstants.EMPTY_REGION_MSG)
 
     try:
-        client = boto3.client("sagemaker", region_name=region.strip())
+        client = create_sagemaker_client(boto3, "sagemaker", region_name=region.strip())
 
         response = client.describe_mlflow_tracking_server(
             TrackingServerName=tracking_server_name.strip()

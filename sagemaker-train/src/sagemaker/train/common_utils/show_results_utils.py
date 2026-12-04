@@ -8,6 +8,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import boto3
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -937,7 +938,7 @@ def _show_inspect_ai_results(execution) -> None:
         return
 
     try:
-        sm_client = boto3.client("sagemaker")
+        sm_client = create_sagemaker_client(boto3, "sagemaker")
         response = sm_client.describe_training_job(TrainingJobName=job_name)
         s3_output = response.get("OutputDataConfig", {}).get("S3OutputPath", "")
         model_artifacts = response.get("ModelArtifacts", {}).get("S3ModelArtifacts", "")
