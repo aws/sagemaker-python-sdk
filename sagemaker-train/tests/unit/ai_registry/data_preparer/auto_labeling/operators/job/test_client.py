@@ -599,10 +599,21 @@ class TestErrors:
             assert cls.__bases__ == (DataPreparerError, RuntimeError)
 
 
-def test_one_telemetry_attribution_definition():
-    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _bedrock as bedrock
+def test_clients_do_not_set_process_telemetry_attribution(monkeypatch):
+    """Library code must not tag the whole process as the agent plugin.
 
-    assert J._set_telemetry_attribution is bedrock._set_telemetry_attribution
+    The attribution env var is process-global: set here, it would tag every later
+    SDK call in the process (and every later test in a pytest worker).
+    """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _bedrock as bedrock
+    from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
+
+    monkeypatch.delenv(_CREATED_BY_ENV_VAR, raising=False)
+    bedrock.make_client("us-west-2")
+    J._region_bound_session("us-west-2")
+    assert _CREATED_BY_ENV_VAR not in os.environ
+    assert not hasattr(J, "_set_telemetry_attribution")
+    assert not hasattr(bedrock, "_set_telemetry_attribution")
 
 
 # ---------------------------------------------------------------------------
