@@ -151,6 +151,7 @@ class CostEstimate:
     assumptions: tuple = ()
 
     def summary(self) -> str:
+        """One-line summary of the estimate."""
         dims = ", ".join(f"{d} {self.tokens[d]:,} tok = {_usd(self.usd[d])}" for d in DIMS)
         return f"{self.base_model} ({self.region}): {dims}; total {_usd(self.usd['total'])} {self.label}"
 
@@ -267,6 +268,7 @@ class PilotEstimate:
     assumptions: tuple = PILOT_ASSUMPTIONS
 
     def summary(self) -> str:
+        """Multi-line summary of the expected cost and its range."""
         e = self.expected
         basis = (
             f"{self.rollouts_measured} sampled rollouts, no training step"

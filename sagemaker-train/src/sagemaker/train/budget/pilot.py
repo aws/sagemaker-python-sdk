@@ -67,10 +67,12 @@ class PilotRun:
 
     @property
     def mean_prompt_tokens(self) -> float:
+        """Mean prompt tokens per rollout."""
         return self.prompt_tokens / self.rollouts
 
     @property
     def mean_response_tokens(self) -> float:
+        """Mean response tokens per rollout."""
         return self.response_tokens / self.rollouts
 
     def measured_usage(self, prices: Prices) -> UsageSnapshot:
@@ -91,6 +93,7 @@ class PilotRun:
         )
 
     def summary(self) -> str:
+        """One-line summary of the pilot run."""
         return (
             f"pilot on {self.session_name}: {self.sample_calls} sample calls, {self.rollouts} rollouts, "
             f"{self.mean_prompt_tokens:.0f} prompt and {self.mean_response_tokens:.0f} response tokens a rollout "

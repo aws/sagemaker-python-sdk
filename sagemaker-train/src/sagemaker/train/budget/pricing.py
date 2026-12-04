@@ -58,12 +58,15 @@ class Prices:
     train: float
 
     def per_token(self, dim: str) -> float:
+        """Price per token for ``dim``."""
         return getattr(self, dim) / 1e6
 
     def max(self) -> float:
+        """Highest of the three per-million-token rates."""
         return max(self.prefill, self.sample, self.train)
 
     def as_dict(self) -> dict:
+        """Rates keyed by dimension."""
         return {d: getattr(self, d) for d in DIMS}
 
 
@@ -86,6 +89,7 @@ def _is_single_rate(kind: str) -> bool:
 
 
 def usage_type(region: str, dim: str, model_id: str, kind: str = "session") -> str:
+    """Price List usage type for a region, dimension, model and billing kind."""
     if kind not in SKU:
         raise ValueError(f"no Price List usage type known for billing kind {kind!r}")
     service, sku = SKU[kind]
@@ -107,12 +111,14 @@ class PriceCache:
         self.ttl, self.now, self._d = ttl_seconds, now, {}
 
     def get(self, key):
+        """Return the cached value for ``key``, or None if missing or expired."""
         hit = self._d.get(key)
         if hit and hit[0] > self.now():
             return hit[1]
         return None
 
     def put(self, key, value):
+        """Store ``value`` under ``key`` until the TTL expires."""
         self._d[key] = (self.now() + self.ttl, value)
 
 

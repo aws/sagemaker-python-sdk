@@ -143,6 +143,7 @@ class Estimate:
         )
 
     def summary(self) -> str:
+        """One-line summary of the estimate."""
         if self.kind == "exact":
             d = self.detail
             line = (
@@ -202,7 +203,9 @@ def estimate_cost(
     service_client=None,
     **kw,
 ) -> Estimate | CostEstimate:
-    """Estimate a run from its config. Also prices a plain token dict (``estimate_cost(base_model, tokens)``).
+    """Estimate a run from its config.
+
+    Also prices a plain token dict when ``config`` is a base model id and ``tokens`` is the dict.
 
     ``pilot`` is the ``PilotRun`` a pilot produced; ``session`` (with ``steps_done``) is a running TrainingClient
     or session name after a few real steps; either turns the RL answer into a range. ``max_budget_usd`` sets

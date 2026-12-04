@@ -92,9 +92,11 @@ class BudgetGuard:
 
     @property
     def running(self) -> bool:
+        """True while the background thread is polling."""
         return self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
+        """Start polling on a background thread; a no-op if already running."""
         if self.running:
             return
         self._stop.clear()
@@ -102,14 +104,17 @@ class BudgetGuard:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop polling and wait up to 5 seconds for the thread to exit."""
         self._stop.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=5)
 
     def __enter__(self):
+        """Return the guard; polling already started unless ``start=False``."""
         return self
 
     def __exit__(self, *exc):
+        """Stop polling on exit."""
         self.stop()
 
     def optim_step(self, *args, **kwargs):
@@ -122,6 +127,7 @@ class BudgetGuard:
         return fut
 
     def step(self) -> UsageSnapshot:
+        """Same as ``check()``."""
         return self.check()
 
     def check(self) -> UsageSnapshot:
@@ -187,6 +193,7 @@ class BudgetGuard:
         return usage
 
     def percent_used(self, usage: UsageSnapshot) -> float:
+        """Highest percent used across the dollar and token limits."""
         pct = 0.0
         if self.max_budget_usd:
             pct = max(pct, 100 * usage.total_usd / self.max_budget_usd)
@@ -195,6 +202,7 @@ class BudgetGuard:
         return pct
 
     def limit_text(self) -> str:
+        """Human-readable limits, e.g. ``$5.00 / 1,000,000 tokens``."""
         parts = []
         if self.max_budget_usd is not None:
             parts.append(f"${self.max_budget_usd:.2f}")

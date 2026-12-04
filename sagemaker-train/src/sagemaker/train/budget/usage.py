@@ -62,6 +62,7 @@ class UsageSnapshot:
     step: int | None = None
 
     def describe_step(self) -> str:
+        """Say which step or operation this reading reflects."""
         if self.step is not None:
             return f"usage read after step {self.step}"
         if self.sequence_number is not None:
@@ -77,6 +78,7 @@ def read_usage(
     step: int | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> UsageSnapshot:
+    """Build a ``UsageSnapshot`` from a DescribeTrainingSession or DescribeJob response, priced at ``prices``."""
     d = _detail(describe_response)
     raw = d.get("BillableTokenUsage", {}) or {}
     tokens = {k: int(raw.get(USAGE_KEY[k], 0) or 0) for k in DIMS}
@@ -114,6 +116,7 @@ class Projection:
     region: str = ""
 
     def summary(self) -> str:
+        """One-line summary of spend so far and the projected total."""
         return (
             f"spent ${self.usage.total_usd:.4f} after {self.steps_done} steps ({self.usage.describe_step()}); "
             f"projected ${self.projected_total_usd:.2f} for {self.planned_steps} steps"
@@ -181,9 +184,11 @@ class SessionMeter:
         self.prices = prices
 
     def describe(self) -> dict:
+        """Describe this session or job."""
         return self._describe(self.session_name)
 
     def sequence_number(self) -> int | None:
+        """The training client's current operation sequence number, or None."""
         tc = self.training_client
         if tc is None:
             return None
@@ -191,6 +196,7 @@ class SessionMeter:
         return int(seq) if seq is not None else None
 
     def read(self, step: int | None = None) -> UsageSnapshot:
+        """Read the billed tokens and their list-price cost."""
         return read_usage(
             self.describe(), self.prices, sequence_number=self.sequence_number(), step=step
         )
@@ -244,6 +250,7 @@ def project(
     steps_source: str = "caller",
     tokens_per_step: int | None = None,
 ) -> Projection:
+    """Scale usage after ``steps_done`` steps linearly to ``planned_steps`` steps."""
     if steps_done < 1:
         raise ValueError("steps_done must be >= 1 to project")
     if planned_steps < steps_done:

@@ -15,9 +15,10 @@ TERMINAL = {"Stopped", "Failed", "Expired", "Deleting", "DeletionFailed"}
 
 
 class SpendLogger:
-    """Reads the session's counters every ``interval_seconds`` on a background thread and logs tokens and spend,
-    whatever the loop is doing. Steps are optional: ``step()`` or ``optim_step(...)`` only count them, which adds
-    the projection and the estimate comparison to the line.
+    """Log tokens and spend on a background thread, whatever the training loop is doing.
+
+    Reads the session's counters every ``interval_seconds``. Steps are optional: ``step()`` or
+    ``optim_step(...)`` only count them, which adds the projection and the estimate comparison to the line.
 
         step 40 | 1.2M tokens, $12.40 at list price | projected 9.5M tokens, $95.00 for 300 steps | +58% vs estimate
     """
@@ -57,9 +58,11 @@ class SpendLogger:
 
     @property
     def running(self) -> bool:
+        """True while the background thread is polling."""
         return self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
+        """Start polling on a background thread; a no-op if already running."""
         if self.running:
             return
         self._stop.clear()
@@ -67,14 +70,17 @@ class SpendLogger:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop polling and wait up to 5 seconds for the thread to exit."""
         self._stop.set()
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=5)
 
     def __enter__(self):
+        """Return the logger; polling already started unless ``start=False``."""
         return self
 
     def __exit__(self, *exc):
+        """Stop polling on exit."""
         self.stop()
 
     def _poll(self) -> None:
@@ -98,14 +104,17 @@ class SpendLogger:
         return fut
 
     def step(self) -> None:
+        """Count one training step."""
         with self._lock:
             self.steps_done += 1
 
     def usage(self) -> UsageSnapshot:
+        """Read current usage and keep it as ``last``."""
         self.last = self.meter.read(step=self.steps_done)
         return self.last
 
     def projection(self, planned_steps: int | None = None) -> Projection | None:
+        """Project the last reading to ``planned_steps``; None until a step is counted."""
         planned = planned_steps or self.planned_steps
         if not planned or not self.steps_done or self.last is None:
             return None
@@ -118,6 +127,7 @@ class SpendLogger:
         )
 
     def format_line(self, usage: UsageSnapshot, projection: Projection | None) -> str:
+        """Format one log line for a reading and its projection."""
         line = f"{_tok(usage.total_tokens)} tokens, ${usage.total_usd:.2f} at list price"
         if self.steps_done:
             line = f"step {self.steps_done} | {line}"
@@ -147,6 +157,7 @@ class SpendLogger:
         return got / est - 1 if est else None
 
     def report(self) -> UsageSnapshot:
+        """Read usage, log one line, and warn once if the projection is over the estimate."""
         usage = self.usage()
         projection = self.projection()
         self.log(self.format_line(usage, projection))
