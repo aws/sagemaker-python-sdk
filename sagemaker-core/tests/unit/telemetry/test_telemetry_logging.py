@@ -297,7 +297,14 @@ class TestTelemetryLogging(unittest.TestCase):
         """Only a 12-digit string is a valid AWS account ID"""
         from sagemaker.core.helper.session_helper import Session
 
-        for value in ("testAccountId", "12345678901", "1234567890123", "", 123456789012):
+        for value in (
+            "testAccountId",
+            "12345678901",
+            "1234567890123",
+            "",
+            123456789012,
+            "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662",
+        ):
             boto_mock = MagicMock(name="boto_session")
             boto_mock.client("sts").get_caller_identity.return_value = {"Account": value}
             session = Session(boto_session=boto_mock)

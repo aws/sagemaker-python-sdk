@@ -31,8 +31,13 @@ from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
 
 
 @pytest.fixture(autouse=True)
-def _no_telemetry_sends():
-    """Block telemetry sends and stop the attribution env var leaking between tests."""
+def _block_telemetry_and_attribution():
+    """Block telemetry sends and stop the attribution env var leaking between tests.
+
+    The name must differ from any nested conftest's autouse fixture (for example
+    ``_no_telemetry_sends`` in ``train/prompt_optimization``): pytest lets a nested
+    fixture with the same name replace this one, which would skip the env var restore.
+    """
     saved = os.environ.pop(_CREATED_BY_ENV_VAR, None)
     try:
         with patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request"):

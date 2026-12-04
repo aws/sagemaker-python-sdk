@@ -70,8 +70,9 @@ TELEMETRY_OPT_OUT_MESSAGING = (
 )
 _telemetry_msg_shown = False
 
-# An AWS account ID is exactly 12 digits.
-_ACCOUNT_ID_PATTERN = re.compile(r"\d{12}")
+# An AWS account ID is exactly 12 ASCII digits. ``\d`` would also match other
+# Unicode digits, such as Arabic-Indic numerals.
+_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
 
 # Seconds to wait for the telemetry endpoint before giving up on an event.
 TELEMETRY_REQUEST_TIMEOUT = 2
