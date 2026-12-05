@@ -257,7 +257,15 @@ class Evaluator(AIRHubEntity):
             batch_size: The document's ``BatchSize`` (v2.1.0 RewardFunction).
             requires_ground_truth: The document's ``RequiresGroundTruth`` (v2.1.0).
         """
-        super().__init__(name, version, arn, status, created_time, updated_time, sagemaker_session)
+        super().__init__(
+            name,
+            version,
+            arn,
+            status,
+            created_time,
+            updated_time,
+            sagemaker_session=sagemaker_session,
+        )
         self.method = method
         self.type = type
         self.reference = reference
