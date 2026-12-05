@@ -34,6 +34,8 @@ from sagemaker.train.defaults import TrainDefaults
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT = object()
+
 JOB_CATEGORY = "AgentRFT"
 TERMINAL_STATUSES = ("Completed", "Failed", "Stopped")
 
@@ -117,8 +119,8 @@ class AgentRFTJob:
 
     def wait(
         self,
-        poll: int = 5,
-        timeout: Optional[int] = 3000,
+        poll: Optional[int] = None,
+        timeout: Optional[int] = _DEFAULT,
         max_log_lines: int = 20,
         max_budget_usd: Optional[float] = None,
         max_billed_tokens: Optional[int] = None,
@@ -127,8 +129,9 @@ class AgentRFTJob:
         """Wait for job to reach terminal status.
 
         Args:
-            poll: Seconds between polls.
-            timeout: Maximum seconds to wait.
+            poll: Seconds between polls. Defaults to 5, or 60 when waiting with a budget.
+            timeout: Maximum seconds to wait; None waits until the job ends. Defaults to 3000, or None
+                when waiting with a budget, so the budget rather than the clock ends the wait.
             max_log_lines: Maximum number of log lines to display. Defaults to 20. Ignored when
                 ``max_budget_usd`` or ``max_billed_tokens`` is set: waiting with a budget does not stream
                 the job's logs, and logs only the budget warnings and the stop.
@@ -148,16 +151,16 @@ class AgentRFTJob:
                 self._job,
                 max_budget_usd=max_budget_usd,
                 max_billed_tokens=max_billed_tokens,
-                poll=poll,
-                timeout=timeout,
+                poll=60 if poll is None else poll,
+                timeout=None if timeout is _DEFAULT else timeout,
                 **budget_kwargs,
             )
         from sagemaker.train.common_utils.job_wait import wait as _job_wait
 
         _job_wait(
             self._job,
-            poll=poll,
-            timeout=timeout,
+            poll=5 if poll is None else poll,
+            timeout=3000 if timeout is _DEFAULT else timeout,
             description=self.description,
             max_log_lines=max_log_lines,
         )
