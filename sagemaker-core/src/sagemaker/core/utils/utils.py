@@ -745,6 +745,8 @@ def _serialize_list(value: List) -> list:
 # Members the service requires even when they are False or 0. Other falsy values are not sent.
 _MEMBERS_SENT_WHEN_FALSY = {
     "TracingConfig": frozenset({"enable_tracing", "initial_sampling_percentage"}),
+    # A MinInstanceCount of 0 lets an inference-component endpoint scale to zero instances.
+    "ProductionVariantManagedInstanceScaling": frozenset({"min_instance_count"}),
 }
 
 
