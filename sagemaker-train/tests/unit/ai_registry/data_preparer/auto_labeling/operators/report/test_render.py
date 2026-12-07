@@ -251,7 +251,8 @@ def _fold(job_proj, **spot):
     rep.update(
         review_progress={"rows": 179, "answered": 20, "remaining": 159},
         review={"started_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-31T10:00:00Z"},
-        job_summary_sha256=job_summary_sha256(SUMMARY),
+        # the fold fingerprint names the job: a re-run can write the same summary
+        job_summary_sha256=job_summary_sha256(SUMMARY, job_id=DELIVERABLE["job_arn"]),
     )
     _write(os.path.join(job_proj, "review_seed.fold.json"), rep)
 

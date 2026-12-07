@@ -335,7 +335,9 @@ def merge_seed_labels(  # pylint: disable=too-many-locals,too-many-branches
     the seed row's routing tag. The model's answer, with ``_failed`` and ``_failed_reason``,
     moves under the model-output field first; a row with no model answer gets none. A row
     merged before keeps the model's answer it stored then. Rows the seed does not name are
-    returned unchanged, and an ``auto_approved`` seed row is not merged.
+    returned unchanged, and an ``auto_approved`` seed row is not merged. A known row the
+    labeling job shipped with the person's label (``_labeled_by: people``, never labeled,
+    so no ``_model_output``) keeps having none.
 
     Example::
 
@@ -346,7 +348,8 @@ def merge_seed_labels(  # pylint: disable=too-many-locals,too-many-branches
 
     Returns:
         ``(rows, report)``: ``label_changed`` counts the merged rows whose person's label
-        differs from the model's, ``missing_from_labels`` lists the seed ids no labeled row
+        differs from the model's, ``no_model_answer`` (only when above 0) the merged rows
+        with no model answer to compare, ``missing_from_labels`` lists the seed ids no labeled row
         has, and ``content_mismatch`` the seed ids whose labeled row differs from the seed
         row on an input field.
     """
@@ -364,7 +367,7 @@ def merge_seed_labels(  # pylint: disable=too-many-locals,too-many-branches
         prov[key] = p
         seed_by_id[key] = s
     out, seen, mismatch = [], set(), []
-    merged = changed = already = 0
+    merged = changed = already = no_answer = 0
     for r in labels_rows:
         key = id_key(r.get(id_field)) if isinstance(r, dict) else None
         if key not in gold:
@@ -395,9 +398,13 @@ def merge_seed_labels(  # pylint: disable=too-many-locals,too-many-branches
         if tag is not None:
             row[REVIEW_REASON_FIELD] = tag
         merged += 1
-        changed += int(
-            not same_label((row.get(MODEL_OUTPUT_FIELD) or {}).get(pred_field), gold[key])
-        )
+        # A row the model never answered (a known row the job did not label, a raw corpus
+        # row, a failed call) has no label to change: it is counted apart.
+        answer = (row.get(MODEL_OUTPUT_FIELD) or {}).get(pred_field)
+        if answer is None:
+            no_answer += 1
+        else:
+            changed += int(not same_label(answer, gold[key]))
         out.append(row)
     report = {
         "mode": "merge",
@@ -409,6 +416,8 @@ def merge_seed_labels(  # pylint: disable=too-many-locals,too-many-branches
         "missing_from_labels": sorted(k for k in gold if k not in seen),
         "content_mismatch": sorted(mismatch),
     }
+    if no_answer:
+        report["no_model_answer"] = no_answer
     return out, report
 
 
@@ -718,7 +727,10 @@ def transform_dataset(inputs, output_dir):
                 fix = overlay.get(key) if key is not None else None
                 if fix is not None:
                     matched.add(key)
-                    if MODEL_OUTPUT_FIELD not in row:
+                    # A known row the labeling job never labeled ships the person's label with
+                    # no model answer: nothing on it is the model's, so nothing moves.
+                    known = row.get(LABELED_BY_FIELD) == LABELED_BY_PEOPLE
+                    if MODEL_OUTPUT_FIELD not in row and not known:
                         moved = {}
                         for name in MODEL_FIELDS:
                             if name in row:
@@ -754,7 +766,9 @@ def overlay_code(pred_field="label", id_field="id"):
     It reads ``input_0`` (a view of the labeled DataSet) and ``input_1`` (the overlay
     rows), writes every labeled row in order, and on each row whose ``id_field`` an
     overlay row has: moves the model's answer (``pred_field`` and the model-output
-    fields) under ``MODEL_OUTPUT_FIELD`` unless the row has it already, sets
+    fields) under ``MODEL_OUTPUT_FIELD`` unless the row has it already or is a known row
+    the job shipped with a person's label and never labeled (``_labeled_by: people`` with
+    no ``MODEL_OUTPUT_FIELD``: the person's label is never moved there as the model's), sets
     ``pred_field`` and ``OVERLAY_FIELDS`` from the overlay row (a field the overlay row
     lacks stays as it is), and sets ``reasoning`` to ``""`` and ``source`` to ``human``.
     It returns ``total_records`` and ``transformed_records`` (the labeled rows in and
@@ -773,6 +787,8 @@ def overlay_code(pred_field="label", id_field="id"):
             f"REPLACE_FIELDS = {(pred_field, *OVERLAY_FIELDS)!r}",
             f"MODEL_FIELDS = {(pred_field, *OVERLAY_MODEL_FIELDS)!r}",
             f"MODEL_OUTPUT_FIELD = {MODEL_OUTPUT_FIELD!r}",
+            f"LABELED_BY_FIELD = {LABELED_BY_FIELD!r}",
+            f"LABELED_BY_PEOPLE = {LABELED_BY_PEOPLE!r}",
             'OUTPUT_FILE = "dataset.jsonl"',
         )
     )

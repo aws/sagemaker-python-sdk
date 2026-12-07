@@ -74,6 +74,24 @@ GOLD_PROVENANCE_FIELDS = ("provenance", "_provenance", "_bootstrap", "source")
 # The id a corpus run gives a gold row that has none: a prefixed id is never a corpus
 # position, so the job labels the row to score it.
 GOLD_ID_PREFIX = "seed-"
+# The corpus run's tag on a frozen dev or val row sent beside the test rows (``known_labels``): a
+# person's label the job ships on its corpus row and never scores (the container's
+# KNOWN_LABEL_FIELD). Underscore-prefixed, so a customer column cannot take the name.
+KNOWN_LABEL_FIELD = "_known_label"
+# What a known-labels run says when the job's summary has no RowsKnownLabel: the service read
+# the tag as nothing and scored the dev and val rows as gold.
+OLD_SERVICE_KNOWN_LABELS = (
+    "the service does not support known labels, so dev and val rows were scored as gold and "
+    "the certificate is not valid; deploy the service change or rerun without known_labels"
+)
+# A job that failed after a known-labels run sent its rows: the likely cause when the old
+# service's demo check refused the dev-split demos.
+DEMO_LEAK_TEXT = "demos are EvaluationData rows"
+OLD_SERVICE_DEMO_HINT = (
+    "the likely cause is a service without known-label support: it scores the dev and val rows "
+    "sent as known labels as gold, so a demo drawn from dev is an EvaluationData row to it. "
+    "Deploy the service change, or rerun without known_labels"
+)
 
 # A juror missing on more than this share of the voted rows is degraded.
 DEGRADED_JUROR_RATE = 0.05
@@ -117,6 +135,7 @@ OPTION_INVOCATION_KEYS = (
     "optimizer",
     "confidence_floor_bypass",
     "max_review_rows",
+    "known_labels",
 )
 _JOB_SUMMARY_KEYS = (
     "Status",
@@ -130,6 +149,11 @@ _JOB_SUMMARY_KEYS = (
     "MaxReviewRows",
     "RowsRoutedNotReviewed",
     "RowsHumanLabeled",
+    # The people's rows that were sent as known labels (dev and val), RowsAccepted over the
+    # corpus rows no person labeled, and that count. Absent from an older job's summary.
+    "RowsKnownLabel",
+    "Coverage",
+    "CoverageDenominator",
     "RowsFailed",
     "RowsMissing",
     # Corpus rows a juror or a resample draw cast no ballot on, and their share. The job
@@ -422,6 +446,11 @@ def corpus_ids_are_ints(first_row, id_field="id"):
     """True when the corpus's first row has an integer id (an int, or a string of digits)."""
     v = first_row.get(id_field) if isinstance(first_row, dict) else None
     return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())
+
+
+def is_known_row(gold_row):
+    """True for a gold row tagged as a known label (``_known_label`` is the boolean true)."""
+    return isinstance(gold_row, dict) and gold_row.get(KNOWN_LABEL_FIELD) is True
 
 
 def split_gold(  # pylint: disable=too-many-arguments,too-many-positional-arguments

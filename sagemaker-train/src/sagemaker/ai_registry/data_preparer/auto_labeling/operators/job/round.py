@@ -68,12 +68,18 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import 
     RECALIBRATION_FIELDS,
     STATED_CONFIDENCE_FIELDS,
     VERBALIZED_CONFIDENCE_FIELDS,
+    coverage_denominator_error,
+    coverage_of,
     stated_confidence_missing,
     verbalized_confidence_missing,
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._round_parts import (
     CORPUS_ARTIFACTS,
+    DEMO_LEAK_TEXT,
     GOLD_ID_PREFIX,
+    KNOWN_LABEL_FIELD,
+    OLD_SERVICE_DEMO_HINT,
+    OLD_SERVICE_KNOWN_LABELS,
     OPTION_INVOCATION_KEYS,
     OPTION_SUMMARY_KEYS,
     build_job_manifest,
@@ -85,6 +91,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._round_part
     held_out_report_from_job,
     input_kind,
     is_kfold_file,
+    is_known_row,
     juror_shortfall,
     labels_from_job,
     labels_missing_from_spec,
@@ -202,6 +209,9 @@ class RoundPlan(OperatorResult):
     n_rows: Optional[int] = None
     n_fit: int = 0
     estimated_rows: Optional[int] = None
+    # With known rows: the rows the job labels and bills, about n_rows less the known rows sent
+    # (the job makes no model call on a corpus row a known label ships on). None otherwise.
+    estimated_labeled_rows: Optional[int] = None
     unpassed_fields: List[str] = Field(default_factory=list)
     labels_missing: List[str] = Field(default_factory=list)
     seed_evidence: Optional[str] = None
@@ -536,6 +546,200 @@ def option_gold(  # pylint: disable=too-many-arguments,too-many-locals
     return [dict(g, recalibration_fit=True) for g in fit]
 
 
+def known_label_gold(  # pylint: disable=too-many-arguments
+    *, project_dir, label_field, text_fields, taken, int_ids=False
+):
+    """The frozen dev and val rows as known labels, to be added to the corpus run's gold.
+
+    Sent only with ``known_labels=True``. People labeled these rows and they chose the spec,
+    so they back no promise: each goes in the shape of a test row (:func:`split_gold`: the
+    id, the gold, the text fields and the provenance the row has) and is tagged
+    ``_known_label``. The job ships the label on the corpus row with that id and text, never
+    labels that corpus row (no model call, so it is not billed and has no ``_model_output``),
+    never scores the row and never draws it for the spot-check; a tagged row that is not a
+    corpus row it ignores, with a warning. Each file is read under the split guard (dev and val
+    only). Without a frozen split there are none.
+
+    A dev or val row whose label is a model's is left out and counted: the provenance is
+    ``auto_approved``, the ``_bootstrap`` marker is ``self``, the tags disagree or name
+    nothing the job knows, or an untagged row's ``source`` names a model (the job's rule for
+    a person's gold, :func:`~..seed.labels.overlay_provenance`). The job refuses such a row
+    as a known label, and a seed may carry them (the test rows' copies are just not scored),
+    so the corpus run labels them like any corpus row instead.
+
+    The split is the one under ``<project_dir>/splits``. ``split_state.json`` records no
+    project or corpus (``splits/manifest.json``'s ``source`` names the seed file only), so
+    the SDK cannot check that the split was frozen for this corpus. What holds it to the
+    run: the split guard checks that ``--eval`` holds every frozen test row, a dev or val id
+    that is a test id is refused, and the job ships a known label only on the corpus row
+    with the same id and text (another project's rows ship nothing).
+
+    Returns:
+        ``(rows, left_out)``: the rows to add, their ids written as the eval ids are, and
+        the count of dev and val rows left out as a model's label.
+
+    Raises:
+        DataPreparerOperatorError: A split file does not pass the guard, or a dev or val row
+            has the id of a row in ``taken`` (the test rows sent as gold): the job refuses a
+            known row that repeats a scored row's id.
+    """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.labels import (
+        overlay_provenance,
+    )
+
+    splits_dir = split_state.find_splits_dir(None, project_dir)
+    if splits_dir is None or not split_state.load_state(splits_dir):
+        return [], 0
+    out, left_out = [], 0
+    for name in ("dev", "val"):
+        path = os.path.join(splits_dir, f"{name}.jsonl")
+        if not os.path.isfile(path):
+            continue
+        try:
+            rows = read_local_rows(path, "evaluation_data")
+            split_state.guard_read(
+                path, "known-labels", {"dev", "val"}, project_dir=project_dir, rows=rows
+            )
+        except (OSError, ValueError) as e:
+            raise DataPreparerOperatorError(f"known labels: {e}. Nothing was uploaded.") from None
+        _, gold, _ = split_gold(rows, label_field, text_fields=text_fields, int_ids=int_ids)
+        people = [g for g in gold if overlay_provenance(g) in PEOPLE_LABELED_PROVENANCE]
+        left_out += len(gold) - len(people)
+        out += [dict(g, **{KNOWN_LABEL_FIELD: True}) for g in people]
+    clash = sorted({str(g["id"]) for g in out} & {str(t) for t in taken})
+    if clash:
+        shown = ", ".join(repr(i) for i in clash[:5]) + (", ..." if len(clash) > 5 else "")
+        raise DataPreparerOperatorError(
+            f"known_labels: {len(clash)} dev and val row(s) have the id of a test row sent as "
+            f"gold ({shown}); the job refuses a known row that repeats a scored row's id. A "
+            "frozen split keeps the splits apart: check --eval is this project's "
+            "splits/test.jsonl, or re-freeze (split_freeze.py). Nothing was uploaded."
+        )
+    return out, left_out
+
+
+def size_cap_warning(estimated_rows, n_known=0):
+    """The WARNING when ``--input`` is over the job's row cap by its size, or near it, or ``None``.
+
+    The cap (``MAX_LABELING_ROWS``) counts the rows the job labels: a corpus row a known
+    label ships on is never labeled, so the ``n_known`` known rows sent come off the estimate.
+    """
+    if not estimated_rows:
+        return None
+    labeled = estimated_rows - n_known
+    less = (
+        f", about {labeled:,} without the {n_known:,} known-label rows the job does not label "
+        "(this assumes every known row joins a corpus row; one that does not leaves its corpus "
+        "row to label)"
+        if n_known
+        else ""
+    )
+    if labeled > backend.MAX_LABELING_ROWS:
+        return (
+            f"WARNING: --input is about {estimated_rows:,} rows by size{less}; the job labels at "
+            f"most {backend.MAX_LABELING_ROWS:,} and refuses a larger file at load "
+            "(overview.md, Limits). The count is an estimate: the file size over the mean "
+            f"row length in its first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
+            "it is off when later rows are longer or shorter; the job counts the rows "
+            "exactly at load, before any model call."
+        )
+    if 2 * labeled > backend.MAX_LABELING_ROWS:
+        return (
+            f"WARNING: --input is about {estimated_rows:,} rows by size{less}, between "
+            f"{backend.MAX_LABELING_ROWS // 2:,} and the {backend.MAX_LABELING_ROWS:,}-row "
+            "cap. The count is an estimate from the mean "
+            f"row length in the first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
+            "the file can pass the cap if its later rows are shorter; the job then refuses "
+            "it at load, before any model call (overview.md, Limits)."
+        )
+    return None
+
+
+def gold_cap_warning(estimated_rows, n_gold, n_fit, n_known=0):
+    """The WARNING when the corpus and the gold rows outside it may pass the row cap, or ``None``.
+
+    The job labels the gold rows that are not corpus rows on top of the corpus, and the fit
+    rows (never corpus rows); it never labels a corpus row a known label ships on, so the
+    ``n_known`` known rows sent come off the corpus estimate.
+    """
+    labeled = (estimated_rows or 0) - n_known
+    if not estimated_rows or labeled + n_gold + n_fit <= backend.MAX_LABELING_ROWS:
+        return None
+    room = max(backend.MAX_LABELING_ROWS - labeled - n_fit, 0)
+    fit_note = (
+        f", and --recalibration-fit adds {n_fit:,} rows the job labels too (never corpus rows)"
+        if n_fit
+        else ""
+    )
+    known_note = (
+        f" (less the {n_known:,} known-label rows the job does not label: about {labeled:,}, "
+        "if every known row joins a corpus row)"
+        if n_known
+        else ""
+    )
+    return (
+        f"WARNING: --input is about {estimated_rows:,} rows by size{known_note} and --eval has "
+        f"{n_gold:,} gold rows{fit_note}. The job also labels the gold rows "
+        "that are not corpus rows, and refuses the run at load when they and the "
+        f"corpus pass {backend.MAX_LABELING_ROWS:,} rows: at most about {room:,} "
+        "of these gold rows can be outside the corpus (overview.md, Limits)."
+    )
+
+
+def check_known_labels(  # pylint: disable=too-many-arguments
+    known_labels, *, is_corpus, routing, eval_data, recalibration_fit, project_dir
+):
+    """Refuse ``known_labels=True`` when the run would send no known rows.
+
+    A set flag that sends nothing is never silent: the known rows go only on the corpus run
+    with Routing, beside a local ``--eval``, from a frozen split, and never with a
+    recalibration fit (the fit takes the val rows, which are never corpus rows).
+
+    Raises:
+        DataPreparerOperatorError: ``known_labels`` is not ``True``, ``False`` or ``None``,
+            or it is ``True`` and one of those does not hold.
+    """
+    if known_labels is None or known_labels is False:
+        return
+    if known_labels is not True:
+        raise DataPreparerOperatorError(
+            f"known_labels must be True, False or None, got {known_labels!r}. Nothing was "
+            "uploaded."
+        )
+    why = None
+    if not (is_corpus and routing):
+        why = (
+            "it sends the frozen dev and val rows on the corpus run with Routing (--stage "
+            "corpus and --review-dataset-name)"
+        )
+    elif recalibration_fit:
+        why = (
+            "it sends no rows with --recalibration-fit (the fit takes the val rows, and a fit "
+            "row is never a known row); rerun without one of the two"
+        )
+    else:
+        try:
+            remote = bool(eval_data) and input_kind(eval_data)[0] in ("arn", "s3")
+        except ValueError:
+            remote = False
+        if not eval_data or remote:
+            why = (
+                "it needs a local --eval (the frozen test split): with "
+                + ("a remote --eval" if remote else "no --eval")
+                + " the dev and val rows are not sent"
+            )
+        else:
+            splits_dir = split_state.find_splits_dir(None, project_dir)
+            if splits_dir is None or not split_state.load_state(splits_dir):
+                why = (
+                    "the project has no frozen split (splits/split_state.json), so there are "
+                    "no dev and val rows to send; freeze the split (split_freeze.py) or rerun "
+                    "without known_labels"
+                )
+    if why:
+        raise DataPreparerOperatorError(f"known_labels: {why}. Nothing was uploaded.")
+
+
 def guard_split_reads(  # pylint: disable=too-many-arguments,too-many-locals
     *,
     stage,
@@ -692,6 +896,7 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     target: Optional[float] = None,
     review_dataset_name: Optional[str] = None,
     max_review_rows: Optional[int] = None,
+    known_labels: Optional[bool] = None,
     graders: Optional[str] = None,
     hub_name: Optional[str] = None,
     append: bool = False,
@@ -759,6 +964,21 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             the least confident; the rest ship with the model's label, not reviewed. An
             integer of at least 1; needs ``review_dataset_name``. ``None`` sends no cap,
             and the request, its digest and the invocation are as without the argument.
+        known_labels: ``True`` sends the frozen split's dev and val rows beside the test rows,
+            tagged ``_known_label`` (:func:`known_label_gold`): the job ships those people's
+            labels on their corpus rows, never labels those rows (no model call: the plan's
+            ``estimated_labeled_rows`` leaves them out), never scores them and never draws
+            them. Needs the
+            corpus run with ``review_dataset_name``, a local ``eval_data``, a frozen split
+            and no ``recalibration_fit``; otherwise it is refused before anything is
+            uploaded. ``None`` (the default) or ``False`` sends none, and the request and its
+            digest are as without the argument. Dev and val rows labeled by a model are left
+            out with a NOTE, and the split is ``<project_dir>/splits`` (the SDK cannot tell
+            which corpus it was frozen for; see :func:`known_label_gold`). A remote
+            ``eval_data`` an earlier known-labels run uploaded (its ``eval/gold.jsonl``)
+            still carries the tagged rows: the service honors the tag whatever this setting
+            says, and the SDK cannot then check for a service without known-label support,
+            so pass the local ``splits/test.jsonl`` instead.
         graders: Comma-separated grader model ids (summarization).
         hub_name: ``OutputDataConfig.HubName``.
         append: The corpus run may add a version to an existing DataSet name.
@@ -831,6 +1051,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     target,
     review_dataset_name,
     max_review_rows,
+    known_labels,
     graders,
     hub_name,
     append,
@@ -885,6 +1106,14 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         recalibration_fit=recalibration_fit,
         confidence_recalibration=confidence_recalibration,
         target=target,
+    )
+    check_known_labels(
+        known_labels,
+        is_corpus=is_corpus,
+        routing=routing,
+        eval_data=eval_data,
+        recalibration_fit=recalibration_fit,
+        project_dir=project_dir,
     )
 
     # Model ids are checked by the service at CreateJob against its allow-list (an
@@ -943,24 +1172,11 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             "before any model call"
         )
     estimated_rows = inspect_input.estimate_rows(size_bytes, row_bytes)
-    if estimated_rows and estimated_rows > backend.MAX_LABELING_ROWS:
-        warnings.append(
-            f"WARNING: --input is about {estimated_rows:,} rows by size; the job labels at "
-            f"most {backend.MAX_LABELING_ROWS:,} and refuses a larger file at load "
-            "(overview.md, Limits). The count is an estimate: the file size over the mean "
-            f"row length in its first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
-            "it is off when later rows are longer or shorter; the job counts the rows "
-            "exactly at load, before any model call."
-        )
-    elif estimated_rows and 2 * estimated_rows > backend.MAX_LABELING_ROWS:
-        warnings.append(
-            f"WARNING: --input is about {estimated_rows:,} rows by size, between "
-            f"{backend.MAX_LABELING_ROWS // 2:,} and the {backend.MAX_LABELING_ROWS:,}-row "
-            "cap. The count is an estimate from the mean "
-            f"row length in the first {inspect_input.FIRST_ROW_WINDOW_BYTES // 1024} KB, so "
-            "the file can pass the cap if its later rows are shorter; the job then refuses "
-            "it at load, before any model call (overview.md, Limits)."
-        )
+    if known_labels is not True:
+        # With known rows the cap leaves them out: checked once they are read, below.
+        cap_warning = size_cap_warning(estimated_rows)
+        if cap_warning:
+            warnings.append(cap_warning)
 
     # The task, from the spec and the gold rows (eval, else demos) when not given.
     sample_path = None
@@ -1138,6 +1354,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     no_text = set()
     golden_check = None
     n_fit = 0  # recalibration-fit rows in the gold: never corpus rows, never scored
+    n_known = 0  # known-label rows sent: the job never labels the corpus rows they ship on
     if eval_data:
         ek, eref = input_kind(eval_data)
         if ek in ("arn", "s3") and golden_review is not None:
@@ -1279,29 +1496,12 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                 int_ids=int_ids,
             )
             n_fit = len(option_rows)
-            if (
-                is_corpus
-                and estimated_rows
-                and estimated_rows + len(gold_rows) + n_fit > backend.MAX_LABELING_ROWS
-            ):
-                # The fit rows are never corpus rows (the job refuses one that is), so the
-                # job labels every one of them on top of the corpus.
-                room = max(backend.MAX_LABELING_ROWS - estimated_rows - n_fit, 0)
-                fit_note = (
-                    (
-                        f", and --recalibration-fit adds {n_fit:,} rows the job labels "
-                        "too (never corpus rows)"
-                    )
-                    if n_fit
-                    else ""
-                )
-                warnings.append(
-                    f"WARNING: --input is about {estimated_rows:,} rows by size and --eval has "
-                    f"{len(gold_rows):,} gold rows{fit_note}. The job also labels the gold rows "
-                    "that are not corpus rows, and refuses the run at load when they and the "
-                    f"corpus pass {backend.MAX_LABELING_ROWS:,} rows: at most about {room:,} "
-                    "of these gold rows can be outside the corpus (overview.md, Limits)."
-                )
+            n_scored_gold = len(gold_rows)
+            if is_corpus and known_labels is not True:
+                # With known rows the cap leaves them out: checked once they are read, below.
+                cap_warning = gold_cap_warning(estimated_rows, n_scored_gold, n_fit)
+                if cap_warning:
+                    warnings.append(cap_warning)
             if len(gold_rows) < backend.MIN_EVAL_ROWS and routing:
                 warnings.append(
                     f"WARNING: {len(gold_rows)} gold rows; under {backend.MIN_EVAL_ROWS} the job "
@@ -1320,6 +1520,65 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                 if fit_warning:
                     warnings.append(f"WARNING: {fit_warning}")
             gold_rows += option_rows
+            if known_labels is True:
+                # The frozen dev and val rows ship their people's labels and are never
+                # drawn (check_known_labels refused every case that would send none).
+                known_rows, left_out = known_label_gold(
+                    project_dir=project_dir,
+                    label_field=label_field,
+                    text_fields=text_fields,
+                    taken={str(g["id"]) for g in gold_rows},
+                    int_ids=int_ids,
+                )
+                if not known_rows:
+                    raise DataPreparerOperatorError(
+                        "known_labels: the frozen split has no dev or val rows with a "
+                        f"person's label to send ({left_out} left out as a model's label: "
+                        "provenance auto_approved, _bootstrap self, or a model source). "
+                        "Nothing was uploaded."
+                    )
+                if left_out:
+                    warnings.append(
+                        f"NOTE: {left_out} dev and val row(s) are left out of the known "
+                        "labels: their label is a model's (provenance auto_approved, "
+                        "_bootstrap self, a model source, or tags that disagree), and a known "
+                        "label is a person's. The job labels them like any corpus row."
+                    )
+                if task == "classification":
+                    # The test rows' check and threshold: a known row ships its label.
+                    known_warning = check_gold_labels(
+                        known_rows,
+                        label_field,
+                        label_names,
+                        spec_text,
+                        "the frozen dev and val splits (known_labels)",
+                    )
+                    if known_warning:
+                        warnings.append(f"WARNING: {known_warning}")
+                warnings.append(
+                    f"NOTE: {len(known_rows)} dev and val row(s) go to the job as known "
+                    "labels: on the corpus rows with their ids and text the job ships the "
+                    "people's labels, scores none of them, draws none for the spot-check "
+                    "and, when the service supports known labels, labels none of them: no "
+                    "model call is made on them, so they are not billed. A service without "
+                    "known-label support labels and bills them like any corpus row, and the "
+                    "round then marks the certificate not valid. A dev or val row that is not "
+                    "a corpus row is ignored, with a count in the job's warnings."
+                )
+                n_known = len(known_rows)
+                # The job's row cap counts only the rows it labels: the known rows are off it,
+                # on the assumption that each joins a corpus row (the warnings say so).
+                for cap_warning in (
+                    size_cap_warning(estimated_rows, n_known),
+                    (
+                        gold_cap_warning(estimated_rows, n_scored_gold, n_fit, n_known)
+                        if is_corpus
+                        else None
+                    ),
+                ):
+                    if cap_warning:
+                        warnings.append(cap_warning)
+                gold_rows += known_rows
             eval_uri = s3_run + "eval/gold.jsonl"
     if is_corpus and routing and (eval_uri or eval_arn):
         # The job scores a gold row against the corpus row with its id when the row's text
@@ -1399,6 +1658,26 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         input_s3 = s3_run + "input/" + Path(input_ref).name
     if n_rows is None:
         n_rows = estimated_rows
+    estimated_labeled_rows = None
+    if n_known and isinstance(n_rows, int):
+        # What the approval card bills: the corpus rows less the known rows sent. It is an
+        # estimate: the corpus count comes from the file's size when the rows were not read,
+        # and a known row the job ignores (no corpus row with its id and text) is taken off
+        # here too; the --eval rows that are not corpus rows are labeled on top.
+        estimated_labeled_rows = max(n_rows - n_known, 0)
+        warnings.append(
+            f"NOTE: about {estimated_labeled_rows:,} of the "
+            f"{'about ' if n_rows == estimated_rows else ''}{n_rows:,} --input rows to label "
+            f"and bill: the job makes no model call on the {n_known:,} known-label rows. The "
+            "figure is an estimate: "
+            + (
+                "the --input row count comes from the file's size, and "
+                if n_rows == estimated_rows
+                else ""
+            )
+            + "a known row that is not a corpus row was never one to label, so the job "
+            "labels more rows when it ignores some."
+        )
 
     spec_uri = s3_run + "labeling/spec.md"
     output_uri = s3_run + "output/"
@@ -1499,6 +1778,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         "optimizer": optimizer,
         "confidence_floor_bypass": confidence_floor_bypass,
         "max_review_rows": max_review_rows,
+        "known_labels": known_labels,
     }
     for key in OPTION_INVOCATION_KEYS:
         if options[key] is not None:
@@ -1541,6 +1821,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         n_rows=n_rows,
         n_fit=n_fit,
         estimated_rows=estimated_rows,
+        estimated_labeled_rows=estimated_labeled_rows,
         unpassed_fields=unpassed_fields,
         labels_missing=labels_missing,
         seed_evidence=evidence,
@@ -1726,11 +2007,31 @@ def submit_round(  # pylint: disable=too-many-branches
             f"SDG labeling job ({stage}) did not complete: {e}"
         ) from None
     if job.get("job_status") in ("Failed", "Stopped"):
+        reason = job.get("failure_reason") or "no failure reason returned"
+        hint = ""
+        rerun = "Re-run with the same --run-id and --stage after fixing the input."
+        if any(is_known_row(g) for g in plan.gold_rows or ()):
+            # Under its run id the run re-attaches to this failed job and fails again, and
+            # a fixed input (or known_labels off) changes the request, which that run id
+            # refuses: the rerun takes a new one.
+            rerun = (
+                "Re-run under a new --run-id (the same --stage) once the cause is fixed: "
+                "this run id re-attaches to the failed job."
+            )
+            # An older service scores the known rows as gold, so its demo check refuses a
+            # demo drawn from dev: name that cause, not "fix the demos".
+            if DEMO_LEAK_TEXT in str(reason):
+                hint = f" This run sent known labels: {OLD_SERVICE_DEMO_HINT}."
+            elif plan.demos_uri:
+                hint = (
+                    " This run sent known labels and demos. If the job's log says the demos "
+                    f"are EvaluationData rows, {OLD_SERVICE_DEMO_HINT}."
+                )
         raise DataPreparerOperatorError(
             f"SDG labeling job {job['job_name']} ended {job['job_status']}: "
-            f"{job.get('failure_reason') or 'no failure reason returned'}. Read the job's "
+            f"{reason}. Read the job's "
             "CloudWatch log for the container's message; the run spent nothing beyond the "
-            "job. Re-run with the same --run-id and --stage after fixing the input."
+            f"job. {rerun}" + hint
         )
     return SubmittedRound(job=job)
 
@@ -1833,8 +2134,8 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
         failed = sum(1 for r in labels if r.get("_failed"))
     scored = summary.get("HeldOutRows")
     n_gold = sum(
-        1 for g in plan.gold_rows if not g.get("recalibration_fit")
-    )  # fit rows are never scored
+        1 for g in plan.gold_rows if not g.get("recalibration_fit") and not is_known_row(g)
+    )  # fit rows and known rows are never scored
     if is_corpus and n_gold and isinstance(scored, int) and scored < n_gold:
         warnings.append(
             f"WARNING: the job scored {scored} of the {n_gold} --eval gold rows; the "
@@ -1928,6 +2229,50 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
             job_report = json.load(fh)
     hor = held_out_report_from_job(summary, job_report, task)
     outside = job_report.get("eval_rows_labeled_for_scoring") if is_corpus else None
+    n_known = sum(1 for g in plan.gold_rows if is_known_row(g))
+    known_ignored = job_report.get("eval_rows_known_label_ignored") if n_known else None
+    old_service = None
+    if n_known and "RowsKnownLabel" not in summary:
+        # A job from before known labels reads the tag as nothing: it scored the dev and
+        # val rows as gold, so its certificate and held-out numbers are not test's alone.
+        old_service = (
+            f"this run sent {n_known} dev and val row(s) as known labels and the job's "
+            f"summary has no RowsKnownLabel: {OLD_SERVICE_KNOWN_LABELS}. The job labeled and "
+            "billed those rows like any corpus row."
+            + (
+                " The job's own report (job_report.html, held_out_report.json) shows "
+                "Certified; it is not valid."
+                if summary.get("Status") == "Certified"
+                else ""
+            )
+            + " Rerun under a new --run-id: this one re-attaches to this job and reads the "
+            "same summary."
+        )
+        warnings.append(f"WARNING: {old_service}")
+        if "summary" in written:
+            # The local copy of the job's summary says so too; the job's report and held-out
+            # report are its own files and are left as the job wrote them.
+            texts[written["summary"]] = (
+                json.dumps(
+                    {
+                        **summary,
+                        "certificate_valid": False,
+                        "Warnings": list(summary.get("Warnings") or []) + [old_service],
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+    elif isinstance(known_ignored, int) and known_ignored:
+        warnings.append(
+            f"NOTE: the job ignored {known_ignored} of the {n_known} known-label row(s) "
+            "(not corpus rows, or another text than their corpus row's; the job's warnings "
+            "say which): a row that is not a corpus row ships nothing, and a corpus row "
+            "whose text differs keeps the model's label."
+        )
+    if is_corpus and routing and coverage_denominator_error(summary):
+        # Never shown as "people labeled every row": the counts contradict each other.
+        warnings.append(f"WARNING: {coverage_denominator_error(summary)}.")
     if isinstance(outside, int) and outside and plan.n_fit:
         # The job's count can take in the fit rows: they are never corpus rows either.
         warnings.append(
@@ -2004,6 +2349,10 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
                 "(references/full-loop.md, Step 7b)."
             ),
         }
+        if old_service:
+            # The record a resume or the report reads: it must not show this certificate.
+            deliverable["certificate_valid"] = False
+            deliverable["warnings"] = [old_service]
         texts[str(out)] = json.dumps(deliverable, indent=2) + "\n"
         written["deliverable"] = str(out)
 
@@ -2045,6 +2394,9 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
         manifest["job_arn"] = job.get("job_arn")
         manifest["index_uri"] = results.get("index_uri")
         manifest["request"] = plan.request
+        if old_service:
+            manifest["certificate_valid"] = False
+            manifest["warnings"] = [old_service]
         record = labeling_run_record(
             manifest,
             step=run_log_step,
@@ -2098,13 +2450,31 @@ def read_round(  # noqa: C901 pylint: disable=too-many-locals,too-many-branches,
         "macro_f1": job_report.get("macro_f1"),
         "spec_sha256": summary.get("SpecSha256"),
         "juror_model_ids": summary.get("JurorModelIds"),
-        "warnings": summary.get("Warnings") or [],
+        "warnings": list(summary.get("Warnings") or []) + ([old_service] if old_service else []),
         "estimated_rows": plan.estimated_rows,
         "run_id": plan.run_id,
         "eval_rows_labeled_for_scoring": outside if isinstance(outside, int) else None,
     }
+    if plan.estimated_labeled_rows is not None:
+        # The known rows are not labeled or billed (prepare_round's NOTE says how it is counted).
+        out_summary["estimated_labeled_rows"] = plan.estimated_labeled_rows
     if plan.unpassed_fields:
         out_summary["unpassed_text_fields"] = plan.unpassed_fields
+    if is_corpus:
+        # RowsAccepted over every corpus row no person labeled (RowsLabeled + RowsMissing -
+        # RowsHumanLabeled): the job's own Coverage and CoverageDenominator when it wrote
+        # them, else computed from the summary's counts for an older job; of
+        # rows_human_labeled, the rows sent as known labels, and the known rows the job's
+        # report says it did not join (None when absent).
+        out_summary["coverage"], out_summary["coverage_denominator"] = (
+            coverage_of(summary) if routing else (None, None)
+        )
+        out_summary["rows_known_label"] = summary.get("RowsKnownLabel")
+        out_summary["known_label_rows_ignored"] = (
+            known_ignored if isinstance(known_ignored, int) else None
+        )
+    if old_service:
+        out_summary["certificate_valid"] = False
     for key, out_key in OPTION_SUMMARY_KEYS.items():
         if key in summary:
             out_summary[out_key] = summary[key]
@@ -2292,6 +2662,7 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
     dataset_name: Optional[str] = None,
     submit_max_wait: Optional[int] = None,
     max_review_rows: Optional[int] = None,
+    known_labels: Optional[bool] = None,
     **options: Any,
 ) -> RoundResult:
     """One labeling job on a split, as the skill's labeling round runs it (full-loop.md Step 2).
@@ -2325,14 +2696,17 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
         out: The output; ``work/<stage>_pred_iter_<N>.jsonl`` for ``dev`` / ``val``.
         iteration: The refinement iteration (``iter_0`` is the initial spec).
         run_id: Names the run; the same id re-attaches. When ``None``, ``<stage>-iter<N>-<hash>``
-            of the spec, model, demos, dataset name and inputs (and ``max_review_rows`` when
-            set), so an unchanged round re-attaches and a changed one is a new run.
+            of the spec, model, demos, dataset name and inputs (and ``max_review_rows`` and
+            ``known_labels`` when set), so an unchanged round re-attaches and a changed one
+            is a new run.
         generation_model_id: The labeling model.
         demos_per_class: Demos per class drawn from dev (0 = zero-shot).
         dataset_name: The scratch DataSet base name; the corpus run's deliverable name.
         submit_max_wait: Seconds ``CreateJob`` may back off on throttling.
         max_review_rows: :func:`prepare_round`'s ``max_review_rows`` (``Routing.MaxReviewRows``,
             the corpus run's review cap); ``None`` sends no cap.
+        known_labels: :func:`prepare_round`'s ``known_labels``: ``True`` sends the frozen
+            dev and val rows as known labels on the corpus run; ``None`` sends none.
         **options: :func:`prepare_round`'s other keyword arguments (``jury_models``,
             ``target``, ``optimizer``, ``review_dataset_name``, ``confirm_no_seed``, ...).
 
@@ -2368,6 +2742,8 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
             # repr: a cap JSON cannot encode (numpy int, Decimal) reaches prepare_round's refusal
             cap = max_review_rows if isinstance(max_review_rows, int) else repr(max_review_rows)
             key_parts.append({"max_review_rows": cap})
+        if known_labels is True:  # the known rows change the gold: a new job, not a re-attach
+            key_parts.append({"known_labels": True})
         key = _digest.sha256_json(key_parts)
         run_id = f"{stage}-iter{iteration}-{key[:8]}"
     try:
@@ -2392,6 +2768,7 @@ def run_labeling_round(  # pylint: disable=too-many-locals,too-many-arguments,to
             run_id=run_id,
             submit_max_wait=submit_max_wait,
             max_review_rows=max_review_rows,
+            known_labels=known_labels,
             **options,
         )
     except RoundRefused as e:  # a refusal after a split was read: the read is logged
@@ -2901,6 +3278,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
     confirm_no_seed: bool = False,
     selected_val_accuracy: Optional[float] = None,
     max_review_rows: Optional[int] = None,
+    known_labels: Optional[bool] = None,
     **options: Any,
 ) -> RoundResult:
     """Label the corpus with the shipped spec, certified on the frozen test split (Step 7).
@@ -2940,6 +3318,10 @@ def label_corpus(  # pylint: disable=too-many-arguments
         selected_val_accuracy: The val score that selected the spec, for the review flag.
         max_review_rows: ``Routing.MaxReviewRows``: review at most this many routed rows,
             the least confident (see :func:`prepare_round`); ``None`` sends no cap.
+        known_labels: ``True`` sends the frozen split's dev and val rows as known labels:
+            the job ships their people's labels, never labels (no model call), scores or
+            draws them (see
+            :func:`prepare_round`); ``None`` sends none.
         **options: :func:`prepare_round`'s other keyword arguments.
 
     Returns:
@@ -2976,6 +3358,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
         jury_models=jury_models,
         confirm_no_seed=confirm_no_seed,
         max_review_rows=max_review_rows,
+        known_labels=known_labels,
         **options,
     )
     if selected_val_accuracy is None:
