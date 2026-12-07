@@ -24,7 +24,7 @@ the pipeline reads them:
   :func:`score_known_spot_check` scoring the spot-check rows among them;
 * :func:`build_overlay` turns the seed into the patch a dataset-transformation job applies
   to the labeled DataSet, :func:`overlay_seed_rows` reads each seed file under its own
-  gold field, :func:`overlay_spec` is the job's instruction and :func:`overlay_handoff`
+  gold field, :func:`overlay_code` is the code the job runs and :func:`overlay_handoff`
   the hand-off record;
 * :func:`review_verdict` is the one rule that says whether a person's label confirms the
   model's.
@@ -667,41 +667,131 @@ def build_overlay(seed_rows, id_field="id", gt_field="gt_label", pred_field="lab
     }
 
 
-def overlay_spec(pred_field="label", id_field="id"):
-    """The overlay CodeGen job's instruction, as it ran on the service.
+# The overlay's transform_dataset, run by a dataset-transformation BYOC job on the full
+# inputs (BYOC has no sample run). It runs in the service's RestrictedPython sandbox: no
+# name starts with "_", and it imports json and os only. overlay_code fills CONFIG.
+_OVERLAY_CODE = """# The auto-labeling overlay: people's labels onto the labeled DataSet's rows, by id.
+# Written by the SageMaker Python SDK (auto_labeling overlay_code); do not edit.
+# input_0 is the labeled DataSet, input_1 the overlay rows. A correction whose id has
+# no labeled row is counted in "errors" (report.json) and named in sample_errors.
+import json
+import os
 
-    DT samples each input before the full run, so an overlay id with no labeled row is not
-    an error, and the code returns ``overlay_matched`` for the hand-off's ``Check``.
+CONFIG
+
+MAX_NAMED = 50
+
+
+def row_key(value):
+    if value is None:
+        return None
+    return str(value)
+
+
+def transform_dataset(inputs, output_dir):
+    overlay = {}
+    with open(inputs["input_1"], "r", encoding="utf-8") as source:
+        for line in source:
+            text = line.strip()
+            if not text:
+                continue
+            row = json.loads(text)
+            key = row_key(row.get(ID_FIELD))
+            if key is not None:
+                overlay[key] = row
+    matched = set()
+    total = 0
+    written = 0
+    with open(inputs["input_0"], "r", encoding="utf-8") as source, open(
+        os.path.join(output_dir, OUTPUT_FILE), "w", encoding="utf-8"
+    ) as out:
+        for line in source:
+            text = line.strip()
+            if not text:
+                continue
+            total += 1
+            row = json.loads(text)
+            if isinstance(row, dict):
+                key = row_key(row.get(ID_FIELD))
+                fix = overlay.get(key) if key is not None else None
+                if fix is not None:
+                    matched.add(key)
+                    if MODEL_OUTPUT_FIELD not in row:
+                        moved = {}
+                        for name in MODEL_FIELDS:
+                            if name in row:
+                                moved[name] = row.pop(name)
+                        row[MODEL_OUTPUT_FIELD] = moved
+                    for name in REPLACE_FIELDS:
+                        if name in fix:
+                            row[name] = fix[name]
+                    row["reasoning"] = ""
+                    row["source"] = "human"
+            out.write(json.dumps(row, ensure_ascii=False) + "\\n")
+            written += 1
+    unmatched = [key for key in overlay if key not in matched]
+    named = []
+    for key in unmatched[:MAX_NAMED]:
+        named.append({"error": "correction id matches no labeled row", "record": {ID_FIELD: key}})
+    return {
+        "outputs": [OUTPUT_FILE],
+        "total_records": total,
+        "transformed_records": written,
+        "errors": len(unmatched),
+        "sample_errors": named,
+    }
+"""
+
+# The file name write_overlay gives the overlay's transformer, after the overlay's stem.
+OVERLAY_CODE_SUFFIX = ".transformer.py"
+
+
+def overlay_code(pred_field="label", id_field="id"):
+    """The overlay job's ``transformer.py``: a dataset-transformation BYOC job runs it.
+
+    It reads ``input_0`` (a view of the labeled DataSet) and ``input_1`` (the overlay
+    rows), writes every labeled row in order, and on each row whose ``id_field`` an
+    overlay row has: moves the model's answer (``pred_field`` and the model-output
+    fields) under ``MODEL_OUTPUT_FIELD`` unless the row has it already, sets
+    ``pred_field`` and ``OVERLAY_FIELDS`` from the overlay row (a field the overlay row
+    lacks stays as it is), and sets ``reasoning`` to ``""`` and ``source`` to ``human``.
+    It returns ``total_records`` and ``transformed_records`` (the labeled rows in and
+    out) and ``errors``, the overlay rows whose id no labeled row has. The service
+    writes ``errors`` to the job's ``report.json``; the job's log keeps only the counts.
+
+    BYOC runs the code once, on the full inputs; CodeGen runs it on a sample of each
+    input first, where most ids do not meet, so this count could not be an error there.
+
+    Returns:
+        The code, as text.
     """
-    fields = ", ".join(repr(f) for f in (pred_field, *OVERLAY_FIELDS))
-    moved = ", ".join(repr(f) for f in (pred_field, *OVERLAY_MODEL_FIELDS))
-    return (
-        f"Two inputs. input_0 is the labeled dataset (JSONL, every row has {id_field!r}). "
-        f"input_1 is the overlay: rows with {id_field!r} and {fields} (a row may lack "
-        f"{REVIEW_REASON_FIELD!r}). Output every input_0 row in its original order with "
-        f"every field kept, except as follows. For each input_0 row whose {id_field!r} "
-        f"matches an overlay row: if the row has no {MODEL_OUTPUT_FIELD!r} field, remove "
-        f"from it each of {moved} that it has and put them, under the same names, in a "
-        f"new dict field {MODEL_OUTPUT_FIELD!r}; a row that already has "
-        f"{MODEL_OUTPUT_FIELD!r} keeps it unchanged. Then set {fields} to the overlay "
-        f"row's values (leave a field the overlay row lacks as it is), set 'reasoning' to "
-        f"the empty string and 'source' to 'human'. Rows with no match are unchanged. Do "
-        f"not raise on an overlay id with no input_0 row (the inputs may be samples). "
-        f"Return the stats dict with total_records and transformed_records both = the "
-        f"number of output rows, and overlay_matched = the number of input_0 rows that "
-        f"matched an overlay row. Write JSONL."
+    config = "\n".join(
+        (
+            f"ID_FIELD = {id_field!r}",
+            f"REPLACE_FIELDS = {(pred_field, *OVERLAY_FIELDS)!r}",
+            f"MODEL_FIELDS = {(pred_field, *OVERLAY_MODEL_FIELDS)!r}",
+            f"MODEL_OUTPUT_FIELD = {MODEL_OUTPUT_FIELD!r}",
+            'OUTPUT_FILE = "dataset.jsonl"',
+        )
     )
+    return _OVERLAY_CODE.replace("CONFIG", config, 1)
 
 
 def overlay_handoff(
-    deliverable, overlay_path, pred_field="label", id_field="id", overlay_rows=None
+    deliverable,
+    overlay_path,
+    pred_field="label",
+    id_field="id",
+    *,
+    overlay_rows=None,
+    code_path=None,
 ):
     """The dataset-transformation hand-off for an overlay, in the five steps the full loop runs.
 
-    ``Register`` the overlay rows, ``DtView`` of the labeled DataSet, one CodeGen
-    ``Transform`` over [the view, the overlay], ``Check`` (rows in = rows out, and the full
-    run's ``overlay_matched`` from the job's CloudWatch log) and ``Promote`` to the labeled
-    DataSet's next version.
+    ``Register`` the overlay rows, ``DtView`` of the labeled DataSet, one BYOC
+    ``Transform`` over [the view, the overlay] running :func:`overlay_code` (at
+    ``code_path``), ``Check`` (rows in = rows out, and ``errors`` = 0 in the job's
+    ``report.json``) and ``Promote`` to the labeled DataSet's next version.
 
     Raises:
         DataPreparerOperatorError: The deliverable record names no ``dataset_arn``.
@@ -712,7 +802,13 @@ def overlay_handoff(
             "the deliverable record names no dataset_arn (the corpus run's labeled DataSet)"
         )
     name = deliverable.get("dataset_name") or "labeled"
-    count = overlay_rows if overlay_rows is not None else "the overlay's row count"
+    corrections = (
+        f"the {overlay_rows} corrections"
+        if overlay_rows is not None
+        else "the overlay's corrections"
+    )
+    code = code_path or "<the overlay's .transformer.py>"
+    code_name = code.rsplit("/", 1)[-1]
     return {
         "Operation": "overlay_by_id",
         "Inputs": {
@@ -725,29 +821,30 @@ def overlay_handoff(
         "KeyField": id_field,
         "ReplaceFields": [pred_field, *OVERLAY_FIELDS],
         "ModelAnswerTo": MODEL_OUTPUT_FIELD,
+        "TransformerCode": code,
         "Register": (
             f"code_templates/hub_ops.py with ACTION = 'register', LABELS = {overlay_path!r}, "
             f"NAME = '{name}-corrections', S3_PREFIX = '<s3://...>'"
         ),
         "DtView": f"code_templates/hub_ops.py with ACTION = 'dt-view', ARN = {arn!r}, PROJECT_DIR = '<proj>'",
         "Transform": (
-            "one dataset-transformation CodeGen job with AutoExecute true over "
-            "Inputs.Order, Specification as its instruction; its output, in "
+            "one dataset-transformation direct BYOC job (its api_byoc.py) running "
+            f"TransformerCode as it is: TRANSFORMER_LOCAL_PATH = {code!r}, "
+            f"USER_TRANSFORMATION_CODE_S3_URI = '<S3_PREFIX>/{code_name}', and its "
+            "input_data_config the two DatasetArns of Inputs.Order in that order (the "
+            "template's one input becomes two; BYOC passes them as input_0 and input_1). "
+            "No CodeGen job: BYOC runs the code once, on the full inputs. Its output, in "
             "OutputDatasetArns, is a version of the view"
         ),
-        "Specification": overlay_spec(pred_field, id_field),
         "Check": (
-            "show the user the code the job ran (TransformationCodeS3Uri on the "
-            "output), confirm in its report.json (TransformationReportS3Uri) that "
-            "the first input's record count equals the output's, and confirm that "
-            f"the full run's overlay_matched equals {count}. The code's stats are "
-            "in the job's CloudWatch log, not report.json: the last \"Code execution "
-            'complete" event of `aws logs filter-log-events --log-group-name '
-            "/aws/sagemaker/Job/DataTransformation/ --log-stream-name-prefix "
-            "<job name>/ --filter-pattern '\"Code execution complete\"'` (stats."
-            "overlay_matched; the sample run's event comes first with a lower count, "
-            "ignore it). If overlay_matched is lower, that many corrections are not "
-            "in the output: tell the user before promoting it"
+            "show the user TransformerCode, then confirm in the job's report.json "
+            "(TransformationReportS3Uri) that operations[0] has the first input's "
+            "record count as its output's, and errors 0. errors is the number of "
+            f"{corrections} whose id no labeled row has: those are not in "
+            "the output, and row_outcomes names up to 50 of their ids. If errors is "
+            "above 0, tell the user before promoting it. The service fails a job whose "
+            "errors equal its records, so when as many corrections miss as there are "
+            "labeled rows the job fails instead: none of them matched"
         ),
         "Promote": (
             "code_templates/hub_ops.py with ACTION = 'promote', FROM_ARN = <the OutputDatasetArns "

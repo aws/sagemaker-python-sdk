@@ -42,9 +42,6 @@ from pathlib import Path
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerError
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
-from sagemaker.ai_registry.data_preparer.auto_labeling.operators._bedrock import (
-    _set_telemetry_attribution,
-)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (
     INDEX_ARTIFACTS,
     INDEX_FILENAME,
@@ -117,11 +114,9 @@ def _region_bound_session(region):
     """A region-bound V3 SDK ``Session`` so the job runs in ``region``, not the ambient default.
 
     ``DataPreparer`` has no region parameter, so the region arrives through its session.
-    It tags the process as the SageMaker agent plugin (telemetry attribution).
     """
     import boto3
 
-    _set_telemetry_attribution()
     from sagemaker.core.helper.session_helper import Session
 
     return Session(boto_session=boto3.Session(region_name=_s3.resolve_region(region)))
@@ -429,7 +424,6 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             how to re-attach.
     """
     DataPreparer = _data_preparer_class()  # pylint: disable=invalid-name
-    _set_telemetry_attribution()
     if session is None:
         session = _region_bound_session(region)
     # Accept either field spelling; normalize to what the deployed schema declares.

@@ -14,6 +14,8 @@
 
 from __future__ import absolute_import
 
+import ast
+import json
 import logging
 
 import pytest
@@ -405,40 +407,137 @@ def test_overlay_seed_rows_and_seed_rows_for_overlay():
         assert S.seed_rows_for_overlay(seed, d) == (seed, 0)
 
 
-def test_overlay_spec_and_handoff():
-    spec = S.overlay_spec("label", "id")
-    assert spec.startswith(
-        "Two inputs. input_0 is the labeled dataset (JSONL, every row has 'id'). "
+def _run_overlay_code(tmp_path, labeled, overlay, pred_field="label", id_field="id"):
+    """Run overlay_code as DT's BYOC runs it: input_0 the labeled rows, input_1 the overlay."""
+    lab, ov, out = tmp_path / "labeled.jsonl", tmp_path / "overlay.jsonl", tmp_path / "out"
+    out.mkdir()
+    lab.write_text("".join(json.dumps(r) + "\n" for r in labeled) + "\n", encoding="utf-8")
+    ov.write_text("".join(json.dumps(r) + "\n" for r in overlay), encoding="utf-8")
+    scope = {}
+    exec(compile(S.overlay_code(pred_field, id_field), "transformer.py", "exec"), scope)
+    stats = scope["transform_dataset"]({"input_0": str(lab), "input_1": str(ov)}, str(out))
+    rows = [json.loads(line) for line in (out / "dataset.jsonl").read_text().splitlines()]
+    return stats, rows
+
+
+def test_overlay_code_patches_matched_rows_and_counts_the_rest(tmp_path):
+    labeled = [
+        {"id": 1, "text": "a", "label": "x", "reasoning": "r", "confidence": 0.4},
+        {"id": "2", "text": "b", "label": "y"},
+        {"id": 3, "text": "c", "label": "z", "_model_output": {"label": "q"}},
+        ["not", "a", "dict"],
+    ]
+    overlay = [
+        {
+            "id": "1",
+            "label": "X",
+            "provenance": "human_verified",
+            "_labeled_by": "people",
+            "_review_reason": "low",
+        },
+        {"id": 3, "label": "Z", "provenance": "spot_checked", "_labeled_by": "people"},
+        {"id": "99", "label": "W", "provenance": "human_verified", "_labeled_by": "people"},
+    ]
+    stats, rows = _run_overlay_code(tmp_path, labeled, overlay)
+    # every labeled row out, in order; one correction (id 99) has no labeled row
+    assert stats == {
+        "outputs": ["dataset.jsonl"],
+        "total_records": 4,
+        "transformed_records": 4,
+        "errors": 1,
+        "sample_errors": [
+            {"error": "correction id matches no labeled row", "record": {"id": "99"}}
+        ],
+    }
+    # ids join as strings: 1 matches "1"; the model's answer moves under _model_output
+    assert rows[0] == {
+        "id": 1,
+        "text": "a",
+        "_model_output": {"label": "x", "reasoning": "r", "confidence": 0.4},
+        "label": "X",
+        "provenance": "human_verified",
+        "_labeled_by": "people",
+        "_review_reason": "low",
+        "reasoning": "",
+        "source": "human",
+    }
+    assert rows[1] == {"id": "2", "text": "b", "label": "y"}
+    # a row with _model_output keeps it; a field the overlay row lacks stays as it is
+    assert rows[2]["_model_output"] == {"label": "q"} and "_review_reason" not in rows[2]
+    assert rows[2]["label"] == "Z" and rows[2]["source"] == "human"
+    assert rows[3] == ["not", "a", "dict"]
+
+
+def test_overlay_code_names_at_most_50_ids_and_takes_the_task_fields(tmp_path):
+    overlay = [{"rid": f"m{i}", "entities": []} for i in range(60)]
+    stats, rows = _run_overlay_code(
+        tmp_path, [{"rid": "r", "entities": [1]}], overlay, pred_field="entities", id_field="rid"
     )
-    assert "'label', 'provenance', '_labeled_by', '_review_reason'" in spec
-    assert "'label', 'reasoning', 'prediction_error', 'confidence', 'confidence_score'" in spec
-    assert spec.endswith("Write JSONL.")
+    assert stats["errors"] == 60 and len(stats["sample_errors"]) == 50
+    assert stats["sample_errors"][0]["record"] == {"rid": "m0"}
+    assert rows == [{"rid": "r", "entities": [1]}]
+    code = S.overlay_code("entities", "rid")
+    assert "ID_FIELD = 'rid'" in code
+    assert "REPLACE_FIELDS = ('entities', 'provenance', '_labeled_by', '_review_reason')" in code
+    assert "MODEL_FIELDS = ('entities', 'reasoning', 'prediction_error'," in code
+    assert "CONFIG" not in code
+
+
+def test_overlay_code_fits_the_service_sandbox():
+    # DT runs BYOC code under RestrictedPython: no name may start with "_", and only
+    # json and os are imported (both on DT's allowlist).
+    code = S.overlay_code()
+    names = {n.id for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Name)}
+    names |= {n.name for n in ast.walk(ast.parse(code)) if isinstance(n, ast.FunctionDef)}
+    assert not [n for n in names if n.startswith("_")]
+    imports = [
+        a.name for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Import) for a in n.names
+    ]
+    assert imports == ["json", "os"]
+    assert not [n for n in ast.walk(ast.parse(code)) if isinstance(n, ast.ImportFrom)]
+
+
+def test_overlay_handoff():
     h = S.overlay_handoff(
-        {"dataset_arn": "arn:ds", "dataset_name": "tickets"}, "overlay.jsonl", overlay_rows=12
+        {"dataset_arn": "arn:ds", "dataset_name": "tickets"},
+        "proj/overlay.jsonl",
+        overlay_rows=12,
+        code_path="proj/overlay.transformer.py",
     )
     assert h["Operation"] == "overlay_by_id" and h["DtJobs"] == 1
     assert h["Inputs"]["LabeledDatasetArn"] == "arn:ds" and h["Inputs"]["OverlayRowCount"] == 12
     assert h["ReplaceFields"] == ["label", "provenance", "_labeled_by", "_review_reason"]
     assert h["ModelAnswerTo"] == "_model_output" and h["KeyField"] == "id"
+    assert h["TransformerCode"] == "proj/overlay.transformer.py"
+    assert "Specification" not in h
     assert (
         h["Register"]
-        == "code_templates/hub_ops.py with ACTION = 'register', LABELS = 'overlay.jsonl', "
+        == "code_templates/hub_ops.py with ACTION = 'register', LABELS = 'proj/overlay.jsonl', "
         "NAME = 'tickets-corrections', S3_PREFIX = '<s3://...>'"
     )
     assert h["DtView"] == (
         "code_templates/hub_ops.py with ACTION = 'dt-view', ARN = 'arn:ds', PROJECT_DIR = '<proj>'"
     )
-    assert "overlay_matched equals 12." in h["Check"] and h["Specification"] == spec
+    # one direct BYOC job over both inputs, no CodeGen sample run
+    assert h["Transform"].startswith("one dataset-transformation direct BYOC job (its api_byoc.py)")
+    assert "TRANSFORMER_LOCAL_PATH = 'proj/overlay.transformer.py'" in h["Transform"]
+    assert (
+        "USER_TRANSFORMATION_CODE_S3_URI = '<S3_PREFIX>/overlay.transformer.py'" in h["Transform"]
+    )
+    assert "No CodeGen job" in h["Transform"]
+    # the unmatched count is errors in report.json, not a log-only stat
+    assert "report.json" in h["Check"] and "errors 0" in h["Check"]
+    assert "the 12 corrections whose id no labeled row has" in h["Check"]
+    assert "CloudWatch" not in h["Check"] and "overlay_matched" not in json.dumps(h)
     assert h["Promote"].endswith("TO_ARN = 'arn:ds', PROJECT_DIR = '<proj>'")
     assert h["Output"] == {
         "DatasetName": "tickets",
         "As": "the labeled DataSet's next version, the dataset_arn the promote action prints",
     }
-    assert (
-        "overlay_matched equals the overlay's row count."
-        in S.overlay_handoff({"dataset_arn": "a"}, "o")["Check"]
-    )
-    assert S.overlay_handoff({"dataset_arn": "a"}, "o")["Output"]["DatasetName"] == "labeled"
+    bare = S.overlay_handoff({"dataset_arn": "a"}, "o")
+    assert "of the overlay's corrections whose id" in bare["Check"]
+    assert bare["TransformerCode"] == "<the overlay's .transformer.py>"
+    assert bare["Output"]["DatasetName"] == "labeled"
     with pytest.raises(DataPreparerOperatorError, match="names no dataset_arn"):
         S.overlay_handoff({}, "o")
 

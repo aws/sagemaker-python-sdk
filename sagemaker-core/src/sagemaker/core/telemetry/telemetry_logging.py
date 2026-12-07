@@ -19,6 +19,7 @@ import contextvars
 import logging
 import os
 import platform
+import re
 import sys
 import threading
 from time import perf_counter
@@ -69,6 +70,10 @@ TELEMETRY_OPT_OUT_MESSAGING = (
     "#configuring-and-using-defaults-with-the-sagemaker-python-sdk."
 )
 _telemetry_msg_shown = False
+
+# An AWS account ID is exactly 12 ASCII digits. ``\d`` would also match other
+# Unicode digits, such as Arabic-Indic numerals.
+_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
 
 # Seconds to wait for the telemetry endpoint before giving up on an event.
 TELEMETRY_REQUEST_TIMEOUT = 2
@@ -129,7 +134,7 @@ FEATURE_TO_CODE = {
     str(Feature.INFERENCE_RECOMMENDER): 21,
     str(Feature.DATA_PREPARATION): 22,
     str(Feature.PROMPT_OPTIMIZATION): 24,
-    str(Feature.HYPERPARAMETER_OPTIMIZATION): 25,
+    str(Feature.HYPERPARAMETER_OPTIMIZATION): 26,
 }
 
 # Features whose exception messages can carry customer data (for prompt
@@ -740,13 +745,21 @@ def _requests_helper(url, timeout):
 
 
 def _get_accountId(session):
-    """Return the account ID from the boto session"""
+    """Return the account ID from the boto session, or None if it is not a 12-digit ID.
+
+    A mocked session (as in a unit test) returns a mock object here, not an account ID.
+    Each mock has its own repr, so sending it would count every test run as a new
+    account; it is reported as unknown (None) instead.
+    """
 
     try:
         sts = session.boto_session.client("sts")
-        return sts.get_caller_identity()["Account"]
+        account_id = sts.get_caller_identity()["Account"]
     except Exception:  # pylint: disable=W0703
         return None
+    if isinstance(account_id, str) and _ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        return account_id
+    return None
 
 
 def _get_region_or_default(session):
