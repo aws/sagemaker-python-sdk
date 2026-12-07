@@ -737,7 +737,9 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
     One ``job`` card (the labeling job: ARN, region, models, S3 paths, the labeled DataSet
     ARN, and its Bedrock tokens: ``tokens`` is the ``aggregate`` and ``per_model`` the
     ``per_model`` list of the job's ``token_usage_report.json``, whose URI is
-    ``token_usage_report``; all three ``None`` when the job wrote no readable report), the
+    ``token_usage_report``; all three ``None`` when the job wrote no readable report; the
+    counts cover the job's last container attempt only, a floor for a job that restarted,
+    and ``tokens["input_tpm"]`` is the customer's tokens-per-minute setting, not a count), the
     planning run-report contract (``report_s3_paths``, ``run_report``) and the job's
     summary numbers.
     """

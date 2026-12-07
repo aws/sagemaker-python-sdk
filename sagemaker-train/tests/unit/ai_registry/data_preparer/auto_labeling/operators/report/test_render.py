@@ -206,11 +206,13 @@ def test_corpus_run_report_states_the_jobs_bedrock_tokens(job_proj):
     _record_run(job_proj, "labeled_dataset.json", TOKEN_USAGE)
     md = _md(job_proj)
     sec = md.split("## Bedrock tokens", 1)[1].split("\n## ", 1)[0]
-    assert "labeling job `autolabel-corpus-1`" in sec and "not cost" in sec
+    assert "corpus labeling job `autolabel-corpus-1`" in sec and "not cost" in sec
+    assert "Refine rounds and other jobs of the run are not included" in sec
+    assert "last container attempt only" in sec and "input_tpm" not in sec
     assert "| m\\|a | us-west-2 | 85,447 | 20,404 | n/a | n/a |" in sec  # a cell is escaped
     assert "| m-b | us-west-2 | 79,854 | 3,765 | n/a | n/a |" in sec
     assert "| All models |  | 165,301 | 24,169 | 0 | 0 |" in sec
-    assert "Total: **189,470** tokens." in sec and f"`{TOKEN_URI}`" in sec
+    assert "Total for this job: **189,470** tokens." in sec and f"`{TOKEN_URI}`" in sec
     assert md.index("## Handoff") < md.index("## Bedrock tokens")
     html = _html(job_proj)
     assert '<a href="#bedrock-tokens">Bedrock tokens</a>' in html
@@ -223,7 +225,7 @@ def test_corpus_run_with_no_token_report_says_so(job_proj):
     md = _md(job_proj)
     sec = md.split("## Bedrock tokens", 1)[1].split("\n## ", 1)[0]
     assert "records no Bedrock tokens for the labeling job `autolabel-corpus-1`" in sec
-    assert "| Model |" not in sec and "Total:" not in sec
+    assert "| Model |" not in sec and "Total for this job" not in sec
 
 
 def test_no_token_section_without_the_corpus_runs_record(job_proj):

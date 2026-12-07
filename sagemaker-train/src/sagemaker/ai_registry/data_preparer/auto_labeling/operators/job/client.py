@@ -652,7 +652,13 @@ def _read_token_usage(token_usage_uri, region):
     The report is the one every SDG job writes: ``aggregate`` (``input_tokens``,
     ``output_tokens``, ``cache_read_input_tokens``, ``cache_write_input_tokens``,
     ``total_tokens``, ...) and ``per_model`` (the same counts per ``region`` and
-    ``model_id``). The service reports tokens, not dollars.
+    ``model_id``). The service reports tokens, not dollars. ``aggregate`` also carries
+    ``input_tpm``, the customer's tokens-per-minute setting: a rate limit, not a count,
+    so it is never summed.
+
+    The counts are a floor. They cover the job's last container attempt only: each
+    attempt starts a fresh gateway, which writes its own report over the earlier
+    attempt's, so a job that restarted used at least this many tokens.
 
     Args:
         token_usage_uri: The report's S3 URI (:func:`_token_usage_uri_for`), or ``None``.
@@ -701,7 +707,8 @@ def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_datase
         document as written (PascalCase keys). ``token_usage`` is the job's
         ``token_usage_report.json`` as written (``aggregate`` and ``per_model``), read from
         the job output root, and ``token_usage_uri`` its S3 URI; both are ``None`` when the
-        report is missing or unreadable, which never fails the read.
+        report is missing or unreadable, which never fails the read. The counts cover the
+        job's last container attempt only, so they are a floor for a job that restarted.
 
     Raises:
         FileNotFoundError: No DataSet ARN, or the DataSet carries no labeling result to

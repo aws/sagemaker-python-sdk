@@ -1017,7 +1017,9 @@ def _token_usage_block(f, project):
 
     Each job card carries the job's ``token_usage_report.json``: ``tokens`` (the
     ``aggregate``), ``per_model`` and ``token_usage_report`` (its S3 URI). One table per
-    job, a row per model and a row for all models, then the total. Empty when the run log
+    job, a row per model and a row for all models, then the job's total (the aggregate's
+    ``input_tpm`` is a rate setting, not a count, and is not shown). The counts cover the
+    job's last container attempt, so the section says they are a floor. Empty when the run log
     holds no record of the corpus run; a job card with no ``tokens`` says so.
     """
     run = _deliverable_run(project, CORPUS_OUTPUT)
@@ -1036,8 +1038,10 @@ def _token_usage_block(f, project):
             )
             continue
         body += f.p(
-            f"Bedrock tokens the labeling job `{name}` used, from its "
-            "`token_usage_report.json`. The service reports tokens, not cost."
+            f"Bedrock tokens the corpus labeling job `{name}` used, from its "
+            "`token_usage_report.json`. Refine rounds and other jobs of the run are not "
+            "included. The service reports tokens, not cost. The counts cover the job's last "
+            "container attempt only: a job that restarted used at least this many."
         )
         rows = [
             [m.get("model_id"), m.get("region")] + [_tokens(m.get(k)) for _, k in _TOKEN_COLUMNS]
@@ -1046,7 +1050,7 @@ def _token_usage_block(f, project):
         ]
         rows.append(["All models", ""] + [_tokens(agg.get(k)) for _, k in _TOKEN_COLUMNS])
         body += f.table(["Model", "Region"] + [h for h, _ in _TOKEN_COLUMNS], rows)
-        body += f.p(f"Total: **{_tokens(agg.get('total_tokens'))}** tokens.")
+        body += f.p(f"Total for this job: **{_tokens(agg.get('total_tokens'))}** tokens.")
         uri = job.get("token_usage_report")
         if uri:
             body += f.table(
