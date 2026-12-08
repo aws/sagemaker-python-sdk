@@ -5,7 +5,12 @@ import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import (
+    ClientError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
 from sagemaker.core.helper.iam_role_resolver import (
     RoleAutoCreationError,
@@ -544,6 +549,60 @@ class TestResolveAndValidateRole:
         )
         assert result == "arn:aws:iam::123456789012:role/NotebookRole"
         mock_iam.get_paginator.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectTimeoutError(endpoint_url="https://iam.amazonaws.com/"),
+            EndpointConnectionError(endpoint_url="https://iam.amazonaws.com/"),
+            ReadTimeoutError(endpoint_url="https://iam.amazonaws.com/"),
+        ],
+    )
+    def test_iam_unreachable_returns_role_with_warning(self, caplog, error):
+        """A network failure reaching IAM warns and proceeds instead of raising (#6618)."""
+        mock_session, mock_iam, _ = _make_session(
+            "arn:aws:sts::123456789012:assumed-role/NotebookRole/sess"
+        )
+        paginator = MagicMock()
+        paginator.paginate.side_effect = error
+        mock_iam.get_paginator.return_value = paginator
+        role = "arn:aws:iam::123456789012:role/TrainingRole"
+
+        with caplog.at_level(logging.WARNING, logger="sagemaker.core.helper.iam_role_resolver"):
+            result = resolve_and_validate_role(
+                provided_role=role,
+                role_type="training",
+                sagemaker_session=mock_session,
+            )
+
+        assert result == role
+        # The trust check is skipped, so an unreachable IAM costs one timeout, not two.
+        mock_iam.get_role.assert_not_called()
+        assert any(
+            r.levelno == logging.WARNING and "Could not reach IAM" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_iam_client_uses_short_connect_timeout(self):
+        """The validation client must not wait the default 60s per connection attempt."""
+        mock_session, mock_iam, _ = _make_session(
+            "arn:aws:sts::123456789012:assumed-role/NotebookRole/sess"
+        )
+        mock_iam.get_paginator.return_value = _paginator_allowing(
+            _get_smoke_test_actions("training")
+        )
+        mock_iam.get_role.return_value = {"Role": {"AssumeRolePolicyDocument": _trusted_doc()}}
+
+        resolve_and_validate_role(
+            provided_role="arn:aws:iam::123456789012:role/TrainingRole",
+            role_type="training",
+            sagemaker_session=mock_session,
+        )
+
+        client_calls = mock_session.boto_session.client.call_args_list
+        iam_calls = [c for c in client_calls if c.args == ("iam",)]
+        assert len(iam_calls) == 1
+        assert iam_calls[0].kwargs["config"].connect_timeout == 5
 
     def test_iam_role_resolver_class_resolve_and_validate_role_method(self):
         """IamRoleResolver instance exposes resolve_and_validate_role with role_arn alias."""
