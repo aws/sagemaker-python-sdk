@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.257.9 (2026-12-08)
+
+### Bug Fixes
+* Prevent code injection in capture_dependencies (#6625)
+
 ## v2.257.8 (2026-12-03)
 
 ### Enhancements
