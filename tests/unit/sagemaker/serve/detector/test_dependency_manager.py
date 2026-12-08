@@ -12,6 +12,9 @@
 # language governing permissions and limitations under the License.
 from __future__ import absolute_import
 
+import os
+import sys
+import types
 import unittest
 from unittest.mock import patch, mock_open, call
 from pathlib import Path
@@ -139,3 +142,72 @@ class DepedencyManagerTest(unittest.TestCase):
         for key, value in dependency_map.items():
             self.assertTrue(key in EXPECTED_DEPENDENCY_MAP.keys())
             self.assertEqual(value, EXPECTED_DEPENDENCY_MAP.get(key))
+
+    def _run_generated_script(self, work_dir, capture_all):
+        """Run capture_dependencies against a stubbed pickle_dependencies module.
+
+        Executes the generated ``python -c`` script in-process with stubbed detector
+        functions and returns the argument tuples they received, so the test checks what
+        the script actually does with the path rather than how the string looks.
+        """
+        received = []
+        stub = types.ModuleType("pickle_dependencies")
+        stub.get_all_requirements = lambda *args: received.append(("all", args))
+        stub.get_requirements_for_pkl_file = lambda *args: received.append(("pkl", args))
+
+        scripts = []
+
+        def fake_run(command, **kwargs):
+            scripts.append(command[2])
+
+        with patch("sagemaker.serve.detector.dependency_manager.subprocess") as mock_subprocess:
+            mock_subprocess.run.side_effect = fake_run
+            with patch("builtins.open", mock_open(read_data=AUTODETECTED_REQUIREMENTS)):
+                capture_dependencies(
+                    dependencies={"auto": True}, work_dir=work_dir, capture_all=capture_all
+                )
+
+        self.assertEqual(1, len(scripts))
+        with patch.dict(sys.modules, {"pickle_dependencies": stub}):
+            exec(compile(scripts[0], "<generated -c script>", "exec"), {})  # nosec - test only
+        return scripts[0], received
+
+    def test_capture_dependencies_path_is_not_executed_as_code(self):
+        """A work_dir containing quotes and code must be passed as data, not executed (CWE-94)."""
+        payload = 'x"); __import__("os").environ["CWE94_PWNED"] = "1"; ("'
+        os.environ.pop("CWE94_PWNED", None)
+        self.addCleanup(os.environ.pop, "CWE94_PWNED", None)
+
+        for capture_all in (False, True):
+            with self.subTest(capture_all=capture_all):
+                work_dir = Path("/tmp") / payload
+                _, received = self._run_generated_script(work_dir, capture_all)
+
+                self.assertNotIn("CWE94_PWNED", os.environ)
+                self.assertEqual(1, len(received))
+                kind, args = received[0]
+                requirements_path = str(work_dir.joinpath("requirements.txt"))
+                if capture_all:
+                    self.assertEqual(("all", (requirements_path,)), (kind, args))
+                else:
+                    pkl_path = str(work_dir.joinpath("serve.pkl"))
+                    self.assertEqual(("pkl", (pkl_path, requirements_path)), (kind, args))
+
+    def test_capture_dependencies_escapes_backslashes_and_newlines(self):
+        """Backslashes and newlines in the path survive the round trip unchanged."""
+        work_dir = Path("/tmp") / "dir\\\"\nwith\\n'odd chars"
+
+        _, received = self._run_generated_script(work_dir, capture_all=False)
+
+        self.assertEqual(
+            [
+                (
+                    "pkl",
+                    (
+                        str(work_dir.joinpath("serve.pkl")),
+                        str(work_dir.joinpath("requirements.txt")),
+                    ),
+                )
+            ],
+            received,
+        )
