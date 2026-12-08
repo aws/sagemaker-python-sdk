@@ -156,7 +156,8 @@ job = trainer.train(wait=False)
 job.wait(max_budget_usd=45)
 ```
 
-`wait` reads the job's billed tokens every `poll` seconds, warns at 80%, and at 100% stops the job and raises
+`wait` reads the job's billed tokens every `poll` seconds (60 by default; it has no time limit unless you pass
+`timeout`), warns at 80%, and at 100% stops the job and raises
 `BudgetExceededError`. Its `last_saved_state_path` is the job's output model package, which holds the
 job's latest checkpoint, so you can resume from it. Pass `max_billed_tokens=N` to cap on billed tokens instead. As with `BudgetGuard`, the stop
 runs only while `wait` runs. If the job hasn't stopped `stop_timeout` seconds (default 600) after the stop request,
