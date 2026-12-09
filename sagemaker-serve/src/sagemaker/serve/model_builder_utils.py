@@ -145,6 +145,13 @@ _JS_SCOPE = "inference"
 _CODE_FOLDER = "code"
 _JS_MINIMUM_VERSION_IMAGE = "{}:0.31.0-lmi13.0.0-cu124"
 
+# Default huggingface-tei version used when the caller does not pin one. Unpinned retrieval resolves the
+# highest configured version; the 1.9.x TEI images (CUDA 12.9 / Ubuntu 24.04) fail to start on common GPU
+# hosting instances such as ml.g5.xlarge (CannotStartContainerError), whereas 1.8.2 (CUDA 12.2 /
+# Ubuntu 22.04) starts correctly. Pin the default so the auto-detected image stays deployable; callers can
+# still request a newer version explicitly via image_uri.
+_DEFAULT_TEI_VERSION = "1.8.2"
+
 _INVALID_DJL_SAMPLE_DATA_EX = (
     'For djl-serving, sample input must be of {"inputs": str, "parameters": dict}, '
     'sample output must be of [{"generated_text": str,}]'
@@ -765,9 +772,12 @@ class _ModelBuilderUtils:
                 self.framework = Framework.HUGGINGFACE
 
             elif effective_model_server == ModelServer.TEI:
-                # TEI: Use image_uris.retrieve with "huggingface-tei" framework
+                # TEI: Use image_uris.retrieve with "huggingface-tei" framework.
+                # Pin the default version: unpinned retrieval resolves the highest configured version, and
+                # the 1.9.x images do not start on common GPU hosting instances (see _DEFAULT_TEI_VERSION).
                 self.image_uri = image_uris.retrieve(
                     framework="huggingface-tei",
+                    version=_DEFAULT_TEI_VERSION,
                     image_scope="inference",
                     instance_type=getattr(self, "instance_type", None),
                     region=self.region,
