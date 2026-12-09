@@ -150,6 +150,91 @@ def test_sections_and_certificate(job_proj):
     assert DELIVERABLE["dataset_arn"] in md
 
 
+# --- the corpus run's Bedrock tokens, from its run-log job entry ------------------------
+
+TOKEN_URI = "s3://b/p/job/2026-01-01T000000.000Z/token_usage_report.json"
+TOKEN_USAGE = {
+    "aggregate": {
+        "input_tokens": 165301,
+        "output_tokens": 24169,
+        "cache_read_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "total_tokens": 189470,
+        "input_tpm": None,
+    },
+    "per_model": [
+        {"region": "us-west-2", "model_id": "m|a", "input_tokens": 85447, "output_tokens": 20404},
+        {"region": "us-west-2", "model_id": "m-b", "input_tokens": 79854, "output_tokens": 3765},
+    ],
+}
+
+
+def _record_run(proj, out, token_usage=None, stage="corpus"):
+    """Write a labeling run's run-log entries the way the labeling round writes them."""
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _run_log
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+        _round_parts,
+        run_log,
+    )
+
+    manifest = _round_parts.build_job_manifest(
+        task="classification",
+        n_rows=100,
+        stage=stage,
+        region="us-west-2",
+        job={"job_arn": f"arn:job/{stage}", "job_name": f"autolabel-{stage}-1"},
+        results={
+            "index_uri": "s3://b/p/job/2026-01-01T000000.000Z/labeling/index.json",
+            "token_usage": token_usage,
+            "token_usage_uri": TOKEN_URI if token_usage else None,
+        },
+        request={"models": ["m|a", "m-b"]},
+        labels_path=DELIVERABLE["dataset_arn"],
+        spec_uri="s3://b/p/spec.md",
+        input_ref="s3://b/p/in.jsonl",
+        eval_uri=None,
+        demos_uri=None,
+        scratch=stage != "corpus",
+    )
+    manifest["invocation"] = {"out": os.path.join(proj, out), "project_dir": proj}
+    record = run_log.labeling_run_record(manifest, step=stage, iteration=0)
+    ids = [_run_log.append_entry(proj, e) for e in record.jobs]
+    _run_log.append_entry(proj, record.artifact_entry(ids))
+
+
+def test_corpus_run_report_states_the_jobs_bedrock_tokens(job_proj):
+    _record_run(job_proj, "labeled_dataset.json", TOKEN_USAGE)
+    md = _md(job_proj)
+    sec = md.split("## Bedrock tokens", 1)[1].split("\n## ", 1)[0]
+    assert "corpus labeling job `autolabel-corpus-1`" in sec and "not cost" in sec
+    assert "Refine rounds and other jobs of the run are not included" in sec
+    assert "last container attempt only" in sec and "input_tpm" not in sec
+    assert "| m\\|a | us-west-2 | 85,447 | 20,404 | n/a | n/a |" in sec  # a cell is escaped
+    assert "| m-b | us-west-2 | 79,854 | 3,765 | n/a | n/a |" in sec
+    assert "| All models |  | 165,301 | 24,169 | 0 | 0 |" in sec
+    assert "Total for this job: **189,470** tokens." in sec and f"`{TOKEN_URI}`" in sec
+    assert md.index("## Handoff") < md.index("## Bedrock tokens")
+    html = _html(job_proj)
+    assert '<a href="#bedrock-tokens">Bedrock tokens</a>' in html
+    assert "<td>m|a</td>" in html and "<b>189,470</b>" in html
+    assert f'<span class="mono">{TOKEN_URI}</span>' in html
+
+
+def test_corpus_run_with_no_token_report_says_so(job_proj):
+    _record_run(job_proj, "labeled_dataset.json", None)
+    md = _md(job_proj)
+    sec = md.split("## Bedrock tokens", 1)[1].split("\n## ", 1)[0]
+    assert "records no Bedrock tokens for the labeling job `autolabel-corpus-1`" in sec
+    assert "| Model |" not in sec and "Total for this job" not in sec
+
+
+def test_no_token_section_without_the_corpus_runs_record(job_proj):
+    assert "Bedrock tokens" not in _md(job_proj)  # no run log at all
+    # a refine round's job tokens are not the deliverable's
+    _record_run(job_proj, os.path.join("work", "dev_pred_iter_0.jsonl"), TOKEN_USAGE, "dev")
+    assert "Bedrock tokens" not in _md(job_proj) and "Bedrock tokens" not in _html(job_proj)
+
+
 def _fold(job_proj, **spot):
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (
         job_summary_sha256,
