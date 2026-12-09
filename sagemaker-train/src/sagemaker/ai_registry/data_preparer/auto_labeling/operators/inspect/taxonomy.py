@@ -255,7 +255,7 @@ def _plain_items(text):
     """``[indent, name, definition, has_separator]`` per plain item, lead-ins dropped.
 
     A lead-in ends in a colon with nothing after it and has deeper items under it
-    (``- Labels:``), or sits among items that have definitions (``- Notes:``). A bold
+    (``- Labels:``), or sits among items that are not lead-ins (``- Notes:``). A bold
     item is left to :func:`_parse_rule_bullets`.
     """
     items = []
@@ -277,10 +277,10 @@ def _plain_items(text):
         if not (item[4] and nxt is not None and nxt[0] > item[0]):
             kept.append(item)
     if kept:
-        # A "name:" with nothing after it heads what follows ("- Notes:") when another
-        # item at the top depth has a definition.
+        # A "name:" with nothing after it heads what follows ("- Notes:") when any other
+        # item at the top depth is not one; a list of only "name:" items keeps them.
         top = min(item[0] for item in kept)
-        if any(item[2] for item in kept if item[0] == top):
+        if any(item[0] == top and not item[4] for item in kept):
             kept = [item for item in kept if not item[4]]
     return [item[:4] for item in kept]
 

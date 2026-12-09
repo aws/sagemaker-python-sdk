@@ -220,6 +220,8 @@ class TestPlainBulletLabelSet:
             ),
             ("- joy: happy\n- fear: scared\n- Notes:\n", ["joy", "fear"]),
             ("- joy: happy\n- Notes:\n- fear: scared\n", ["joy", "fear"]),
+            ("- joy\n- fear\n- Notes:\n", ["joy", "fear"]),
+            ("- Notes:\n- joy\n- fear\n", ["joy", "fear"]),
             ("- joy:\n- fear:\n", ["joy", "fear"]),
             ("- PER: person\n- ORG: org\n- PER vs ORG: pick ORG for a firm\n", ["PER", "ORG"]),
             ("- **PER vs ORG:** tie\n", []),
