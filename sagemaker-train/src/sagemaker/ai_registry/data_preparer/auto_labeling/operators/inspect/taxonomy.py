@@ -249,6 +249,17 @@ _PLAIN_ITEM_RE = re.compile(r"(?m)^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+(\S.*?)[ \t]*$
 _PLAIN_NAME_END_RE = re.compile(r":|\s[-\u2013\u2014]\s")
 # A plain name with more words than this, or ending in ".", "!" or "?", is a sentence.
 _PLAIN_NAME_MAX_WORDS = 5
+# A plain name that is one of these (case folded) is a note or a list heading, not a
+# label: "- Note: pick one", "- Labels: a, b". Matches the service job's stop list.
+_PLAIN_NAME_STOP_WORDS = frozenset(
+    (
+        "note", "notes", "nb", "tip", "tips", "example", "examples", "eg", "see",
+        "see also", "reminder", "caveat",
+        # the label-column words of the job's table-header rule
+        "label", "labels", "class", "classes", "category", "categories", "type",
+        "types", "entity", "entities", "tag", "tags",
+    )
+)  # fmt: skip
 
 
 def _plain_items(text):
@@ -274,8 +285,12 @@ def _plain_items(text):
     kept = []
     for i, item in enumerate(items):
         nxt = items[i + 1] if i + 1 < len(items) else None
-        if not (item[4] and nxt is not None and nxt[0] > item[0]):
-            kept.append(item)
+        if item[4] and nxt is not None and nxt[0] > item[0]:
+            continue
+        # A note or list heading is never a label and does not count toward the rules.
+        if _strip_md(item[1]).lower() in _PLAIN_NAME_STOP_WORDS:
+            continue
+        kept.append(item)
     if kept:
         # A "name:" with nothing after it heads what follows ("- Notes:") when any other
         # item at the top depth is not one; a list of only "name:" items keeps them.
@@ -291,7 +306,8 @@ def _parse_plain_bullets(text):
     Mirrors the service job's ``parse_plain_bullets``. The name ends at the first colon
     or spaced dash, else at the end of the line. Skipped: items nested deeper than the
     shallowest (examples under a label), an item with no separator when another item
-    has one (a note), an ``a vs b`` name, and a name that reads as a sentence.
+    has one (a note), an ``a vs b`` name, a name that reads as a sentence, and a note or
+    list-heading name such as ``Note`` or ``Labels`` (``_PLAIN_NAME_STOP_WORDS``).
     """
     items = _plain_items(text)
     if not items:
