@@ -1,5 +1,7 @@
 """JSON schema definition for the SageMaker Python SDK configuration file."""
 
+"""JSON schema definition for the SageMaker Python SDK configuration file."""
+
 SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -334,6 +336,10 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                                 "s3_failure_path": {"type": "string"},
                                             }
                                         },
+                                        "tracing_config": {
+                                            "large_payload_delivery_s3_uri": {"type": "string"},
+                                            "kms_key_id": {"type": "string"},
+                                        },
                                     },
                                 },
                                 "EndpointConfig": {
@@ -361,6 +367,10 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                                 "type": "array",
                                                 "items": {"type": "string"},
                                             },
+                                        },
+                                        "tracing_config": {
+                                            "large_payload_delivery_s3_uri": {"type": "string"},
+                                            "kms_key_id": {"type": "string"},
                                         },
                                     },
                                 },
@@ -639,6 +649,10 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                         },
                                     },
                                 },
+                                "ModelMonitorConfig": {
+                                    "type": "object",
+                                    "properties": {"role_arn": {"type": "string"}},
+                                },
                                 "ModelPackage": {
                                     "type": "object",
                                     "properties": {
@@ -815,6 +829,10 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                     },
                                 },
                                 "Pipeline": {
+                                    "type": "object",
+                                    "properties": {"role_arn": {"type": "string"}},
+                                },
+                                "PipelineExecution": {
                                     "type": "object",
                                     "properties": {"role_arn": {"type": "string"}},
                                 },

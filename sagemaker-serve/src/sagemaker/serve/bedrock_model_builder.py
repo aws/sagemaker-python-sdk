@@ -16,6 +16,7 @@ from __future__ import absolute_import
 
 import json
 import os
+import re
 import time
 import logging
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from typing import Optional, Dict, Any, Union
 from urllib.parse import urlparse
 
 from sagemaker.serve.utils.model_package_utils import is_restricted_model_package
+from sagemaker.serve.bedrock_deployment import BedrockDeployment
 from sagemaker.serve.model_reuse import (
     build_source_tag,
     find_active_bedrock_deployment_for_model,
@@ -95,6 +97,35 @@ def _log_bedrock_api_call(api_name: str, params: Dict[str, Any], response: Dict[
     print(f"[BedrockModelBuilder] API call logged to: {filepath}")
 
 
+def _tar_member_relative_key(name: str) -> Optional[str]:
+    """Normalize a tar member name into a key relative to the extraction prefix.
+
+    Leading ``./`` segments and empty segments are removed so that archives
+    created with ``tar -C <dir> .`` map to the same keys as archives created
+    from the directory contents. Names that normalize to the same key (for
+    example ``./a`` and ``a``) map to one key, and the later member wins, as
+    it would when extracting the archive to a directory.
+
+    Only ``/`` is treated as a separator when building the key, so a backslash
+    in a name is kept as a literal character. Names that are rooted or contain
+    a ``..`` segment under either separator are not supported, so that keys
+    stay relative under both POSIX and Windows path conventions.
+
+    Args:
+        name: The tar member name.
+
+    Returns:
+        The normalized relative key, or None if the name is absolute, contains
+        a ``..`` segment, or is empty after normalization.
+    """
+    if not name or name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name):
+        return None
+    if ".." in re.split(r"[\\/]", name):
+        return None
+    relative = "/".join(part for part in name.split("/") if part not in ("", "."))
+    return relative or None
+
+
 class BedrockModelBuilder:
     """Builder class for deploying models to Amazon Bedrock.
 
@@ -111,6 +142,14 @@ class BedrockModelBuilder:
         (and its active deployment if present) instead of creating duplicates,
         logging a warning rather than raising. To avoid redeploying the same
         model artifacts, opt into resource reuse with ``reuse_resources=True``.
+
+    Deployment handle:
+        Every successful ``deploy()`` sets ``deployment`` to a
+        :class:`~sagemaker.serve.bedrock_deployment.BedrockDeployment` that holds the
+        model ARN, plus the custom model deployment ARN on the Nova path.
+        ``latest_deployment()`` returns that handle and raises ``ValueError`` before the
+        first successful ``deploy()``. Call ``deployment.wait_until_ready()``, then
+        ``deployment.invoke(body)`` or ``deployment.converse(messages)``.
 
     Args:
         model: The model to deploy. Can be a ModelTrainer, BaseTrainer
@@ -144,6 +183,7 @@ class BedrockModelBuilder:
         self._bedrock_client = None
         self._sagemaker_client = None
         self._imported_model_id = None
+        self.deployment: Optional[BedrockDeployment] = None
         self.sagemaker_session = Session()
         self.boto_session = self.sagemaker_session.boto_session
 
@@ -393,10 +433,12 @@ class BedrockModelBuilder:
                             model_arn,
                             existing_deployment,
                         )
-                        return {
+                        response = {
                             "modelArn": model_arn,
                             "customModelDeploymentArn": existing_deployment,
                         }
+                        self._record_deployment(response)
+                        return response
                     logger.info(
                         "Reusing existing custom model %s (matched model-source tag); "
                         "creating a new deployment on it. Pass reuse_resources=False to "
@@ -408,6 +450,7 @@ class BedrockModelBuilder:
                         model_arn=model_arn, deployment_name=deploy_name
                     )
                     response.setdefault("modelArn", model_arn)
+                    self._record_deployment(response)
                     return response
 
             if self._is_rmp:
@@ -445,6 +488,7 @@ class BedrockModelBuilder:
             deploy_name = deployment_name or f"{custom_model_name}-deployment"
             response = self.create_deployment(model_arn=model_arn, deployment_name=deploy_name)
             response.setdefault("modelArn", model_arn)
+            self._record_deployment(response)
             return response
         else:
             # Resolve and validate the Bedrock role: the provided role_arn if given,
@@ -495,6 +539,7 @@ class BedrockModelBuilder:
                         modelIdentifier=model_arn
                     )
                     self._imported_model_id = model_details.get("modelName")
+                    self._record_deployment(model_details)
                     return model_details
 
                 # 2. Otherwise, an import job may already be running for this
@@ -515,6 +560,7 @@ class BedrockModelBuilder:
                         jobIdentifier=job_arn
                     )
                     self._imported_model_id = job_details.get("importedModelName")
+                    self._record_deployment(job_details)
                     return job_details
 
             # If artifacts are a tar.gz, extract to S3 first (Bedrock requires uncompressed format)
@@ -575,7 +621,48 @@ class BedrockModelBuilder:
             # Return the completed job details and store imported model ID
             job_details = self._get_bedrock_client().get_model_import_job(jobIdentifier=job_arn)
             self._imported_model_id = job_details.get("importedModelName")
+            self._record_deployment(job_details)
             return job_details
+
+    def latest_deployment(self) -> BedrockDeployment:
+        """Return the handle that the most recent successful ``deploy()`` set.
+
+        Returns:
+            The :class:`~sagemaker.serve.bedrock_deployment.BedrockDeployment` for the
+            imported model or the Nova custom model deployment.
+
+        Raises:
+            ValueError: When ``deploy()`` has not run, or its response had no model ARN.
+        """
+        if self.deployment is None:
+            raise ValueError(
+                "No Bedrock deployment is available. Call deploy() first, then "
+                "latest_deployment()."
+            )
+        return self.deployment
+
+    def _record_deployment(self, response: Dict[str, Any]) -> None:
+        """Set ``self.deployment`` from the response that ``deploy()`` returns.
+
+        Args:
+            response: The ``get_model_import_job`` response (``importedModelArn``), the
+                ``get_imported_model`` response (``modelArn``), or the Nova response
+                (``modelArn`` and ``customModelDeploymentArn``). A response with no model
+                ARN resets ``self.deployment`` to None and logs a warning.
+        """
+        model_arn = response.get("importedModelArn") or response.get("modelArn")
+        if not model_arn:
+            logger.warning(
+                "The Bedrock response carries no model ARN, so latest_deployment() is "
+                "unavailable until the next deploy() call."
+            )
+            self.deployment = None
+            return
+        self.deployment = BedrockDeployment(
+            model_arn=model_arn,
+            boto_session=self.boto_session,
+            deployment_arn=response.get("customModelDeploymentArn"),
+        )
 
     def create_deployment(
         self,
@@ -1076,21 +1163,38 @@ class BedrockModelBuilder:
         stream.seekable = lambda: False
 
         extracted_count = 0
+        skipped_count = 0
         with tarfile.open(fileobj=stream, mode="r|gz") as tar:
             for member in tar:
                 if not member.isfile():
                     continue
+                relative_key = _tar_member_relative_key(member.name)
+                if relative_key is None:
+                    skipped_count += 1
+                    logger.warning("Skipping archive member with unsupported path: %s", member.name)
+                    continue
                 f = tar.extractfile(member)
                 if f is None:
                     continue
-                dest_key = extract_prefix + member.name
+                dest_key = extract_prefix + relative_key
                 size_mb = member.size / (1024 * 1024)
                 extracted_count += 1
                 logger.info("Extracting [%d]: %s (%.1f MB)", extracted_count, member.name, size_mb)
                 s3_client.put_object(Bucket=bucket, Key=dest_key, Body=f.read())
 
         if extracted_count == 0:
+            if skipped_count:
+                raise RuntimeError(
+                    f"No files extracted from {tar_gz_uri}: {skipped_count} archive member(s) "
+                    "were skipped because their paths are absolute or contain '..' segments."
+                )
             raise RuntimeError(f"No files found in {tar_gz_uri}.")
+        if skipped_count:
+            logger.warning(
+                "Skipped %d archive member(s) with unsupported paths in %s.",
+                skipped_count,
+                tar_gz_uri,
+            )
 
         logger.info("Extracted %d files to %s", extracted_count, extract_uri)
         return extract_uri

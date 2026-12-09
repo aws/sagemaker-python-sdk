@@ -1,5 +1,83 @@
 # Changelog
 
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat(prompt-opt): BedrockAdvancedPromptOptimizationStep and PromptOptimizer on a per-step APO pipeline (#2384)
+- feat(evaluate): GenAIEvaluator SAGEMAKER candidates and pipeline-variable evaluation candidates in pipelines (#2268, #2282)
+- feature: register a fine-tuned model package with a base model (#2419)
+
+### Bug Fixes
+
+- fix(train): accept pipeline variables as fine-tune dataset and hyperparameters (#2403)
+
+### Dependencies
+
+- Raise the sagemaker-core, sagemaker-train and sagemaker-serve minimum versions to 2.31.0, 1.31.0 and 1.31.0
+
+
+## v1.30.0 (2026-11-16)
+
+### New Features
+
+- feat: support managed pipelines in Pipeline.start and Pipeline.get_all (#6581)
+- feat(workflow): Add IfExpression and Omit for step arguments (#6567)
+- feature: Add pipeline version alias support to Pipeline (#6574)
+- feature: Add HubContentStep and Session.import_hub_content (#6565)
+
+### Bug Fixes
+
+- fix: use a distinct source URI for the FP pipeline version context (#6540)
+
+
+## v1.29.0 (2026-11-04)
+
+### Tests
+
+- test(mlops): add prompt field to DPO preference integ dataset (#6553)
+
+
+## v1.28.0 (2026-10-29)
+
+### New Features
+
+- feat(mlops): Add AthenaStep pipeline step (#6508)
+
+### Bug Fixes
+
+- fix: set VolumeKmsKeyId on ModelStep runtime repack job (#6537)
+- fix: use pipeline code_hash for FrameworkProcessor sourcedir upload (#6494)
+
+
+## v1.27.0 (2026-10-21)
+
+### New Features
+
+- feat(mlops): Add ForEach pipeline step (#6473)
+- feat(mlops): Add CleanupStep pipeline step (#6468)
+
+
+## v1.26.0 (2026-10-19)
+
+### New Features
+
+- feat(mlops): Add run conditions to step dependencies (#6475)
+
+### Bug Fixes
+
+- fix: put the check steps' output KMS key on ProcessingOutputConfig and send CheckJobConfig tags (#6497)
+- fix: generate repack step for ModelBuilder.register/build in ModelStep (#5828, #5829) (#6338)
+- fix: keep source_code for a pipeline-variable model URI and stop repack mutating caller source (#6490)
+
+
+## v1.25.0 (2026-10-13)
+
+### Bug Fixes
+
+- No functional changes; version bump for dependency-pin alignment with core 2.25.0 / train 1.25.0 / serve 1.25.0.
+
+
 ## v1.24.0 (2026-10-07)
 
 ### New Features

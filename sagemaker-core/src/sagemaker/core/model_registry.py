@@ -15,10 +15,31 @@ from sagemaker.core.config import (
     MODEL_PACKAGE_VALIDATION_PROFILES_PATH,
 )
 from sagemaker.core.resources import ModelPackageModelCard
+from sagemaker.core.utils.utils import serialize
 from botocore.exceptions import ClientError
 import logging
 
 logger = LOGGER = logging.getLogger("sagemaker")
+
+
+def _to_request_dict(value):
+    """Convert a model registry argument into its CreateModelPackage request shape.
+
+    Supports both the modern ``sagemaker.core.shapes`` pydantic shapes, which are
+    converted with the core serializer, and the older compatibility classes in
+    ``sagemaker.core.model_metrics`` and friends, which implement their own
+    ``_to_request_dict()``. Plain dicts are assumed to already be in request form
+    and are passed through the serializer unchanged.
+
+    Args:
+        value: A core shape, a compatibility class instance, or a request dict.
+
+    Returns:
+        dict: The serialized request shape.
+    """
+    if hasattr(value, "_to_request_dict"):
+        return value._to_request_dict()
+    return serialize(value)
 
 
 def get_model_package_args(
@@ -47,6 +68,7 @@ def get_model_package_args(
     source_uri=None,
     model_card=None,
     model_life_cycle=None,
+    model_package_registration_type=None,
 ):
     """Build the arguments for creating a SageMaker model package."""
     if container_def_list is not None:
@@ -76,11 +98,11 @@ def get_model_package_args(
     if model_package_group_name is not None:
         model_package_args["model_package_group_name"] = model_package_group_name
     if model_metrics is not None:
-        model_package_args["model_metrics"] = model_metrics._to_request_dict()
+        model_package_args["model_metrics"] = _to_request_dict(model_metrics)
     if drift_check_baselines is not None:
-        model_package_args["drift_check_baselines"] = drift_check_baselines._to_request_dict()
+        model_package_args["drift_check_baselines"] = _to_request_dict(drift_check_baselines)
     if metadata_properties is not None:
-        model_package_args["metadata_properties"] = metadata_properties._to_request_dict()
+        model_package_args["metadata_properties"] = _to_request_dict(metadata_properties)
     if approval_status is not None:
         model_package_args["approval_status"] = approval_status
     if description is not None:
@@ -102,7 +124,9 @@ def get_model_package_args(
     if source_uri is not None:
         model_package_args["source_uri"] = source_uri
     if model_life_cycle is not None:
-        model_package_args["model_life_cycle"] = model_life_cycle._to_request_dict()
+        model_package_args["model_life_cycle"] = _to_request_dict(model_life_cycle)
+    if model_package_registration_type is not None:
+        model_package_args["model_package_registration_type"] = model_package_registration_type
     if model_card is not None:
         original_req = {}
         if isinstance(model_card, ModelPackageModelCard):
@@ -138,6 +162,7 @@ def get_create_model_package_request(
     source_uri=None,
     model_card=None,
     model_life_cycle=None,
+    model_package_registration_type=None,
 ):
     """Build the request dictionary for a CreateModelPackage call."""
     if all([model_package_name, model_package_group_name]):
@@ -239,6 +264,8 @@ def get_create_model_package_request(
         request_dict["ModelCard"] = model_card
     if model_life_cycle is not None:
         request_dict["ModelLifeCycle"] = model_life_cycle
+    if model_package_registration_type is not None:
+        request_dict["ModelPackageRegistrationType"] = model_package_registration_type
     return request_dict
 
 
@@ -256,6 +283,7 @@ def create_model_package_from_containers(
     marketplace_cert=False,
     approval_status="PendingManualApproval",
     description=None,
+    tags=None,
     drift_check_baselines=None,
     customer_metadata_properties=None,
     validation_specification=None,
@@ -266,6 +294,7 @@ def create_model_package_from_containers(
     source_uri=None,
     model_card=None,
     model_life_cycle=None,
+    model_package_registration_type=None,
 ):
     """Get request dictionary for CreateModelPackage API.
 
@@ -290,6 +319,8 @@ def create_model_package_from_containers(
         approval_status (str): Model Approval Status, values can be "Approved", "Rejected",
             or "PendingManualApproval" (default: "PendingManualApproval").
         description (str): Model Package description (default: None).
+        tags (Optional[Tags]): Tags applied to the created model package
+            (default: None).
         drift_check_baselines (DriftCheckBaselines): DriftCheckBaselines object (default: None).
         customer_metadata_properties (dict[str, str]): A dictionary of key-value paired
             metadata properties (default: None).
@@ -306,6 +337,8 @@ def create_model_package_from_containers(
         model_card (ModeCard or ModelPackageModelCard): document contains qualitative and
             quantitative information about a model (default: None).
         model_life_cycle (ModelLifeCycle): ModelLifeCycle object (default: None).
+        model_package_registration_type (str): "Logged" or "Registered". The service
+            treats an omitted value as "Registered" (default: None).
     """
     if containers:
         # Containers are provided. Now we can merge missing entries from config.
@@ -355,6 +388,7 @@ def create_model_package_from_containers(
         marketplace_cert,
         approval_status,
         description,
+        tags=tags,
         drift_check_baselines=drift_check_baselines,
         customer_metadata_properties=customer_metadata_properties,
         validation_specification=validation_specification,
@@ -365,6 +399,7 @@ def create_model_package_from_containers(
         source_uri=source_uri,
         model_card=model_card,
         model_life_cycle=model_life_cycle,
+        model_package_registration_type=model_package_registration_type,
     )
 
     def submit(request):

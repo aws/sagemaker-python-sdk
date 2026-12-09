@@ -93,6 +93,19 @@ _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES = frozenset(
 )
 
 
+def _cuda_13_inference_ami(image_uri: Optional[str], instance_type: Optional[str]) -> Optional[str]:
+    """The CUDA 13 inference AMI for a cu130 DLC on a compatible instance family, else None."""
+    if not isinstance(image_uri, str) or not isinstance(instance_type, str):
+        return None
+    # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
+    # recognizes a tag ending in ``-cu130`` without requiring a suffix.
+    if "cu130" not in image_uri.rpartition(":")[2].split("-"):
+        return None
+    if instance_type.rsplit(".", 1)[0] not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
+        return None
+    return _CUDA_13_INFERENCE_AMI
+
+
 class _ModelBuilderServers(object):
     # pylint: disable=attribute-defined-outside-init
     # Mixin sets attributes on the composed ModelBuilder instance during
@@ -180,9 +193,7 @@ class _ModelBuilderServers(object):
 
             # Prepare TorchServe artifacts for local container mode
             if self.mode == Mode.LOCAL_CONTAINER and self.model_path:
-                # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-                # pylint: disable-next=assignment-from-no-return
-                self.secret_key = prepare_for_torchserve(
+                prepare_for_torchserve(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,
@@ -191,9 +202,7 @@ class _ModelBuilderServers(object):
                     inference_spec=self.inference_spec,
                 )
             if self.mode == Mode.SAGEMAKER_ENDPOINT and self.model_path:
-                # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-                # pylint: disable-next=assignment-from-no-return
-                self.secret_key = prepare_for_torchserve(
+                prepare_for_torchserve(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,
@@ -356,20 +365,7 @@ class _ModelBuilderServers(object):
         """Resolve a CUDA-compatible inference AMI without overriding the caller."""
         if inference_ami_version is not None:
             return inference_ami_version
-        if not isinstance(self.image_uri, str) or not isinstance(instance_type, str):
-            return inference_ami_version
-
-        # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
-        # recognizes a tag ending in ``-cu130`` without requiring a suffix.
-        image_tag = self.image_uri.rpartition(":")[2]
-        if "cu130" not in image_tag.split("-"):
-            return inference_ami_version
-
-        instance_family = instance_type.rsplit(".", 1)[0]
-        if instance_family not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
-            return inference_ami_version
-
-        return _CUDA_13_INFERENCE_AMI
+        return _cuda_13_inference_ami(self.image_uri, instance_type)
 
     def _build_for_hf_server(self, model_server: ModelServer) -> Model:
         """Build a HuggingFace model for a hub-download serving container.
@@ -666,9 +662,7 @@ class _ModelBuilderServers(object):
             raise ValueError("image_uri is required for TensorFlow Serving deployment")
 
         # Prepare TensorFlow Serving artifacts for local container mode
-        # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-        # pylint: disable-next=assignment-from-no-return
-        self.secret_key = prepare_for_tf_serving(
+        prepare_for_tf_serving(
             model_path=self.model_path,
             shared_libs=self.shared_libs,
             dependencies=self.dependencies,
@@ -788,9 +782,7 @@ class _ModelBuilderServers(object):
                 cpu_or_gpu = self._get_processing_unit()
                 self.image_uri = self._get_smd_image_uri(processing_unit=cpu_or_gpu)
 
-            # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-            # pylint: disable-next=assignment-from-no-return
-            self.secret_key = prepare_for_smd(
+            prepare_for_smd(
                 model_path=self.model_path,
                 shared_libs=self.shared_libs,
                 dependencies=self.dependencies,
@@ -834,9 +826,7 @@ class _ModelBuilderServers(object):
                 self._create_conda_env()
 
             if self.mode in [Mode.LOCAL_CONTAINER] and self.model_path:
-                # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-                # pylint: disable-next=assignment-from-no-return
-                self.secret_key = prepare_for_mms(
+                prepare_for_mms(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,
@@ -845,9 +835,7 @@ class _ModelBuilderServers(object):
                     inference_spec=self.inference_spec,
                 )
             if self.mode == Mode.SAGEMAKER_ENDPOINT and self.model_path:
-                # NOTE: prepare_* annotated -> str but returns None (latent bug; fix out of scope)
-                # pylint: disable-next=assignment-from-no-return
-                self.secret_key = prepare_for_mms(
+                prepare_for_mms(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,

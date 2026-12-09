@@ -24,6 +24,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.status import Status
 from rich.style import Style
 from sagemaker.core.shapes import *
+from sagemaker.core import shapes
 from sagemaker.core.helper.pipeline_variable import StrPipeVar
 from sagemaker.core.utils.code_injection.codec import transform
 from sagemaker.core.utils.code_injection.constants import Color
@@ -45,6 +46,8 @@ from sagemaker.core.utils.exceptions import *
 from typing import ClassVar
 from sagemaker.core.serializers.base import BaseSerializer
 from sagemaker.core.deserializers.base import BaseDeserializer
+from sagemaker.core.endpoint import EndpointMixin
+from sagemaker.core.hub_content import HubContentMixin
 
 logger = get_textual_rich_logger(__name__)
 
@@ -64,8 +67,10 @@ class Base(BaseModel):
     _region: Optional[str] = PrivateAttr(default=None)
 
     @classmethod
-    def get_sagemaker_client(cls, session=None, region_name=None, service_name="sagemaker"):
-        return SageMakerClient(session=session, region_name=region_name).get_client(
+    def get_sagemaker_client(
+        cls, session=None, region_name=None, service_name="sagemaker", config=None
+    ):
+        return SageMakerClient(session=session, region_name=region_name, config=config).get_client(
             service_name=service_name
         )
 
@@ -199,7 +204,7 @@ class AIBenchmarkJob(Base):
     creation_time: Optional[datetime.datetime] = Unassigned()
     start_time: Optional[datetime.datetime] = Unassigned()
     end_time: Optional[datetime.datetime] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -250,7 +255,7 @@ class AIBenchmarkJob(Base):
         ai_workload_config_identifier: StrPipeVar,
         role_arn: StrPipeVar,
         network_config: Optional[AIBenchmarkNetworkConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["AIBenchmarkJob"]:
@@ -477,6 +482,7 @@ class AIBenchmarkJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a AIBenchmarkJob resource.
@@ -484,10 +490,11 @@ class AIBenchmarkJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -525,6 +532,13 @@ class AIBenchmarkJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="AIBenchmarkJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -552,8 +566,6 @@ class AIBenchmarkJob(Base):
         Get all AIBenchmarkJob resources
 
         Parameters:
-            max_results: The maximum number of benchmark jobs to return in the response.
-            next_token: If the previous call to ListAIBenchmarkJobs didn't return the full set of jobs, the call returns a token for getting the next set.
             name_contains: A string in the job name. This filter returns only jobs whose name contains the specified string.
             status_equals: A filter that returns only benchmark jobs with the specified status.
             creation_time_after: A filter that returns only jobs created after the specified time.
@@ -650,7 +662,7 @@ class AIRecommendationJob(Base):
     creation_time: Optional[datetime.datetime] = Unassigned()
     start_time: Optional[datetime.datetime] = Unassigned()
     end_time: Optional[datetime.datetime] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -700,7 +712,7 @@ class AIRecommendationJob(Base):
         optimize_model: Optional[bool] = Unassigned(),
         compute_spec: Optional[AIRecommendationComputeSpec] = Unassigned(),
         adapter_source: Optional[AIAdapterSource] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["AIRecommendationJob"]:
@@ -937,6 +949,7 @@ class AIRecommendationJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a AIRecommendationJob resource.
@@ -944,10 +957,11 @@ class AIRecommendationJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -985,6 +999,13 @@ class AIRecommendationJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="AIRecommendationJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -1012,8 +1033,6 @@ class AIRecommendationJob(Base):
         Get all AIRecommendationJob resources
 
         Parameters:
-            max_results: The maximum number of recommendation jobs to return in the response.
-            next_token: If the previous call to ListAIRecommendationJobs didn't return the full set of jobs, the call returns a token for getting the next set.
             name_contains: A string in the job name. This filter returns only jobs whose name contains the specified string.
             status_equals: A filter that returns only recommendation jobs with the specified status.
             creation_time_after: A filter that returns only jobs created after the specified time.
@@ -1085,7 +1104,7 @@ class AIWorkloadConfig(Base):
     ai_workload_config_arn: Optional[StrPipeVar] = Unassigned()
     dataset_config: Optional[AIDatasetConfig] = Unassigned()
     ai_workload_configs: Optional[AIWorkloadConfigs] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
     creation_time: Optional[datetime.datetime] = Unassigned()
 
     def get_name(self) -> str:
@@ -1111,7 +1130,7 @@ class AIWorkloadConfig(Base):
         ai_workload_config_name: StrPipeVar,
         dataset_config: Optional[AIDatasetConfig] = Unassigned(),
         ai_workload_configs: Optional[AIWorkloadConfigs] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["AIWorkloadConfig"]:
@@ -1314,8 +1333,6 @@ class AIWorkloadConfig(Base):
         Get all AIWorkloadConfig resources
 
         Parameters:
-            max_results: The maximum number of AI workload configurations to return in the response.
-            next_token: If the previous call to ListAIWorkloadConfigs didn't return the full set of configurations, the call returns a token for getting the next set of configurations.
             name_contains: A string in the configuration name. This filter returns only configurations whose name contains the specified string.
             creation_time_after: A filter that returns only configurations created after the specified time.
             creation_time_before: A filter that returns only configurations created before the specified time.
@@ -1429,7 +1446,7 @@ class Action(Base):
         status: Optional[StrPipeVar] = Unassigned(),
         properties: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
         metadata_properties: Optional[MetadataProperties] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Action"]:
@@ -1696,8 +1713,6 @@ class Action(Base):
             created_before: A filter that returns only actions created on or before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            next_token: If the previous call to ListActions didn't return the full set of actions, the call returns a token for getting the next set of actions.
-            max_results: The maximum number of actions to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -1825,7 +1840,7 @@ class Algorithm(Base):
         inference_specification: Optional[InferenceSpecification] = Unassigned(),
         validation_specification: Optional[AlgorithmValidationSpecification] = Unassigned(),
         certify_for_marketplace: Optional[bool] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Algorithm"]:
@@ -2146,9 +2161,7 @@ class Algorithm(Base):
         Parameters:
             creation_time_after: A filter that returns only algorithms created after the specified time (timestamp).
             creation_time_before: A filter that returns only algorithms created before the specified time (timestamp).
-            max_results: The maximum number of algorithms to return in the response.
             name_contains: A string in the algorithm name. This filter returns only algorithms whose name contains the specified string.
-            next_token: If the response to a previous ListAlgorithms request was truncated, the response includes a NextToken. To retrieve the next set of algorithms, use the token in the next request.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             sort_order: The sort order for the results. The default is Ascending.
             session: Boto3 session.
@@ -2261,7 +2274,7 @@ class App(Base):
         app_name: StrPipeVar,
         user_profile_name: Optional[Union[StrPipeVar, object]] = Unassigned(),
         space_name: Optional[Union[StrPipeVar, object]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         resource_spec: Optional[ResourceSpec] = Unassigned(),
         recovery_mode: Optional[bool] = Unassigned(),
         session: Optional[Session] = None,
@@ -2619,8 +2632,6 @@ class App(Base):
         Get all App resources
 
         Parameters:
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: This parameter defines the maximum number of results that can be return in a single response. The MaxResults parameter is an upper bound, not a target. If there are more results available than the value specified, a NextToken is provided in the response. The NextToken indicates that the user should get the next set of results by providing this token as a part of a subsequent call. The default value for MaxResults is 10.
             sort_order: The sort order for the results. The default is Ascending.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             domain_id_equals: A parameter to search for the domain ID.
@@ -2716,7 +2727,7 @@ class AppImageConfig(Base):
     def create(
         cls,
         app_image_config_name: StrPipeVar,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         kernel_gateway_image_config: Optional[KernelGatewayImageConfig] = Unassigned(),
         jupyter_lab_app_image_config: Optional[JupyterLabAppImageConfig] = Unassigned(),
         code_editor_app_image_config: Optional[CodeEditorAppImageConfig] = Unassigned(),
@@ -2969,8 +2980,6 @@ class AppImageConfig(Base):
         Get all AppImageConfig resources
 
         Parameters:
-            max_results: The total number of items to return in the response. If the total number of items available is more than the value specified, a NextToken is provided in the response. To resume pagination, provide the NextToken value in the as part of a subsequent call. The default value is 10.
-            next_token: If the previous call to ListImages didn't return the full set of AppImageConfigs, the call returns a token for getting the next set of AppImageConfigs.
             name_contains: A filter that returns only AppImageConfigs whose name contains the specified string.
             creation_time_before: A filter that returns only AppImageConfigs created on or before the specified time.
             creation_time_after: A filter that returns only AppImageConfigs created on or after the specified time.
@@ -3082,7 +3091,7 @@ class Artifact(Base):
         artifact_name: Optional[StrPipeVar] = Unassigned(),
         properties: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
         metadata_properties: Optional[MetadataProperties] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Artifact"]:
@@ -3344,8 +3353,6 @@ class Artifact(Base):
             created_before: A filter that returns only artifacts created on or before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            next_token: If the previous call to ListArtifacts didn't return the full set of artifacts, the call returns a token for getting the next set of artifacts.
-            max_results: The maximum number of artifacts to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -3500,8 +3507,6 @@ class Association(Base):
             created_before: A filter that returns only associations created on or before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            next_token: If the previous call to ListAssociations didn't return the full set of associations, the call returns a token for getting the next set of associations.
-            max_results: The maximum number of associations to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -3715,7 +3720,7 @@ class AutoMLJob(Base):
         auto_ml_job_objective: Optional[AutoMLJobObjective] = Unassigned(),
         auto_ml_job_config: Optional[AutoMLJobConfig] = Unassigned(),
         generate_candidate_definitions_only: Optional[bool] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         model_deploy_config: Optional[ModelDeployConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -3915,6 +3920,7 @@ class AutoMLJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a AutoMLJob resource.
@@ -3922,10 +3928,11 @@ class AutoMLJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -3957,6 +3964,13 @@ class AutoMLJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="AutoMLJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="AutoMLJob",
                             status=current_status,
@@ -4000,8 +4014,6 @@ class AutoMLJob(Base):
             status_equals: Request a list of jobs, using a filter for status.
             sort_order: The sort order for the results. The default is Descending.
             sort_by: The parameter by which to sort the results. The default is Name.
-            max_results: Request a list of jobs up to a specified limit.
-            next_token: If the previous response was truncated, you receive this token. Use it in your next request to receive the next set of results.
             session: Boto3 session.
             region: Region name.
 
@@ -4068,8 +4080,6 @@ class AutoMLJob(Base):
             candidate_name_equals: List the candidates for the job and filter by candidate name.
             sort_order: The sort order for the results. The default is Ascending.
             sort_by: The parameter by which to sort the results. The default is Descending.
-            max_results: List the job's candidates up to a specified limit.
-            next_token: If the previous response was truncated, you receive this token. Use it in your next request to receive the next set of results.
             session: Boto3 session.
             region: Region name.
 
@@ -4230,7 +4240,7 @@ class AutoMLJobV2(Base):
         output_data_config: AutoMLOutputDataConfig,
         auto_ml_problem_type_config: AutoMLProblemTypeConfig,
         role_arn: StrPipeVar,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         security_config: Optional[AutoMLSecurityConfig] = Unassigned(),
         auto_ml_job_objective: Optional[AutoMLJobObjective] = Unassigned(),
         model_deploy_config: Optional[ModelDeployConfig] = Unassigned(),
@@ -4405,6 +4415,7 @@ class AutoMLJobV2(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a AutoMLJobV2 resource.
@@ -4412,10 +4423,11 @@ class AutoMLJobV2(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -4453,6 +4465,13 @@ class AutoMLJobV2(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="AutoMLJobV2",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -4462,6 +4481,324 @@ class AutoMLJobV2(Base):
                         message="Increase the timeout and try again.",
                     )
                 time.sleep(poll)
+
+
+class Candidate(Base):
+    """
+    Class representing resource Candidate
+
+    Attributes:
+        candidate_id:
+        leaderboard_arn:
+        display_name:
+        labels:
+        candidate_config:
+        evaluation_results:
+        creation_time:
+        last_modified_time:
+
+    """
+
+    leaderboard_arn: StrPipeVar
+    candidate_id: StrPipeVar
+    display_name: Optional[StrPipeVar] = Unassigned()
+    labels: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
+    candidate_config: Optional[LeaderboardCandidateConfig] = Unassigned()
+    evaluation_results: Optional[List[LeaderboardEvaluationResult]] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+    last_modified_time: Optional[datetime.datetime] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "candidate_id"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object candidate")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def create(
+        cls,
+        leaderboard_arn: StrPipeVar,
+        candidate_config: LeaderboardCandidateConfig,
+        evaluation_results: List[LeaderboardEvaluationResult],
+        display_name: Optional[StrPipeVar] = Unassigned(),
+        labels: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["Candidate"]:
+        """
+        Create a Candidate resource
+
+        Parameters:
+            leaderboard_arn:
+            candidate_config:
+            evaluation_results:
+            display_name:
+            labels:
+            client_token:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The Candidate resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ResourceNotFound: Resource being access is not found.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating candidate resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "LeaderboardArn": leaderboard_arn,
+            "DisplayName": display_name,
+            "Labels": labels,
+            "CandidateConfig": candidate_config,
+            "EvaluationResults": evaluation_results,
+            "ClientToken": client_token,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="Candidate", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.add_candidate(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(
+            leaderboard_arn=leaderboard_arn,
+            candidate_id=response["CandidateId"],
+            session=session,
+            region=region,
+        )
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        leaderboard_arn: StrPipeVar,
+        candidate_id: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["Candidate"]:
+        """
+        Get a Candidate resource
+
+        Parameters:
+            leaderboard_arn:
+            candidate_id:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The Candidate resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "LeaderboardArn": leaderboard_arn,
+            "CandidateId": candidate_id,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.get_candidate(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "GetCandidateResponse")
+        candidate = cls(**transformed_response)
+        candidate._set_client_context(session=session, region=region)
+        return candidate
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+    ) -> Optional["Candidate"]:
+        """
+        Refresh a Candidate resource
+
+        Returns:
+            The Candidate resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "LeaderboardArn": self.leaderboard_arn,
+            "CandidateId": self.candidate_id,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.get_candidate(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "GetCandidateResponse", self)
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+    ) -> None:
+        """
+        Delete a Candidate resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "LeaderboardArn": self.leaderboard_arn,
+            "CandidateId": self.candidate_id,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_candidate(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        leaderboard_arn: StrPipeVar,
+        filters: Optional[LeaderboardCandidateFilters] = Unassigned(),
+        sort_by: Optional[StrPipeVar] = Unassigned(),
+        sort_metric: Optional[LeaderboardSortMetric] = Unassigned(),
+        sort_order: Optional[StrPipeVar] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["Candidate"]:
+        """
+        Get all Candidate resources
+
+        Parameters:
+            leaderboard_arn:
+            filters:
+            sort_by:
+            sort_metric:
+            sort_order:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed Candidate resources.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "LeaderboardArn": leaderboard_arn,
+            "Filters": filters,
+            "SortBy": sort_by,
+            "SortMetric": sort_metric,
+            "SortOrder": sort_order,
+        }
+
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_candidates",
+            summaries_key="Items",
+            summary_name="LeaderboardCandidateSummary",
+            resource_cls=Candidate,
+            extra_init_data={"leaderboard_arn": leaderboard_arn},
+            list_method_kwargs=operation_input_args,
+        )
 
 
 class Cluster(Base):
@@ -4554,7 +4891,7 @@ class Cluster(Base):
             ClusterRestrictedInstanceGroupsConfig
         ] = Unassigned(),
         vpc_config: Optional[VpcConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         orchestrator: Optional[ClusterOrchestrator] = Unassigned(),
         node_recovery: Optional[StrPipeVar] = Unassigned(),
         tiered_storage_config: Optional[ClusterTieredStorageConfig] = Unassigned(),
@@ -4976,9 +5313,7 @@ class Cluster(Base):
         Parameters:
             creation_time_after: Set a start time for the time range during which you want to list SageMaker HyperPod clusters. Timestamps are formatted according to the ISO 8601 standard.  Acceptable formats include:    YYYY-MM-DDThh:mm:ss.sssTZD (UTC), for example, 2014-10-01T20:30:00.000Z     YYYY-MM-DDThh:mm:ss.sssTZD (with offset), for example, 2014-10-01T12:30:00.000-08:00     YYYY-MM-DD, for example, 2014-10-01    Unix time in seconds, for example, 1412195400. This is also referred to as Unix Epoch time and represents the number of seconds since midnight, January 1, 1970 UTC.   For more information about the timestamp format, see Timestamp in the Amazon Web Services Command Line Interface User Guide.
             creation_time_before: Set an end time for the time range during which you want to list SageMaker HyperPod clusters. A filter that returns nodes in a SageMaker HyperPod cluster created before the specified time. The acceptable formats are the same as the timestamp formats for CreationTimeAfter. For more information about the timestamp format, see Timestamp in the Amazon Web Services Command Line Interface User Guide.
-            max_results: Specifies the maximum number of clusters to evaluate for the operation (not necessarily the number of matching items). After SageMaker processes the number of clusters up to MaxResults, it stops the operation and returns the matching clusters up to that point. If all the matching clusters are desired, SageMaker will go through all the clusters until NextToken is empty.
             name_contains: Set the maximum number of instances to print in the list.
-            next_token: Set the next token to retrieve the list of SageMaker HyperPod clusters.
             sort_by: The field by which to sort results. The default value is CREATION_TIME.
             sort_order: The sort order for results. The default value is Ascending.
             training_plan_arn: The Amazon Resource Name (ARN); of the training plan to filter clusters by. For more information about reserving GPU capacity for your SageMaker HyperPod clusters using Amazon SageMaker Training Plan, see  CreateTrainingPlan .
@@ -5098,8 +5433,6 @@ class Cluster(Base):
             creation_time_after: A filter that returns nodes in a SageMaker HyperPod cluster created after the specified time. Timestamps are formatted according to the ISO 8601 standard.  Acceptable formats include:    YYYY-MM-DDThh:mm:ss.sssTZD (UTC), for example, 2014-10-01T20:30:00.000Z     YYYY-MM-DDThh:mm:ss.sssTZD (with offset), for example, 2014-10-01T12:30:00.000-08:00     YYYY-MM-DD, for example, 2014-10-01    Unix time in seconds, for example, 1412195400. This is also referred to as Unix Epoch time and represents the number of seconds since midnight, January 1, 1970 UTC.   For more information about the timestamp format, see Timestamp in the Amazon Web Services Command Line Interface User Guide.
             creation_time_before: A filter that returns nodes in a SageMaker HyperPod cluster created before the specified time. The acceptable formats are the same as the timestamp formats for CreationTimeAfter. For more information about the timestamp format, see Timestamp in the Amazon Web Services Command Line Interface User Guide.
             instance_group_name_contains: A filter that returns the instance groups whose name contain a specified string.
-            max_results: The maximum number of nodes to return in the response.
-            next_token: If the result of the previous ListClusterNodes request was truncated, the response includes a NextToken. To retrieve the next set of cluster nodes, use the token in the next request.
             sort_by: The field by which to sort results. The default value is CREATION_TIME.
             sort_order: The sort order for results. The default value is Ascending.
             include_node_logical_ids: Specifies whether to include nodes that are still being provisioned in the response. When set to true, the response includes all nodes regardless of their provisioning status. When set to False (default), only nodes with assigned InstanceIds are returned.
@@ -5247,6 +5580,308 @@ class Cluster(Base):
         return BatchDeleteClusterNodesResponse(**transformed_response)
 
 
+class ClusterExtension(Base):
+    """
+    Class representing resource ClusterExtension
+
+    Attributes:
+        extension_details: The details of the extension.
+        node_summary: A summary of how many nodes in your cluster the extension targets, and how many of them run the extension's current version and configuration.
+
+    """
+
+    extension_details: Optional[ExtensionDetails] = Unassigned()
+    node_summary: Optional[ExtensionNodeSummary] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "cluster_extension_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object cluster_extension")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def create(
+        cls,
+        cluster_arn: StrPipeVar,
+        extension_name: StrPipeVar,
+        extension_version: Optional[StrPipeVar] = Unassigned(),
+        configuration_values: Optional[StrPipeVar] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["ClusterExtension"]:
+        """
+        Create a ClusterExtension resource
+
+        Parameters:
+            cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster on which to install the extension. The cluster must use Slurm as the orchestrator and have NodeProvisioningMode set to Continuous.
+            extension_name: The name of the extension to install, for example sagemaker-observability.
+            extension_version: The version of the extension to install, in MAJOR.MINOR.PATCH format, for example 1.0.0. If you don't specify a version, SageMaker HyperPod installs the latest available version of the extension.
+            configuration_values: The configuration settings for the extension, as a JSON object serialized as a string, for example {"metricsProvider":{"nodeMetrics":{"level":"ADVANCED"}}}. Each extension version defines which settings it accepts. SageMaker HyperPod validates the settings against that definition, and rejects the request if a setting is unknown or has an invalid value. Settings that you omit use the extension's default values. If you omit ConfigurationValues, all settings use their default values.
+            tags: Custom tags for managing the extension as an Amazon Web Services resource. You can add tags to your extension in the same way you add them in other Amazon Web Services services that support tagging. To learn more about tagging Amazon Web Services resources in general, see Tagging Amazon Web Services Resources User Guide. To use this operation to add tags when you create an extension, you must have the sagemaker:AddTags permission.
+            client_token: A unique, case-sensitive identifier that you provide so that the operation completes no more than one time. This token is valid for 8 hours. If you retry the request with the same client token and the same parameters within this time, the API returns the Amazon Resource Name (ARN) of the extension that the original request created, without creating a duplicate. If you use the same client token with different parameters, the request fails.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The ClusterExtension resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceInUse: Resource being accessed is in use.
+            ResourceNotFound: Resource being access is not found.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating cluster_extension resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "ClusterArn": cluster_arn,
+            "ExtensionName": extension_name,
+            "ExtensionVersion": extension_version,
+            "ConfigurationValues": configuration_values,
+            "Tags": tags,
+            "ClientToken": client_token,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="ClusterExtension", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.create_cluster_extension(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(
+            cluster_arn=cluster_arn,
+            extension_arn=response["ExtensionArn"],
+            session=session,
+            region=region,
+        )
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        cluster_arn: StrPipeVar,
+        extension_arn: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["ClusterExtension"]:
+        """
+        Get a ClusterExtension resource
+
+        Parameters:
+            cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster on which the extension is installed.
+            extension_arn: The Amazon Resource Name (ARN) of the extension to describe. CreateClusterExtension returns this ARN, and ListClusterExtensions lists it. If you delete an extension and create it again, the new extension has a new ARN.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The ClusterExtension resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "ClusterArn": cluster_arn,
+            "ExtensionArn": extension_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.describe_cluster_extension(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "DescribeClusterExtensionResponse")
+        cluster_extension = cls(**transformed_response)
+        cluster_extension._set_client_context(session=session, region=region)
+        return cluster_extension
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+        cluster_arn: StrPipeVar,
+        extension_arn: StrPipeVar,
+    ) -> Optional["ClusterExtension"]:
+        """
+        Refresh a ClusterExtension resource
+
+        Returns:
+            The ClusterExtension resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "ClusterArn": cluster_arn,
+            "ExtensionArn": extension_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.describe_cluster_extension(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "DescribeClusterExtensionResponse", self)
+        return self
+
+    @Base.add_validate_call
+    def update(
+        self,
+        cluster_arn: StrPipeVar,
+        extension_arn: StrPipeVar,
+        extension_version: Optional[StrPipeVar] = Unassigned(),
+        configuration_values: Optional[StrPipeVar] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+    ) -> Optional["ClusterExtension"]:
+        """
+        Update a ClusterExtension resource
+
+        Parameters:
+            cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster on which the extension is installed.
+            extension_arn: The Amazon Resource Name (ARN) of the extension to update.
+            extension_version: The version to update the extension to, in MAJOR.MINOR.PATCH format. The version must be later than the extension's current version. If you omit this parameter, the extension keeps its current version.
+            configuration_values: The configuration changes to apply, as a JSON object serialized as a string. Settings that you include are changed, settings that you omit are unchanged, and a setting with the value null returns to its default value. The resulting configuration must be valid for the target extension version. If you omit ConfigurationValues, the configuration is unchanged.
+            client_token: A unique, case-sensitive identifier that you provide so that the request is idempotent. If you send the same update more than once, SageMaker HyperPod applies it once and doesn't return an error.
+
+        Returns:
+            The ClusterExtension resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        logger.info("Updating cluster_extension resource.")
+        client = self._get_client()
+
+        operation_input_args = {
+            "ClusterArn": cluster_arn,
+            "ExtensionArn": extension_arn,
+            "ExtensionVersion": extension_version,
+            "ConfigurationValues": configuration_values,
+            "ClientToken": client_token,
+        }
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.update_cluster_extension(**operation_input_args)
+        logger.debug(f"Response: {response}")
+        self.refresh()
+
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+        cluster_arn: StrPipeVar,
+        extension_arn: StrPipeVar,
+    ) -> None:
+        """
+        Delete a ClusterExtension resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceInUse: Resource being accessed is in use.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "ClusterArn": cluster_arn,
+            "ExtensionArn": extension_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_cluster_extension(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+
 class ClusterHealthCheck(Base):
     """
     Class representing resource ClusterHealthCheck
@@ -5315,7 +5950,7 @@ class ClusterSchedulerConfig(Base):
         cluster_arn: StrPipeVar,
         scheduler_config: SchedulerConfig,
         description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ClusterSchedulerConfig"]:
@@ -5686,6 +6321,14 @@ class ClusterSchedulerConfig(Base):
                     current_status = self.status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="ClusterSchedulerConfig", reason=self.failure_reason
+                        )
+
                     if current_status.lower() == "deleted":
                         logger.info("Resource was deleted.")
                         return
@@ -5728,8 +6371,6 @@ class ClusterSchedulerConfig(Base):
             status: Filter for status.
             sort_by: Filter for sorting the list by a given value. For example, sort by name, creation time, or status.
             sort_order: The order of the list. By default, listed in Descending order according to by SortBy. To change the list order, you can specify SortOrder to be Ascending.
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: The maximum number of cluster policies to list.
             session: Boto3 session.
             region: Region name.
 
@@ -5819,7 +6460,7 @@ class CodeRepository(Base):
         cls,
         code_repository_name: StrPipeVar,
         git_config: GitConfig,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["CodeRepository"]:
@@ -6061,9 +6702,7 @@ class CodeRepository(Base):
             creation_time_before: A filter that returns only Git repositories that were created before the specified time.
             last_modified_time_after: A filter that returns only Git repositories that were last modified after the specified time.
             last_modified_time_before: A filter that returns only Git repositories that were last modified before the specified time.
-            max_results: The maximum number of Git repositories to return in the response.
             name_contains: A string in the Git repositories name. This filter returns only repositories whose name contains the specified string.
-            next_token: If the result of a ListCodeRepositoriesOutput request was truncated, the response includes a NextToken. To get the next set of Git repositories, use the token in the next request.
             sort_by: The field to sort results by. The default is Name.
             sort_order: The sort order for results. The default is Ascending.
             session: Boto3 session.
@@ -6211,7 +6850,7 @@ class CompilationJob(Base):
         model_package_version_arn: Optional[StrPipeVar] = Unassigned(),
         input_config: Optional[InputConfig] = Unassigned(),
         vpc_config: Optional[NeoVpcConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["CompilationJob"]:
@@ -6439,6 +7078,7 @@ class CompilationJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a CompilationJob resource.
@@ -6446,10 +7086,11 @@ class CompilationJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -6487,6 +7128,13 @@ class CompilationJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="CompilationJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -6516,8 +7164,6 @@ class CompilationJob(Base):
         Get all CompilationJob resources
 
         Parameters:
-            next_token: If the result of the previous ListCompilationJobs request was truncated, the response includes a NextToken. To retrieve the next set of model compilation jobs, use the token in the next request.
-            max_results: The maximum number of model compilation jobs to return in the response.
             creation_time_after: A filter that returns the model compilation jobs that were created after a specified time.
             creation_time_before: A filter that returns the model compilation jobs that were created before a specified time.
             last_modified_time_after: A filter that returns the model compilation jobs that were modified after a specified time.
@@ -6640,7 +7286,7 @@ class ComputeQuota(Base):
         compute_quota_target: ComputeQuotaTarget,
         description: Optional[StrPipeVar] = Unassigned(),
         activation_state: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ComputeQuota"]:
@@ -7011,6 +7657,14 @@ class ComputeQuota(Base):
                     current_status = self.status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="ComputeQuota", reason=self.failure_reason
+                        )
+
                     if current_status.lower() == "deleted":
                         logger.info("Resource was deleted.")
                         return
@@ -7053,8 +7707,6 @@ class ComputeQuota(Base):
             cluster_arn: Filter for ARN of the cluster.
             sort_by: Filter for sorting the list by a given value. For example, sort by name, creation time, or status.
             sort_order: The order of the list. By default, listed in Descending order according to by SortBy. To change the list order, you can specify SortOrder to be Ascending.
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: The maximum number of compute allocation definitions to list.
             session: Boto3 session.
             region: Region name.
 
@@ -7159,7 +7811,7 @@ class Context(Base):
         context_type: StrPipeVar,
         description: Optional[StrPipeVar] = Unassigned(),
         properties: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Context"]:
@@ -7420,8 +8072,6 @@ class Context(Base):
             created_before: A filter that returns only contexts created on or before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            next_token: If the previous call to ListContexts didn't return the full set of contexts, the call returns a token for getting the next set of contexts.
-            max_results: The maximum number of contexts to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -7569,7 +8219,7 @@ class DataQualityJobDefinition(Base):
         data_quality_baseline_config: Optional[DataQualityBaselineConfig] = Unassigned(),
         network_config: Optional[MonitoringNetworkConfig] = Unassigned(),
         stopping_condition: Optional[MonitoringStoppingCondition] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["DataQualityJobDefinition"]:
@@ -7785,8 +8435,6 @@ class DataQualityJobDefinition(Base):
             endpoint_name: A filter that lists the data quality job definitions associated with the specified endpoint.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: If the result of the previous ListDataQualityJobDefinitions request was truncated, the response includes a NextToken. To retrieve the next set of transform jobs, use the token in the next request.&gt;
-            max_results: The maximum number of data quality monitoring job definitions to return in the response.
             name_contains: A string in the data quality monitoring job definition name. This filter returns only data quality monitoring job definitions whose name contains the specified string.
             creation_time_before: A filter that returns only data quality monitoring job definitions created before the specified time.
             creation_time_after: A filter that returns only data quality monitoring job definitions created after the specified time.
@@ -7999,8 +8647,6 @@ class Device(Base):
         Get all Device resources
 
         Parameters:
-            next_token: The response from the last list when returning a list large enough to need tokening.
-            max_results: Maximum number of results to select.
             latest_heartbeat_after: Select fleets where the job was updated after X
             model_name: A filter that searches devices that contains this name in any of their models.
             device_fleet_name: Filter for fleets containing this name in their device fleet name.
@@ -8118,7 +8764,7 @@ class DeviceFleet(Base):
         output_config: EdgeOutputConfig,
         role_arn: Optional[StrPipeVar] = Unassigned(),
         description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         enable_iot_role_alias: Optional[bool] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -8378,8 +9024,6 @@ class DeviceFleet(Base):
         Get all DeviceFleet resources
 
         Parameters:
-            next_token: The response from the last list when returning a list large enough to need tokening.
-            max_results: The maximum number of results to select.
             creation_time_after: Filter fleets where packaging job was created after specified time.
             creation_time_before: Filter fleets where the edge packaging job was created before specified time.
             last_modified_time_after: Select fleets where the job was updated after X
@@ -8523,7 +9167,7 @@ class DeviceFleet(Base):
     def register_devices(
         self,
         devices: List[Device],
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> None:
@@ -8758,7 +9402,7 @@ class Domain(Base):
         domain_settings: Optional[DomainSettings] = Unassigned(),
         subnet_ids: Optional[List[StrPipeVar]] = Unassigned(),
         vpc_id: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         app_network_access_type: Optional[StrPipeVar] = Unassigned(),
         home_efs_file_system_kms_key_id: Optional[StrPipeVar] = Unassigned(),
         kms_key_id: Optional[StrPipeVar] = Unassigned(),
@@ -9258,7 +9902,7 @@ class EdgeDeploymentPlan(Base):
         model_configs: List[EdgeDeploymentModelConfig],
         device_fleet_name: Union[StrPipeVar, object],
         stages: Optional[List[DeploymentStage]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["EdgeDeploymentPlan"]:
@@ -9473,8 +10117,6 @@ class EdgeDeploymentPlan(Base):
         Get all EdgeDeploymentPlan resources
 
         Parameters:
-            next_token: The response from the last list when returning a list large enough to need tokening.
-            max_results: The maximum number of results to select (50 by default).
             creation_time_after: Selects edge deployment plans created after this time.
             creation_time_before: Selects edge deployment plans created before this time.
             last_modified_time_after: Selects edge deployment plans that were last updated after this time.
@@ -9708,7 +10350,6 @@ class EdgeDeploymentPlan(Base):
 
         Parameters:
             stage_name: The name of the stage in the deployment.
-            max_results: The maximum number of requests to select.
             exclude_devices_deployed_in_other_stage: Toggle for excluding devices deployed in other stages.
             session: Boto3 session.
             region: Region name.
@@ -9837,7 +10478,7 @@ class EdgePackagingJob(Base):
         role_arn: StrPipeVar,
         output_config: EdgeOutputConfig,
         resource_key: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["EdgePackagingJob"]:
@@ -10032,6 +10673,7 @@ class EdgePackagingJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a EdgePackagingJob resource.
@@ -10039,10 +10681,11 @@ class EdgePackagingJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -10080,6 +10723,13 @@ class EdgePackagingJob(Base):
                             reason=self.edge_packaging_job_status_message,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="EdgePackagingJob",
+                            status=current_status,
+                            reason=self.edge_packaging_job_status_message,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -10110,8 +10760,6 @@ class EdgePackagingJob(Base):
         Get all EdgePackagingJob resources
 
         Parameters:
-            next_token: The response from the last list when returning a list large enough to need tokening.
-            max_results: Maximum number of results to select.
             creation_time_after: Select jobs where the job was created after specified time.
             creation_time_before: Select jobs where the job was created before specified time.
             last_modified_time_after: Select jobs where the job was updated after specified time.
@@ -10171,7 +10819,7 @@ class EdgePackagingJob(Base):
         )
 
 
-class Endpoint(Base):
+class Endpoint(EndpointMixin, Base):
     """
     Class representing resource Endpoint
 
@@ -10191,6 +10839,7 @@ class Endpoint(Base):
         explainer_config: The configuration parameters for an explainer.
         shadow_production_variants: An array of ProductionVariantSummary objects, one for each model that you want to host at this endpoint in shadow mode with production traffic replicated from the model specified on ProductionVariants.
         metrics_config: The configuration parameters for utilization metrics.
+        tracing_config: The trace capture configuration.
 
     """
 
@@ -10209,6 +10858,7 @@ class Endpoint(Base):
     explainer_config: Optional[ExplainerConfig] = Unassigned()
     shadow_production_variants: Optional[List[ProductionVariantSummary]] = Unassigned()
     metrics_config: Optional[MetricsConfig] = Unassigned()
+    tracing_config: Optional[TracingConfig] = Unassigned()
     serializer: Optional[BaseSerializer] = None
     deserializer: Optional[BaseDeserializer] = None
 
@@ -10243,6 +10893,10 @@ class Endpoint(Base):
                         "s3_failure_path": {"type": "string"},
                     }
                 },
+                "tracing_config": {
+                    "large_payload_delivery_s3_uri": {"type": "string"},
+                    "kms_key_id": {"type": "string"},
+                },
             }
             return create_func(
                 *args,
@@ -10261,7 +10915,7 @@ class Endpoint(Base):
         endpoint_name: StrPipeVar,
         endpoint_config_name: Union[StrPipeVar, object],
         deployment_config: Optional[DeploymentConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Endpoint"]:
@@ -10646,8 +11300,6 @@ class Endpoint(Base):
         Parameters:
             sort_by: Sorts the list of results. The default is CreationTime.
             sort_order: The sort order for results. The default is Descending.
-            next_token: If the result of a ListEndpoints request was truncated, the response includes a NextToken. To retrieve the next set of endpoints, use the token in the next request.
-            max_results: The maximum number of endpoints to return in the response. This value defaults to 10.
             name_contains: A string in endpoint names. This filter returns only endpoints whose name contains the specified string.
             creation_time_before: A filter that returns only endpoints that were created before the specified time (timestamp).
             creation_time_after: A filter that returns only endpoints with a creation time greater than or equal to the specified time (timestamp).
@@ -10758,24 +11410,26 @@ class Endpoint(Base):
         enable_explanations: Optional[StrPipeVar] = Unassigned(),
         inference_component_name: Optional[StrPipeVar] = Unassigned(),
         session_id: Optional[StrPipeVar] = Unassigned(),
+        prefix_aware_id: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> Optional[InvokeEndpointOutput]:
         """
-        After you deploy a model into production using Amazon SageMaker hosting services, your client applications use this API to get inferences from the model hosted at the specified endpoint.
+        After you deploy a model into production using Amazon SageMaker AI hosting services, your client applications use this API to get inferences from the model hosted at the specified endpoint.
 
         Parameters:
-            body: Provides input data, in the format specified in the ContentType request header. Amazon SageMaker passes all of the data in the body to the model.  For information about the format of the request body, see Common Data Formats-Inference.
+            body: Provides input data, in the format specified in the ContentType request header. Amazon SageMaker AI passes all of the data in the body to the model.  For information about the format of the request body, see Common Data Formats-Inference.
             content_type: The MIME type of the input data in the request body.
             accept: The desired MIME type of the inference response from the model container.
-            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker Python SDK.
+            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker AI endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker AI Python SDK.
             target_model: The model to request for inference when invoking a multi-model endpoint.
             target_variant: Specify the production variant to send the inference request to when invoking an endpoint that is running two or more variants. Note that this parameter overrides the default behavior for the endpoint, which is to distribute the invocation traffic based on the variant weights. For information about how to use variant targeting to perform a/b testing, see Test models in production
             target_container_hostname: If the endpoint hosts multiple containers and is configured to use direct invocation, this parameter specifies the host name of the container to invoke.
             inference_id: If you provide a value, it is added to the captured data when you enable data capture on the endpoint. For information about data capture, see Capture Data.
             enable_explanations: An optional JMESPath expression used to override the EnableExplanations parameter of the ClarifyExplainerConfig API. See the EnableExplanations section in the developer guide for more information.
             inference_component_name: If the endpoint hosts one or more inference components, this parameter specifies the name of inference component to invoke.
-            session_id: Creates a stateful session or identifies an existing one. You can do one of the following:   Create a stateful session by specifying the value NEW_SESSION.   Send your request to an existing stateful session by specifying the ID of that session.   With a stateful session, you can send multiple requests to a stateful model. When you create a session with a stateful model, the model must create the session ID and set the expiration time. The model must also provide that information in the response to your request. You can get the ID and timestamp from the NewSessionId response parameter. For any subsequent request where you specify that session ID, SageMaker routes the request to the same instance that supports the session.
+            session_id: Creates a stateful session or identifies an existing one. You can do one of the following:   Create a stateful session by specifying the value NEW_SESSION.   Send your request to an existing stateful session by specifying the ID of that session.   With a stateful session, you can send multiple requests to a stateful model. When you create a session with a stateful model, the model must create the session ID and set the expiration time. The model must also provide that information in the response to your request. You can get the ID and timestamp from the NewSessionId response parameter. For any subsequent request where you specify that session ID, SageMaker AI routes the request to the same instance that supports the session.
+            prefix_aware_id: An optional, stable identifier that serves as a routing hint for prefix-aware routing. The service routes requests with the same prefix and the same identifier to the same instance. If requests from different applications might have the same prompt prefix, set a different identifier for each application to differentiate their routing decisions. Applies only to endpoints configured with a RoutingStrategy of PREFIX_AWARE.
             session: Boto3 session.
             region: Region name.
 
@@ -10824,6 +11478,7 @@ class Endpoint(Base):
             "EnableExplanations": enable_explanations,
             "InferenceComponentName": inference_component_name,
             "SessionId": session_id,
+            "PrefixAwareId": prefix_aware_id,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -10848,27 +11503,33 @@ class Endpoint(Base):
     @Base.add_validate_call
     def invoke_async(
         self,
-        input_location: StrPipeVar,
         content_type: Optional[StrPipeVar] = Unassigned(),
         accept: Optional[StrPipeVar] = Unassigned(),
         custom_attributes: Optional[StrPipeVar] = Unassigned(),
         inference_id: Optional[StrPipeVar] = Unassigned(),
+        input_location: Optional[StrPipeVar] = Unassigned(),
+        s3_output_path_extension: Optional[StrPipeVar] = Unassigned(),
+        filename: Optional[StrPipeVar] = Unassigned(),
         request_ttl_seconds: Optional[int] = Unassigned(),
         invocation_timeout_seconds: Optional[int] = Unassigned(),
+        body: Optional[Any] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> Optional[InvokeEndpointAsyncOutput]:
         """
-        After you deploy a model into production using Amazon SageMaker hosting services, your client applications use this API to get inferences from the model hosted at the specified endpoint in an asynchronous manner.
+        After you deploy a model into production using Amazon SageMaker AI hosting services, your client applications use this API to get inferences from the model hosted at the specified endpoint in an asynchronous manner.
 
         Parameters:
-            input_location: The Amazon S3 URI where the inference request payload is stored.
             content_type: The MIME type of the input data in the request body.
             accept: The desired MIME type of the inference response from the model container.
-            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker Python SDK.
-            inference_id: The identifier for the inference request. Amazon SageMaker will generate an identifier for you if none is specified.
+            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker AI endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker AI Python SDK.
+            inference_id: The identifier for the inference request. Amazon SageMaker AI will generate an identifier for you if none is specified.
+            input_location: The Amazon S3 URI where the inference request payload is stored.
+            s3_output_path_extension: The path extension that is appended to the Amazon S3 output path where the inference response payload is stored.
+            filename: The filename for the inference response payload stored in Amazon S3. If not specified, Amazon SageMaker AI generates a filename based on the inference ID.
             request_ttl_seconds: Maximum age in seconds a request can be in the queue before it is marked as expired. The default is 6 hours, or 21,600 seconds.
             invocation_timeout_seconds: Maximum amount of time in seconds a request can be processed before it is marked as expired. The default is 15 minutes, or 900 seconds.
+            body: Provides inline input data for the inference request, in the format specified in the ContentType request header. Use this parameter to send the request payload directly in the API call instead of uploading it to Amazon S3 and referencing it with InputLocation. The inline payload can be up to 128,000 bytes.  Body and InputLocation are mutually exclusive. Provide exactly one of them. For information about the format of the request body, see Common Data Formats-Inference.
             session: Boto3 session.
             region: Region name.
 
@@ -10897,8 +11558,11 @@ class Endpoint(Base):
             "CustomAttributes": custom_attributes,
             "InferenceId": inference_id,
             "InputLocation": input_location,
+            "S3OutputPathExtension": s3_output_path_extension,
+            "Filename": filename,
             "RequestTTLSeconds": request_ttl_seconds,
             "InvocationTimeoutSeconds": invocation_timeout_seconds,
+            "Body": body,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -10925,6 +11589,7 @@ class Endpoint(Base):
         inference_id: Optional[StrPipeVar] = Unassigned(),
         inference_component_name: Optional[StrPipeVar] = Unassigned(),
         session_id: Optional[StrPipeVar] = Unassigned(),
+        prefix_aware_id: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> Optional[InvokeEndpointWithResponseStreamOutput]:
@@ -10932,15 +11597,16 @@ class Endpoint(Base):
         Invokes a model at the specified endpoint to return the inference response as a stream.
 
         Parameters:
-            body: Provides input data, in the format specified in the ContentType request header. Amazon SageMaker passes all of the data in the body to the model.  For information about the format of the request body, see Common Data Formats-Inference.
+            body: Provides input data, in the format specified in the ContentType request header. Amazon SageMaker AI passes all of the data in the body to the model.  For information about the format of the request body, see Common Data Formats-Inference.
             content_type: The MIME type of the input data in the request body.
             accept: The desired MIME type of the inference response from the model container.
-            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker Python SDK.
+            custom_attributes: Provides additional information about a request for an inference submitted to a model hosted at an Amazon SageMaker AI endpoint. The information is an opaque value that is forwarded verbatim. You could use this value, for example, to provide an ID that you can use to track a request or to provide other metadata that a service endpoint was programmed to process. The value must consist of no more than 1024 visible US-ASCII characters as specified in Section 3.3.6. Field Value Components of the Hypertext Transfer Protocol (HTTP/1.1).  The code in your model is responsible for setting or updating any custom attributes in the response. If your code does not set this value in the response, an empty value is returned. For example, if a custom attribute represents the trace ID, your model can prepend the custom attribute with Trace ID: in your post-processing function.  This feature is currently supported in the Amazon Web Services SDKs but not in the Amazon SageMaker AI Python SDK.
             target_variant: Specify the production variant to send the inference request to when invoking an endpoint that is running two or more variants. Note that this parameter overrides the default behavior for the endpoint, which is to distribute the invocation traffic based on the variant weights. For information about how to use variant targeting to perform a/b testing, see Test models in production
             target_container_hostname: If the endpoint hosts multiple containers and is configured to use direct invocation, this parameter specifies the host name of the container to invoke.
             inference_id: An identifier that you assign to your request.
             inference_component_name: If the endpoint hosts one or more inference components, this parameter specifies the name of inference component to invoke for a streaming response.
             session_id: The ID of a stateful session to handle your request. You can't create a stateful session by using the InvokeEndpointWithResponseStream action. Instead, you can create one by using the  InvokeEndpoint  action. In your request, you specify NEW_SESSION for the SessionId request parameter. The response to that request provides the session ID for the NewSessionId response parameter.
+            prefix_aware_id: An optional, stable identifier that serves as a routing hint for prefix-aware routing. The service routes requests with the same prefix and the same identifier to the same instance. If requests from different applications might have the same prompt prefix, set a different identifier for each application to differentiate their routing decisions. Applies only to endpoints configured with a RoutingStrategy of PREFIX_AWARE.
             session: Boto3 session.
             region: Region name.
 
@@ -10960,7 +11626,7 @@ class Endpoint(Base):
             InternalFailure: An internal failure occurred. Try your request again. If the problem persists, contact Amazon Web Services customer support.
             InternalStreamFailure: The stream processing failed because of an unknown error, exception or failure. Try your request again.
             ModelError: Model (owned by the customer in the container) returned 4xx or 5xx error code.
-            ModelStreamError: An error occurred while streaming the response body. This error can have the following error codes:  ModelInvocationTimeExceeded  The model failed to finish sending the response within the timeout period allowed by Amazon SageMaker.  StreamBroken  The Transmission Control Protocol (TCP) connection between the client and the model was reset or closed.
+            ModelStreamError: An error occurred while streaming the response body. This error can have the following error codes:  ModelInvocationTimeExceeded  The model failed to finish sending the response within the timeout period allowed by Amazon SageMaker AI.  StreamBroken  The Transmission Control Protocol (TCP) connection between the client and the model was reset or closed.
             ServiceUnavailable: The service is currently unavailable.
             ValidationError: There was an error validating your request.
         """
@@ -10976,6 +11642,7 @@ class Endpoint(Base):
             "InferenceId": inference_id,
             "InferenceComponentName": inference_component_name,
             "SessionId": session_id,
+            "PrefixAwareId": prefix_aware_id,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -11009,6 +11676,7 @@ class EndpointConfig(Base):
         vpc_config:
         enable_network_isolation: Indicates whether all model containers deployed to the endpoint are isolated. If they are, no inbound or outbound network calls can be made to or from the model containers.
         metrics_config: The configuration parameters for utilization metrics.
+        tracing_config: The trace capture configuration.
 
     """
 
@@ -11025,6 +11693,7 @@ class EndpointConfig(Base):
     vpc_config: Optional[VpcConfig] = Unassigned()
     enable_network_isolation: Optional[bool] = Unassigned()
     metrics_config: Optional[MetricsConfig] = Unassigned()
+    tracing_config: Optional[TracingConfig] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -11063,6 +11732,10 @@ class EndpointConfig(Base):
                     "security_group_ids": {"type": "array", "items": {"type": "string"}},
                     "subnets": {"type": "array", "items": {"type": "string"}},
                 },
+                "tracing_config": {
+                    "large_payload_delivery_s3_uri": {"type": "string"},
+                    "kms_key_id": {"type": "string"},
+                },
             }
             return create_func(
                 *args,
@@ -11081,7 +11754,7 @@ class EndpointConfig(Base):
         endpoint_config_name: StrPipeVar,
         production_variants: List[ProductionVariant],
         data_capture_config: Optional[DataCaptureConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         kms_key_id: Optional[StrPipeVar] = Unassigned(),
         async_inference_config: Optional[AsyncInferenceConfig] = Unassigned(),
         explainer_config: Optional[ExplainerConfig] = Unassigned(),
@@ -11090,6 +11763,7 @@ class EndpointConfig(Base):
         vpc_config: Optional[VpcConfig] = Unassigned(),
         enable_network_isolation: Optional[bool] = Unassigned(),
         metrics_config: Optional[MetricsConfig] = Unassigned(),
+        tracing_config: Optional[TracingConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["EndpointConfig"]:
@@ -11109,6 +11783,7 @@ class EndpointConfig(Base):
             vpc_config:
             enable_network_isolation: Sets whether all model containers deployed to the endpoint are isolated. If they are, no inbound or outbound network calls can be made to or from the model containers.
             metrics_config: The configuration parameters for utilization metrics.
+            tracing_config: The trace capture configuration.
             session: Boto3 session.
             region: Region name.
 
@@ -11149,6 +11824,7 @@ class EndpointConfig(Base):
             "VpcConfig": vpc_config,
             "EnableNetworkIsolation": enable_network_isolation,
             "MetricsConfig": metrics_config,
+            "TracingConfig": tracing_config,
         }
 
         operation_input_args = Base.populate_chained_attributes(
@@ -11303,8 +11979,6 @@ class EndpointConfig(Base):
         Parameters:
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Descending.
-            next_token: If the result of the previous ListEndpointConfig request was truncated, the response includes a NextToken. To retrieve the next set of endpoint configurations, use the token in the next request.
-            max_results: The maximum number of training jobs to return in the response.
             name_contains: A string in the endpoint configuration name. This filter returns only endpoint configurations whose name contains the specified string.
             creation_time_before: A filter that returns only endpoint configurations created before the specified time (timestamp).
             creation_time_after: A filter that returns only endpoint configurations with a creation time greater than or equal to the specified time (timestamp).
@@ -11404,7 +12078,7 @@ class Experiment(Base):
         experiment_name: StrPipeVar,
         display_name: Optional[StrPipeVar] = Unassigned(),
         description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Experiment"]:
@@ -11652,8 +12326,6 @@ class Experiment(Base):
             created_before: A filter that returns only experiments created before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            next_token: If the previous call to ListExperiments didn't return the full set of experiments, the call returns a token for getting the next set of experiments.
-            max_results: The maximum number of experiments to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -11797,7 +12469,7 @@ class FeatureGroup(Base):
         throughput_config: Optional[ThroughputConfig] = Unassigned(),
         role_arn: Optional[StrPipeVar] = Unassigned(),
         description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["FeatureGroup"]:
@@ -12157,6 +12829,14 @@ class FeatureGroup(Base):
                     current_status = self.feature_group_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="FeatureGroup", reason=self.failure_reason
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(
                             resource_type="FeatureGroup", status=current_status
@@ -12195,8 +12875,6 @@ class FeatureGroup(Base):
             creation_time_before: Use this parameter to search for FeatureGroupss created before a specific date and time.
             sort_order: The order in which feature groups are listed.
             sort_by: The value on which the feature group list is sorted.
-            max_results: The maximum number of results returned by ListFeatureGroups.
-            next_token: A token to resume pagination of ListFeatureGroups results.
             session: Boto3 session.
             region: Region name.
 
@@ -12371,10 +13049,10 @@ class FeatureGroup(Base):
         Updates one or more feature values for an existing record in the specified feature group.
 
         Parameters:
-            record_identifier_value_as_string: The value for the RecordIdentifier that uniquely identifies the record to update, in string format.
-            features: The feature values to write to the record. Only the features included here are written; features that are not listed are preserved. Pass EventTime as a feature in this list. You can update up to 100 features per call.
-            target_stores: A list of stores to which the update is applied. By default, Feature Store applies the update to all of the stores that you're using for the FeatureGroup. A value that resolves to the OfflineStore only is rejected.
-            ttl_duration: Time to live duration, where the record is hard deleted after the expiration time is reached; ExpiresAt = EventTime + TtlDuration. Specifying TtlDuration requires EventTime to be present in Features.
+            record_identifier_value_as_string: The value that uniquely identifies the record in the feature group. This must match the value defined by the feature group's record identifier feature.
+            features: The feature values to write to the record.
+            target_stores: The target stores for the record update. By default, Amazon SageMaker Feature Store updates the record in all stores associated with the FeatureGroup.
+            ttl_duration: The time-to-live (TTL) duration for the record. Amazon SageMaker Feature Store deletes the record when EventTime + TtlDuration elapses. If you omit this parameter, the record's existing TTL setting remains unchanged. For information about HardDelete, see the DeleteRecord operation in the Amazon SageMaker API Reference.
             session: Boto3 session.
             region: Region name.
 
@@ -12905,7 +13583,7 @@ class FlowDefinition(Base):
         human_loop_request_source: Optional[HumanLoopRequestSource] = Unassigned(),
         human_loop_activation_config: Optional[HumanLoopActivationConfig] = Unassigned(),
         human_loop_config: Optional[HumanLoopConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["FlowDefinition"]:
@@ -13236,8 +13914,6 @@ class FlowDefinition(Base):
             creation_time_after: A filter that returns only flow definitions with a creation time greater than or equal to the specified timestamp.
             creation_time_before: A filter that returns only flow definitions that were created before the specified timestamp.
             sort_order: An optional value that specifies whether you want the results sorted in Ascending or Descending order.
-            next_token: A token to resume pagination.
-            max_results: The total number of items to return. If the total number of available items is more than the value specified in MaxResults, then a NextToken will be provided in the output that you can use to resume pagination.
             session: Boto3 session.
             region: Region name.
 
@@ -13297,6 +13973,8 @@ class Hub(Base):
         hub_search_keywords: The searchable keywords for the hub.
         s3_storage_config: The Amazon S3 storage configuration for the hub.
         failure_reason: The failure reason if importing hub content failed.
+        created_by: Information about the user who created the hub.
+        last_modified_by: Information about the user who last modified the hub.
 
     """
 
@@ -13310,6 +13988,8 @@ class Hub(Base):
     failure_reason: Optional[StrPipeVar] = Unassigned()
     creation_time: Optional[datetime.datetime] = Unassigned()
     last_modified_time: Optional[datetime.datetime] = Unassigned()
+    created_by: Optional[UserContext] = Unassigned()
+    last_modified_by: Optional[UserContext] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -13352,7 +14032,7 @@ class Hub(Base):
         hub_display_name: Optional[StrPipeVar] = Unassigned(),
         hub_search_keywords: Optional[List[StrPipeVar]] = Unassigned(),
         s3_storage_config: Optional[HubS3StorageConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Hub"]:
@@ -13703,6 +14383,14 @@ class Hub(Base):
                     current_status = self.hub_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="Hub", reason=self.failure_reason
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(resource_type="Hub", status=current_status)
                 except botocore.exceptions.ClientError as e:
@@ -13739,8 +14427,6 @@ class Hub(Base):
             last_modified_time_after: Only list hubs that were last modified after the time specified.
             sort_by: Sort hubs by either name or creation time.
             sort_order: Sort hubs by ascending or descending order.
-            max_results: The maximum number of hubs to list.
-            next_token: If the response to a previous ListHubs request was truncated, the response includes a NextToken. To retrieve the next set of hubs, use the token in the next request.
             session: Boto3 session.
             region: Region name.
 
@@ -13789,7 +14475,7 @@ class Hub(Base):
         )
 
 
-class HubContent(Base):
+class HubContent(HubContentMixin, Base):
     """
     Class representing resource HubContent
 
@@ -13814,6 +14500,9 @@ class HubContent(Base):
         hub_content_dependencies: The location of any dependencies that the hub content has, such as scripts, model artifacts, datasets, or notebooks.
         failure_reason: The failure reason if importing hub content failed.
         last_modified_time: The last modified time of the hub content.
+        created_by: Information about the user who created the hub content.
+        last_modified_by: Information about the user who last modified the hub content.
+        original_creation_time: The date and time when the hub content was originally created, before any updates or revisions.
 
     """
 
@@ -13837,7 +14526,10 @@ class HubContent(Base):
     failure_reason: Optional[StrPipeVar] = Unassigned()
     creation_time: Optional[datetime.datetime] = Unassigned()
     last_modified_time: Optional[datetime.datetime] = Unassigned()
+    created_by: Optional[UserContext] = Unassigned()
+    last_modified_by: Optional[UserContext] = Unassigned()
     hub_name: Optional[str] = Unassigned()
+    original_creation_time: Optional[datetime.datetime] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -14116,7 +14808,7 @@ class HubContent(Base):
         hub_content_markdown: Optional[StrPipeVar] = Unassigned(),
         support_status: Optional[StrPipeVar] = Unassigned(),
         hub_content_search_keywords: Optional[List[StrPipeVar]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["HubContent"]:
@@ -14216,8 +14908,6 @@ class HubContent(Base):
             creation_time_after: Only list hub content versions that were created after the time specified.
             sort_by: Sort hub content versions by either name or creation time.
             sort_order: Sort hub content versions by ascending or descending order.
-            max_results: The maximum number of hub content versions to list.
-            next_token: If the response to a previous ListHubContentVersions request was truncated, the response includes a NextToken. To retrieve the next set of hub content versions, use the token in the next request.
             session: Boto3 session.
             region: Region name.
 
@@ -14263,6 +14953,7 @@ class HubContent(Base):
             summary_name="HubContentInfo",
             resource_cls=HubContent,
             list_method_kwargs=operation_input_args,
+            extra_init_data={"hub_name": self.hub_name},
         )
 
 
@@ -14399,7 +15090,7 @@ class HubContentReference(Base):
     hub_content_arn: StrPipeVar
     hub_content_name: Optional[Union[StrPipeVar, object]] = Unassigned()
     min_version: Optional[StrPipeVar] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -14425,7 +15116,7 @@ class HubContentReference(Base):
         sage_maker_public_hub_content_arn: StrPipeVar,
         hub_content_name: Optional[Union[StrPipeVar, object]] = Unassigned(),
         min_version: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> Optional["HubContentReference"]:
@@ -14612,7 +15303,7 @@ class HumanTaskUi(Base):
         cls,
         human_task_ui_name: StrPipeVar,
         ui_template: UiTemplate,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["HumanTaskUi"]:
@@ -14925,8 +15616,6 @@ class HumanTaskUi(Base):
             creation_time_after: A filter that returns only human task user interfaces with a creation time greater than or equal to the specified timestamp.
             creation_time_before: A filter that returns only human task user interfaces that were created before the specified timestamp.
             sort_order: An optional value that specifies whether you want the results sorted in Ascending or Descending order.
-            next_token: A token to resume pagination.
-            max_results: The total number of items to return. If the total number of available items is more than the value specified in MaxResults, then a NextToken will be provided in the output that you can use to resume pagination.
             session: Boto3 session.
             region: Region name.
 
@@ -15074,7 +15763,7 @@ class HyperParameterTuningJob(Base):
             List[HyperParameterTrainingJobDefinition]
         ] = Unassigned(),
         warm_start_config: Optional[HyperParameterTuningJobWarmStartConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         autotune: Optional[Autotune] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -15304,6 +15993,7 @@ class HyperParameterTuningJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a HyperParameterTuningJob resource.
@@ -15311,10 +16001,11 @@ class HyperParameterTuningJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -15346,6 +16037,13 @@ class HyperParameterTuningJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="HyperParameterTuningJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="HyperParameterTuningJob",
                             status=current_status,
@@ -15412,6 +16110,14 @@ class HyperParameterTuningJob(Base):
                     current_status = self.hyper_parameter_tuning_job_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="HyperParameterTuningJob", reason=self.failure_reason
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(
                             resource_type="HyperParameterTuningJob", status=current_status
@@ -15444,8 +16150,6 @@ class HyperParameterTuningJob(Base):
         Get all HyperParameterTuningJob resources
 
         Parameters:
-            next_token: If the result of the previous ListHyperParameterTuningJobs request was truncated, the response includes a NextToken. To retrieve the next set of tuning jobs, use the token in the next request.
-            max_results: The maximum number of tuning jobs to return. The default value is 10.
             sort_by: The field to sort results by. The default is Name.
             sort_order: The sort order for results. The default is Ascending.
             name_contains: A string in the tuning job name. This filter returns only tuning jobs whose name contains the specified string.
@@ -15515,8 +16219,6 @@ class HyperParameterTuningJob(Base):
         Gets a list of TrainingJobSummary objects that describe the training jobs that a hyperparameter tuning job launched.
 
         Parameters:
-            next_token: If the result of the previous ListTrainingJobsForHyperParameterTuningJob request was truncated, the response includes a NextToken. To retrieve the next set of training jobs, use the token in the next request.
-            max_results: The maximum number of training jobs to return. The default value is 10.
             status_equals: A filter that returns only training jobs with the specified status.
             sort_by: The field to sort results by. The default is Name. If the value of this field is FinalObjectiveMetricValue, any training jobs that did not return an objective metric are not listed.
             sort_order: The sort order for results. The default is Ascending.
@@ -15628,7 +16330,7 @@ class Image(Base):
         role_arn: StrPipeVar,
         description: Optional[StrPipeVar] = Unassigned(),
         display_name: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Image"]:
@@ -16024,9 +16726,7 @@ class Image(Base):
             creation_time_before: A filter that returns only images created on or before the specified time.
             last_modified_time_after: A filter that returns only images modified on or after the specified time.
             last_modified_time_before: A filter that returns only images modified on or before the specified time.
-            max_results: The maximum number of images to return in the response. The default value is 10.
             name_contains: A filter that returns only images whose name contains the specified string.
-            next_token: If the previous call to ListImages didn't return the full set of images, the call returns a token for getting the next set of images.
             sort_by: The property used to sort results. The default value is CREATION_TIME.
             sort_order: The sort order. The default value is DESCENDING.
             session: Boto3 session.
@@ -16090,8 +16790,6 @@ class Image(Base):
         Parameters:
             alias: The alias of the image version.
             version: The version of the image. If image version is not specified, the aliases of all versions of the image are listed.
-            max_results: The maximum number of aliases to return.
-            next_token: If the previous call to ListAliases didn't return the full set of aliases, the call returns a token for retrieving the next set of aliases.
             session: Boto3 session.
             region: Region name.
 
@@ -16678,7 +17376,7 @@ class InferenceComponent(Base):
         specification: Optional[InferenceComponentSpecification] = Unassigned(),
         specifications: Optional[List[InferenceComponentSpecification]] = Unassigned(),
         runtime_config: Optional[InferenceComponentRuntimeConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["InferenceComponent"]:
@@ -17066,8 +17764,6 @@ class InferenceComponent(Base):
         Parameters:
             sort_by: The field by which to sort the inference components in the response. The default is CreationTime.
             sort_order: The sort order for results. The default is Descending.
-            next_token: A token that you use to get the next set of results following a truncated response. If the response to the previous request was truncated, that response provides the value for this token.
-            max_results: The maximum number of inference components to return in the response. This value defaults to 10.
             name_contains: Filters the results to only those inference components with a name that contains the specified string.
             creation_time_before: Filters the results to only those inference components that were created before the specified time.
             creation_time_after: Filters the results to only those inference components that were created after the specified time.
@@ -17258,7 +17954,7 @@ class InferenceExperiment(Base):
         description: Optional[StrPipeVar] = Unassigned(),
         data_storage_config: Optional[InferenceExperimentDataStorageConfig] = Unassigned(),
         kms_key: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["InferenceExperiment"]:
@@ -17679,8 +18375,6 @@ class InferenceExperiment(Base):
             last_modified_time_before: Selects inference experiments which were last modified before this timestamp.
             sort_by: The column by which to sort the listed inference experiments.
             sort_order: The direction of sorting (ascending or descending).
-            next_token:  The response from the last list when returning a list large enough to need tokening.
-            max_results: The maximum number of results to select.
             session: Boto3 session.
             region: Region name.
 
@@ -17818,7 +18512,7 @@ class InferenceRecommendationsJob(Base):
         job_description: Optional[StrPipeVar] = Unassigned(),
         stopping_conditions: Optional[RecommendationJobStoppingConditions] = Unassigned(),
         output_config: Optional[RecommendationJobOutputConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["InferenceRecommendationsJob"]:
@@ -18013,6 +18707,7 @@ class InferenceRecommendationsJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a InferenceRecommendationsJob resource.
@@ -18020,10 +18715,11 @@ class InferenceRecommendationsJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -18055,6 +18751,13 @@ class InferenceRecommendationsJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="InferenceRecommendationsJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="InferenceRecommendationsJob",
                             status=current_status,
@@ -18167,8 +18870,6 @@ class InferenceRecommendationsJob(Base):
             status_equals: A filter that retrieves only inference recommendations jobs with a specific status.
             sort_by: The parameter by which to sort the results.
             sort_order: The sort order for the results.
-            next_token: If the response to a previous ListInferenceRecommendationsJobsRequest request was truncated, the response includes a NextToken. To retrieve the next set of recommendations, use the token in the next request.
-            max_results: The maximum number of recommendations to return in the response.
             model_name_equals: A filter that returns only jobs that were created for this model.
             model_package_version_arn_equals: A filter that returns only jobs that were created for this versioned model package.
             session: Boto3 session.
@@ -18233,8 +18934,6 @@ class InferenceRecommendationsJob(Base):
 
         Parameters:
             step_type: A filter to return details about the specified type of subtask.  BENCHMARK: Evaluate the performance of your model on different instance types.
-            max_results: The maximum number of results to return.
-            next_token: A token that you can specify to return more results from the list. Specify this field if you have a token that was returned from a previous request.
             session: Boto3 session.
             region: Region name.
 
@@ -18312,7 +19011,7 @@ class Job(Base):
     secondary_status: Optional[StrPipeVar] = Unassigned()
     secondary_status_transitions: Optional[List[JobSecondaryStatusTransition]] = Unassigned()
     failure_reason: Optional[StrPipeVar] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -18353,7 +19052,7 @@ class Job(Base):
         job_category: StrPipeVar,
         job_config_schema_version: StrPipeVar,
         job_config_document: StrPipeVar,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Job"]:
@@ -18585,6 +19284,7 @@ class Job(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a Job resource.
@@ -18592,10 +19292,11 @@ class Job(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -18627,6 +19328,11 @@ class Job(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="Job", status=current_status, reason=self.failure_reason
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="Job", status=current_status, reason=self.failure_reason
                         )
@@ -18691,6 +19397,14 @@ class Job(Base):
                     current_status = self.job_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="Job", reason=self.failure_reason
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(resource_type="Job", status=current_status)
                 except botocore.exceptions.ClientError as e:
@@ -18723,8 +19437,6 @@ class Job(Base):
 
         Parameters:
             job_category: The category of jobs to list.
-            next_token: If the previous response was truncated, this token retrieves the next set of results.
-            max_results: The maximum number of jobs to return in the response. The default value is 50.
             creation_time_after: A filter that returns only jobs created after the specified time.
             creation_time_before: A filter that returns only jobs created before the specified time.
             last_modified_time_after: A filter that returns only jobs modified after the specified time.
@@ -18825,7 +19537,7 @@ class LabelingJob(Base):
     stopping_conditions: Optional[LabelingJobStoppingConditions] = Unassigned()
     labeling_job_algorithms_config: Optional[LabelingJobAlgorithmsConfig] = Unassigned()
     human_task_config: Optional[HumanTaskConfig] = Unassigned()
-    tags: Optional[List[Tag]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
     labeling_job_output: Optional[LabelingJobOutput] = Unassigned()
 
     def get_name(self) -> str:
@@ -18892,7 +19604,7 @@ class LabelingJob(Base):
         label_category_config_s3_uri: Optional[StrPipeVar] = Unassigned(),
         stopping_conditions: Optional[LabelingJobStoppingConditions] = Unassigned(),
         labeling_job_algorithms_config: Optional[LabelingJobAlgorithmsConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["LabelingJob"]:
@@ -19091,6 +19803,7 @@ class LabelingJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a LabelingJob resource.
@@ -19098,10 +19811,11 @@ class LabelingJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -19133,6 +19847,13 @@ class LabelingJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="LabelingJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="LabelingJob",
                             status=current_status,
@@ -19172,8 +19893,6 @@ class LabelingJob(Base):
             creation_time_before: A filter that returns only labeling jobs created before the specified time (timestamp).
             last_modified_time_after: A filter that returns only labeling jobs modified after the specified time (timestamp).
             last_modified_time_before: A filter that returns only labeling jobs modified before the specified time (timestamp).
-            max_results: The maximum number of labeling jobs to return in each page of the response.
-            next_token: If the result of the previous ListLabelingJobs request was truncated, the response includes a NextToken. To retrieve the next set of labeling jobs, use the token in the next request.
             name_contains: A string in the labeling job name. This filter returns only labeling jobs whose name contains the specified string.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
@@ -19224,6 +19943,277 @@ class LabelingJob(Base):
             summary_name="LabelingJobSummary",
             resource_cls=LabelingJob,
             list_method_kwargs=operation_input_args,
+        )
+
+
+class Leaderboard(Base):
+    """
+    Class representing resource Leaderboard
+
+    Attributes:
+        arn:
+        name:
+        type:
+        description:
+        required_metrics:
+        tags:
+        creation_time:
+
+    """
+
+    arn: StrPipeVar
+    name: Optional[StrPipeVar] = Unassigned()
+    type: Optional[StrPipeVar] = Unassigned()
+    description: Optional[StrPipeVar] = Unassigned()
+    required_metrics: Optional[List[LeaderboardRequiredMetric]] = Unassigned()
+    tags: Optional[List[shapes.Tag]] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "leaderboard_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object leaderboard")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def create(
+        cls,
+        name: StrPipeVar,
+        type: StrPipeVar,
+        description: Optional[StrPipeVar] = Unassigned(),
+        required_metrics: Optional[List[LeaderboardRequiredMetric]] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["Leaderboard"]:
+        """
+        Create a Leaderboard resource
+
+        Parameters:
+            name:
+            type:
+            description:
+            required_metrics:
+            client_token:
+            tags:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The Leaderboard resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceAlreadyExists: The resource that you are trying to create already exists. Use a different resource name, or delete the existing resource before retrying.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating leaderboard resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "Name": name,
+            "Type": type,
+            "Description": description,
+            "RequiredMetrics": required_metrics,
+            "ClientToken": client_token,
+            "Tags": tags,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="Leaderboard", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.create_leaderboard(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(arn=response["Arn"], session=session, region=region)
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        arn: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["Leaderboard"]:
+        """
+        Get a Leaderboard resource
+
+        Parameters:
+            arn:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The Leaderboard resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "Arn": arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.get_leaderboard(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "GetLeaderboardResponse")
+        leaderboard = cls(**transformed_response)
+        leaderboard._set_client_context(session=session, region=region)
+        return leaderboard
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+    ) -> Optional["Leaderboard"]:
+        """
+        Refresh a Leaderboard resource
+
+        Returns:
+            The Leaderboard resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "Arn": self.arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.get_leaderboard(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "GetLeaderboardResponse", self)
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+    ) -> None:
+        """
+        Delete a Leaderboard resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "Arn": self.arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_leaderboard(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["Leaderboard"]:
+        """
+        Get all Leaderboard resources.
+
+        Parameters:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed Leaderboard resources.
+
+        """
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_leaderboards",
+            summaries_key="Items",
+            summary_name="LeaderboardSummary",
+            resource_cls=Leaderboard,
         )
 
 
@@ -19376,8 +20366,6 @@ class LineageGroup(Base):
             created_before: A timestamp to filter against lineage groups created before a certain point in time.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             sort_order: The sort order for the results. The default is Ascending.
-            next_token: If the response is truncated, SageMaker returns this token. To retrieve the next set of algorithms, use it in the subsequent request.
-            max_results: The maximum number of endpoints to return in the response. This value defaults to 10.
             session: Boto3 session.
             region: Region name.
 
@@ -19554,7 +20542,7 @@ class MlflowApp(Base):
         weekly_maintenance_window_start: Optional[StrPipeVar] = Unassigned(),
         account_default_status: Optional[StrPipeVar] = Unassigned(),
         default_domain_id_list: Optional[List[StrPipeVar]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["MlflowApp"]:
@@ -19918,6 +20906,12 @@ class MlflowApp(Base):
                     current_status = self.status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(resource_type="MlflowApp", reason="(Unknown)")
+
                     if current_status.lower() == "deleted":
                         logger.info("Resource was deleted.")
                         return
@@ -19960,8 +20954,6 @@ class MlflowApp(Base):
             account_default_status: Filter for MLflow Apps with the specified AccountDefaultStatus.
             sort_by: Filter for MLflow Apps sorting by name, creation time, or creation status.
             sort_order: Change the order of the listed MLflow Apps. By default, MLflow Apps are listed in Descending order by creation time. To change the list order, specify SortOrder to be Ascending.
-            next_token: If the previous response was truncated, use this token in your next request to receive the next set of results.
-            max_results: The maximum number of MLflow Apps to list.
             session: Boto3 session.
             region: Region name.
 
@@ -20101,7 +21093,7 @@ class MlflowTrackingServer(Base):
         mlflow_version: Optional[StrPipeVar] = Unassigned(),
         automatic_model_registration: Optional[bool] = Unassigned(),
         weekly_maintenance_window_start: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         s3_bucket_owner_account_id: Optional[StrPipeVar] = Unassigned(),
         s3_bucket_owner_verification: Optional[bool] = Unassigned(),
         session: Optional[Session] = None,
@@ -20556,6 +21548,14 @@ class MlflowTrackingServer(Base):
                     current_status = self.tracking_server_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="MlflowTrackingServer", reason="(Unknown)"
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(
                             resource_type="MlflowTrackingServer", status=current_status
@@ -20592,8 +21592,6 @@ class MlflowTrackingServer(Base):
             mlflow_version: Filter for tracking servers using the specified MLflow version.
             sort_by: Filter for trackings servers sorting by name, creation time, or creation status.
             sort_order: Change the order of the listed tracking servers. By default, tracking servers are listed in Descending order by creation time. To change the list order, you can specify SortOrder to be Ascending.
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: The maximum number of tracking servers to list.
             session: Boto3 session.
             region: Region name.
 
@@ -20724,7 +21722,7 @@ class Model(Base):
         containers: Optional[List[ContainerDefinition]] = Unassigned(),
         inference_execution_config: Optional[InferenceExecutionConfig] = Unassigned(),
         execution_role_arn: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         vpc_config: Optional[VpcConfig] = Unassigned(),
         enable_network_isolation: Optional[bool] = Unassigned(),
         session: Optional[Session] = None,
@@ -20932,8 +21930,6 @@ class Model(Base):
         Parameters:
             sort_by: Sorts the list of results. The default is CreationTime.
             sort_order: The sort order for results. The default is Descending.
-            next_token: If the response to a previous ListModels request was truncated, the response includes a NextToken. To retrieve the next set of models, use the token in the next request.
-            max_results: The maximum number of models to return in the response.
             name_contains: A string in the model name. This filter returns only models whose name contains the specified string.
             creation_time_before: A filter that returns only models created before the specified time (timestamp).
             creation_time_after: A filter that returns only models with a creation time greater than or equal to the specified time (timestamp).
@@ -20994,8 +21990,6 @@ class Model(Base):
 
         Parameters:
             search_expression: One or more filters that searches for the specified resource or resources in a search. All resource objects that satisfy the expression's condition are included in the search results. Specify the Framework, FrameworkVersion, Domain or Task to filter supported. Filter names and values are case-sensitive.
-            next_token: If the response to a previous ListModelMetadataResponse request was truncated, the response includes a NextToken. To retrieve the next set of model metadata, use the token in the next request.
-            max_results: The maximum number of models to return in the response.
             session: Boto3 session.
             region: Region name.
 
@@ -21134,7 +22128,7 @@ class ModelBiasJobDefinition(Base):
         model_bias_baseline_config: Optional[ModelBiasBaselineConfig] = Unassigned(),
         network_config: Optional[MonitoringNetworkConfig] = Unassigned(),
         stopping_condition: Optional[MonitoringStoppingCondition] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ModelBiasJobDefinition"]:
@@ -21350,8 +22344,6 @@ class ModelBiasJobDefinition(Base):
             endpoint_name: Name of the endpoint to monitor for model bias.
             sort_by: Whether to sort results by the Name or CreationTime field. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: The token returned if the response is truncated. To retrieve the next set of job executions, use it in the next request.
-            max_results: The maximum number of model bias jobs to return in the response. The default value is 10.
             name_contains: Filter for model bias jobs whose name contains a specified string.
             creation_time_before: A filter that returns only model bias jobs created before a specified time.
             creation_time_after: A filter that returns only model bias jobs created after a specified time.
@@ -21475,7 +22467,7 @@ class ModelCard(Base):
         content: StrPipeVar,
         model_card_status: StrPipeVar,
         security_config: Optional[ModelCardSecurityConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ModelCard"]:
@@ -21789,10 +22781,8 @@ class ModelCard(Base):
         Parameters:
             creation_time_after: Only list model cards that were created after the time specified.
             creation_time_before: Only list model cards that were created before the time specified.
-            max_results: The maximum number of model cards to list.
             name_contains: Only list model cards with names that contain the specified string.
             model_card_status: Only list model cards with the specified approval status.
-            next_token: If the response to a previous ListModelCards request was truncated, the response includes a NextToken. To retrieve the next set of model cards, use the token in the next request.
             sort_by: Sort model cards by either name or creation time. Sorts by creation time by default.
             sort_order: Sort model cards by ascending or descending order.
             session: Boto3 session.
@@ -21857,8 +22847,6 @@ class ModelCard(Base):
         Parameters:
             creation_time_after: Only list model card versions that were created after the time specified.
             creation_time_before: Only list model card versions that were created before the time specified.
-            max_results: The maximum number of model card versions to list.
-            next_token: If the response to a previous ListModelCardVersions request was truncated, the response includes a NextToken. To retrieve the next set of model card versions, use the token in the next request.
             sort_by: Sort listed model card versions by version. Sorts by version by default.
             sort_order: Sort model card versions by ascending or descending order.
             session: Boto3 session.
@@ -22136,6 +23124,7 @@ class ModelCardExportJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a ModelCardExportJob resource.
@@ -22143,10 +23132,11 @@ class ModelCardExportJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -22178,6 +23168,13 @@ class ModelCardExportJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="ModelCardExportJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="ModelCardExportJob",
                             status=current_status,
@@ -22221,8 +23218,6 @@ class ModelCardExportJob(Base):
             status_equals: Only list model card export jobs with the specified status.
             sort_by: Sort model card export jobs by either name or creation time. Sorts by creation time by default.
             sort_order: Sort model card export jobs by ascending or descending order.
-            next_token: If the response to a previous ListModelCardExportJobs request was truncated, the response includes a NextToken. To retrieve the next set of model card export jobs, use the token in the next request.
-            max_results: The maximum number of model card export jobs to list.
             session: Boto3 session.
             region: Region name.
 
@@ -22374,7 +23369,7 @@ class ModelExplainabilityJobDefinition(Base):
         ] = Unassigned(),
         network_config: Optional[MonitoringNetworkConfig] = Unassigned(),
         stopping_condition: Optional[MonitoringStoppingCondition] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ModelExplainabilityJobDefinition"]:
@@ -22593,8 +23588,6 @@ class ModelExplainabilityJobDefinition(Base):
             endpoint_name: Name of the endpoint to monitor for model explainability.
             sort_by: Whether to sort results by the Name or CreationTime field. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: The token returned if the response is truncated. To retrieve the next set of job executions, use it in the next request.
-            max_results: The maximum number of jobs to return in the response. The default value is 10.
             name_contains: Filter for model explainability jobs whose name contains a specified string.
             creation_time_before: A filter that returns only model explainability jobs created before a specified time.
             creation_time_after: A filter that returns only model explainability jobs created after a specified time.
@@ -22645,6 +23638,629 @@ class ModelExplainabilityJobDefinition(Base):
             summary_name="MonitoringJobDefinitionSummary",
             resource_cls=ModelExplainabilityJobDefinition,
             custom_key_mapping=custom_key_mapping,
+            list_method_kwargs=operation_input_args,
+        )
+
+
+class ModelMonitorConfig(Base):
+    """
+    Class representing resource ModelMonitorConfig
+
+    Attributes:
+        model_monitor_config_arn:
+        model_monitor_config_name:
+        monitoring_source:
+        evaluation_config:
+        schedule_config:
+        status:
+        role_arn:
+        created_at:
+        updated_at:
+        status_reason: Why the configuration is in the Failed or DeleteFailed status.
+        version: The version of the configuration, incremented on each update, so evaluation results can be attributed to the version that produced them.
+
+    """
+
+    model_monitor_config_arn: StrPipeVar
+    model_monitor_config_name: Optional[StrPipeVar] = Unassigned()
+    monitoring_source: Optional[MonitoringSource] = Unassigned()
+    evaluation_config: Optional[EvaluationConfig] = Unassigned()
+    schedule_config: Optional[ModelMonitorScheduleConfig] = Unassigned()
+    status: Optional[StrPipeVar] = Unassigned()
+    status_reason: Optional[StrPipeVar] = Unassigned()
+    version: Optional[int] = Unassigned()
+    role_arn: Optional[StrPipeVar] = Unassigned()
+    created_at: Optional[datetime.datetime] = Unassigned()
+    updated_at: Optional[datetime.datetime] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "model_monitor_config_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object model_monitor_config")
+        return None
+
+    def populate_inputs_decorator(create_func):
+        @functools.wraps(create_func)
+        def wrapper(*args, **kwargs):
+            config_schema_for_resource = {"role_arn": {"type": "string"}}
+            return create_func(
+                *args,
+                **Base.get_updated_kwargs_with_configured_attributes(
+                    config_schema_for_resource, "ModelMonitorConfig", **kwargs
+                ),
+            )
+
+        return wrapper
+
+    @classmethod
+    @populate_inputs_decorator
+    @Base.add_validate_call
+    def create(
+        cls,
+        model_monitor_config_name: StrPipeVar,
+        monitoring_source: MonitoringSource,
+        evaluation_config: EvaluationConfig,
+        schedule_config: ModelMonitorScheduleConfig,
+        role_arn: StrPipeVar,
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["ModelMonitorConfig"]:
+        """
+        Create a ModelMonitorConfig resource
+
+        Parameters:
+            model_monitor_config_name:
+            monitoring_source:
+            evaluation_config:
+            schedule_config:
+            role_arn:
+            tags:
+            client_token:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The ModelMonitorConfig resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceInUse: Resource being accessed is in use.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ResourceNotFound: Resource being access is not found.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating model_monitor_config resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "ModelMonitorConfigName": model_monitor_config_name,
+            "MonitoringSource": monitoring_source,
+            "EvaluationConfig": evaluation_config,
+            "ScheduleConfig": schedule_config,
+            "RoleArn": role_arn,
+            "Tags": tags,
+            "ClientToken": client_token,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="ModelMonitorConfig", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.create_model_monitor_config(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(
+            model_monitor_config_name_or_arn=response["ModelMonitorConfigArn"],
+            session=session,
+            region=region,
+        )
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        model_monitor_config_name_or_arn: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["ModelMonitorConfig"]:
+        """
+        Get a ModelMonitorConfig resource
+
+        Parameters:
+            model_monitor_config_name_or_arn:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The ModelMonitorConfig resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": model_monitor_config_name_or_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.get_model_monitor_config(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "GetModelMonitorConfigResponse")
+        model_monitor_config = cls(**transformed_response)
+        model_monitor_config._set_client_context(session=session, region=region)
+        return model_monitor_config
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+    ) -> Optional["ModelMonitorConfig"]:
+        """
+        Refresh a ModelMonitorConfig resource
+
+        Returns:
+            The ModelMonitorConfig resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": self.model_monitor_config_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.get_model_monitor_config(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "GetModelMonitorConfigResponse", self)
+        return self
+
+    @populate_inputs_decorator
+    @Base.add_validate_call
+    def update(
+        self,
+        evaluation_config: Optional[EvaluationConfig] = Unassigned(),
+        schedule_config: Optional[ModelMonitorScheduleConfig] = Unassigned(),
+        role_arn: Optional[StrPipeVar] = Unassigned(),
+        enabled: Optional[bool] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+    ) -> Optional["ModelMonitorConfig"]:
+        """
+        Update a ModelMonitorConfig resource
+
+        Parameters:
+            enabled: Pauses or resumes the configuration. true resumes it: the status becomes Active and the schedule fires on its cadence. false pauses it: the status becomes Inactive and the schedule is kept but does not fire. Omit to leave enablement unchanged. Only a configuration in the Active or Inactive status can be toggled; otherwise the call fails with ConflictException.
+            client_token:
+
+        Returns:
+            The ModelMonitorConfig resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        logger.info("Updating model_monitor_config resource.")
+        client = self._get_client()
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": self.model_monitor_config_arn,
+            "EvaluationConfig": evaluation_config,
+            "ScheduleConfig": schedule_config,
+            "RoleArn": role_arn,
+            "Enabled": enabled,
+            "ClientToken": client_token,
+        }
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.update_model_monitor_config(**operation_input_args)
+        logger.debug(f"Response: {response}")
+        self.refresh()
+
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+    ) -> None:
+        """
+        Delete a ModelMonitorConfig resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": self.model_monitor_config_arn,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_model_monitor_config(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @Base.add_validate_call
+    def wait_for_status(
+        self,
+        target_status: Literal[
+            "Creating", "Active", "Inactive", "Updating", "Deleting", "Failed", "DeleteFailed"
+        ],
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a ModelMonitorConfig resource to reach certain status.
+
+        Parameters:
+            target_status: The status to wait for.
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            FailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task(
+            f"Waiting for ModelMonitorConfig to reach [bold]{target_status} status..."
+        )
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            ),
+            transient=True,
+        ):
+            while True:
+                self.refresh()
+                current_status = self.status
+                status.update(f"Current status: [bold]{current_status}")
+
+                if target_status == current_status:
+                    logger.info(f"Final Resource Status: [bold]{current_status}")
+                    return
+
+                if "failed" in current_status.lower():
+                    raise FailedStatusError(
+                        resource_type="ModelMonitorConfig",
+                        status=current_status,
+                        reason=self.status_reason,
+                    )
+
+                if timeout is not None and time.time() - start_time >= timeout:
+                    raise TimeoutExceededError(
+                        resource_type="ModelMonitorConfig", status=current_status
+                    )
+                time.sleep(poll)
+
+    @Base.add_validate_call
+    def wait_for_delete(
+        self,
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a ModelMonitorConfig resource to be deleted.
+
+        Parameters:
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            DeleteFailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task("Waiting for ModelMonitorConfig to be deleted...")
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            )
+        ):
+            while True:
+                try:
+                    self.refresh()
+                    current_status = self.status
+                    status.update(f"Current status: [bold]{current_status}")
+
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="ModelMonitorConfig", reason=self.status_reason
+                        )
+
+                    if timeout is not None and time.time() - start_time >= timeout:
+                        raise TimeoutExceededError(
+                            resource_type="ModelMonitorConfig", status=current_status
+                        )
+                except botocore.exceptions.ClientError as e:
+                    error_code = e.response["Error"]["Code"]
+
+                    if "ResourceNotFound" in error_code or "ValidationException" in error_code:
+                        logger.info("Resource was not found. It may have been deleted.")
+                        return
+                    raise e
+                time.sleep(poll)
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        target_type: StrPipeVar,
+        target_name: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["ModelMonitorConfig"]:
+        """
+        Get all ModelMonitorConfig resources
+
+        Parameters:
+            target_type:
+            target_name:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed ModelMonitorConfig resources.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+        """
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "TargetType": target_type,
+            "TargetName": target_name,
+        }
+
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_model_monitor_configs",
+            summaries_key="ModelMonitorConfigSummaries",
+            summary_name="ModelMonitorConfigSummary",
+            resource_cls=ModelMonitorConfig,
+            list_method_kwargs=operation_input_args,
+        )
+
+    @Base.add_validate_call
+    def get_execution(
+        self,
+        scheduled_at: datetime.datetime,
+        session: Optional[Session] = None,
+        region: Optional[str] = None,
+    ) -> Optional[GetModelMonitorExecutionResponse]:
+        """
+        Describe one evaluation run of a model monitor configuration, identified by the configuration name or ARN and the run's scheduled time.
+
+        Parameters:
+            scheduled_at:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            GetModelMonitorExecutionResponse
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": self.model_monitor_config_arn,
+            "ScheduledAt": scheduled_at,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client(service_name="sagemaker", session=session, region=region)
+
+        logger.debug(f"Calling get_model_monitor_execution API")
+        response = client.get_model_monitor_execution(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        transformed_response = transform(response, "GetModelMonitorExecutionResponse")
+        return GetModelMonitorExecutionResponse(**transformed_response)
+
+    @Base.add_validate_call
+    def get_all_executions(
+        self,
+        status_equals: Optional[StrPipeVar] = Unassigned(),
+        scheduled_after: Optional[datetime.datetime] = Unassigned(),
+        scheduled_before: Optional[datetime.datetime] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[str] = None,
+    ) -> ResourceIterator[ModelMonitorExecutionSummary]:
+        """
+        List the evaluation runs of a model monitor configuration, newest first.
+
+        Parameters:
+            status_equals:
+            scheduled_after:
+            scheduled_before:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed ModelMonitorExecutionSummary.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+        """
+
+        operation_input_args = {
+            "ModelMonitorConfigNameOrArn": self.model_monitor_config_arn,
+            "StatusEquals": status_equals,
+            "ScheduledAfter": scheduled_after,
+            "ScheduledBefore": scheduled_before,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client(service_name="sagemaker", session=session, region=region)
+
+        return ResourceIterator(
+            client=client,
+            session=session or self._session,
+            region=region or self._region,
+            list_method="list_model_monitor_executions",
+            summaries_key="ModelMonitorExecutionSummaries",
+            summary_name="ModelMonitorExecutionSummary",
+            resource_cls=ModelMonitorExecutionSummary,
             list_method_kwargs=operation_input_args,
         )
 
@@ -22804,7 +24420,7 @@ class ModelPackage(Base):
         validation_specification: Optional[ModelPackageValidationSpecification] = Unassigned(),
         source_algorithm_specification: Optional[SourceAlgorithmSpecification] = Unassigned(),
         certify_for_marketplace: Optional[bool] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         model_approval_status: Optional[StrPipeVar] = Unassigned(),
         metadata_properties: Optional[MetadataProperties] = Unassigned(),
         model_metrics: Optional[ModelMetrics] = Unassigned(),
@@ -23268,12 +24884,10 @@ class ModelPackage(Base):
         Parameters:
             creation_time_after: A filter that returns only model packages created after the specified time (timestamp).
             creation_time_before: A filter that returns only model packages created before the specified time (timestamp).
-            max_results: The maximum number of model packages to return in the response.
             name_contains: A string in the model package name. This filter returns only model packages whose name contains the specified string.
             model_approval_status: A filter that returns only the model packages with the specified approval status.
             model_package_group_name: A filter that returns only model versions that belong to the specified model group.
             model_package_type: A filter that returns only the model packages of the specified type. This can be one of the following values.    UNVERSIONED - List only unversioined models. This is the default value if no ModelPackageType is specified.    VERSIONED - List only versioned models.    BOTH - List both versioned and unversioned models.
-            next_token: If the response to a previous ListModelPackages request was truncated, the response includes a NextToken. To retrieve the next set of model packages, use the token in the next request.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             sort_order: The sort order for the results. The default is Ascending.
             session: Boto3 session.
@@ -23416,7 +25030,7 @@ class ModelPackageGroup(Base):
         cls,
         model_package_group_name: StrPipeVar,
         model_package_group_description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         managed_configuration: Optional[ManagedConfiguration] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -23710,6 +25324,14 @@ class ModelPackageGroup(Base):
                     current_status = self.model_package_group_status
                     status.update(f"Current status: [bold]{current_status}")
 
+                    if (
+                        "delete_failed" in current_status.lower()
+                        or "deletefailed" in current_status.lower()
+                    ):
+                        raise DeleteFailedStatusError(
+                            resource_type="ModelPackageGroup", reason="(Unknown)"
+                        )
+
                     if timeout is not None and time.time() - start_time >= timeout:
                         raise TimeoutExceededError(
                             resource_type="ModelPackageGroup", status=current_status
@@ -23742,9 +25364,7 @@ class ModelPackageGroup(Base):
         Parameters:
             creation_time_after: A filter that returns only model groups created after the specified time.
             creation_time_before: A filter that returns only model groups created before the specified time.
-            max_results: The maximum number of results to return in the response.
             name_contains: A string in the model group name. This filter returns only model groups whose name contains the specified string.
-            next_token: If the result of the previous ListModelPackageGroups request was truncated, the response includes a NextToken. To retrieve the next set of model groups, use the token in the next request.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
             cross_account_filter_option: A filter that returns either model groups shared with you or model groups in your own account. When the value is CrossAccount, the results show the resources made discoverable to you from other accounts. When the value is SameAccount or null, the results show resources from your account. The default is SameAccount.
@@ -24017,7 +25637,7 @@ class ModelQualityJobDefinition(Base):
         model_quality_baseline_config: Optional[ModelQualityBaselineConfig] = Unassigned(),
         network_config: Optional[MonitoringNetworkConfig] = Unassigned(),
         stopping_condition: Optional[MonitoringStoppingCondition] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["ModelQualityJobDefinition"]:
@@ -24233,8 +25853,6 @@ class ModelQualityJobDefinition(Base):
             endpoint_name: A filter that returns only model quality monitoring job definitions that are associated with the specified endpoint.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: If the result of the previous ListModelQualityJobDefinitions request was truncated, the response includes a NextToken. To retrieve the next set of model quality monitoring job definitions, use the token in the next request.
-            max_results: The maximum number of results to return in a call to ListModelQualityJobDefinitions.
             name_contains: A string in the transform job name. This filter returns only model quality monitoring job definitions whose name contains the specified string.
             creation_time_before: A filter that returns only model quality monitoring job definitions created before the specified time.
             creation_time_after: A filter that returns only model quality monitoring job definitions created after the specified time.
@@ -24392,8 +26010,6 @@ class MonitoringAlert(Base):
 
         Parameters:
             monitoring_schedule_name: The name of a monitoring schedule.
-            next_token: If the result of the previous ListMonitoringAlerts request was truncated, the response includes a NextToken. To retrieve the next set of alerts in the history, use the token in the next request.
-            max_results: The maximum number of results to display. The default is 100.
             session: Boto3 session.
             region: Region name.
 
@@ -24579,8 +26195,6 @@ class MonitoringExecution(Base):
             endpoint_name: Name of a specific endpoint to fetch jobs for.
             sort_by: Whether to sort the results by the Status, CreationTime, or ScheduledTime field. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: The token returned if the response is truncated. To retrieve the next set of job executions, use it in the next request.
-            max_results: The maximum number of jobs to return in the response. The default value is 10.
             scheduled_time_before: Filter for jobs scheduled before a specified time.
             scheduled_time_after: Filter for jobs scheduled after a specified time.
             creation_time_before: A filter that returns only jobs created before a specified time.
@@ -24732,7 +26346,7 @@ class MonitoringSchedule(Base):
         cls,
         monitoring_schedule_name: StrPipeVar,
         monitoring_schedule_config: MonitoringScheduleConfig,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["MonitoringSchedule"]:
@@ -25118,8 +26732,6 @@ class MonitoringSchedule(Base):
             endpoint_name: Name of a specific endpoint to fetch schedules for.
             sort_by: Whether to sort the results by the Status, CreationTime, or ScheduledTime field. The default is CreationTime.
             sort_order: Whether to sort the results in Ascending or Descending order. The default is Descending.
-            next_token: The token returned if the response is truncated. To retrieve the next set of job executions, use it in the next request.
-            max_results: The maximum number of jobs to return in the response. The default value is 10.
             name_contains: Filter for monitoring schedules whose name contains a specified string.
             creation_time_before: A filter that returns only monitoring schedules created before a specified time.
             creation_time_after: A filter that returns only monitoring schedules created after a specified time.
@@ -25283,7 +26895,7 @@ class NotebookInstance(Base):
         security_group_ids: Optional[List[StrPipeVar]] = Unassigned(),
         ip_address_type: Optional[StrPipeVar] = Unassigned(),
         kms_key_id: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         lifecycle_config_name: Optional[StrPipeVar] = Unassigned(),
         direct_internet_access: Optional[StrPipeVar] = Unassigned(),
         volume_size_in_gb: Optional[int] = Unassigned(),
@@ -25807,8 +27419,6 @@ class NotebookInstance(Base):
         Get all NotebookInstance resources
 
         Parameters:
-            next_token:  If the previous call to the ListNotebookInstances is truncated, the response includes a NextToken. You can use this token in your subsequent ListNotebookInstances request to fetch the next set of notebook instances.   You might specify a filter or a sort order in your request. When response is truncated, you must use the same values for the filer and sort order in the next request.
-            max_results: The maximum number of notebook instances to return.
             sort_by: The field to sort results by. The default is Name.
             sort_order: The sort order for results.
             name_contains: A string in the notebook instances' name. This filter returns only notebook instances whose name contains the specified string.
@@ -25916,7 +27526,7 @@ class NotebookInstanceLifecycleConfig(Base):
         notebook_instance_lifecycle_config_name: StrPipeVar,
         on_create: Optional[List[NotebookInstanceLifecycleHook]] = Unassigned(),
         on_start: Optional[List[NotebookInstanceLifecycleHook]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["NotebookInstanceLifecycleConfig"]:
@@ -26164,8 +27774,6 @@ class NotebookInstanceLifecycleConfig(Base):
         Get all NotebookInstanceLifecycleConfig resources
 
         Parameters:
-            next_token: If the result of a ListNotebookInstanceLifecycleConfigs request was truncated, the response includes a NextToken. To get the next set of lifecycle configurations, use the token in the next request.
-            max_results: The maximum number of lifecycle configurations to return in the response.
             sort_by: Sorts the list of results. The default is CreationTime.
             sort_order: The sort order for results.
             name_contains: A string in the lifecycle configuration name. This filter returns only lifecycle configurations whose name contains the specified string.
@@ -26322,7 +27930,7 @@ class OptimizationJob(Base):
         stopping_condition: StoppingCondition,
         max_instance_count: Optional[int] = Unassigned(),
         optimization_environment: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         vpc_config: Optional[OptimizationVpcConfig] = Unassigned(),
         training_plan_arns: Optional[List[StrPipeVar]] = Unassigned(),
         session: Optional[Session] = None,
@@ -26560,6 +28168,7 @@ class OptimizationJob(Base):
         self,
         poll: int = 5,
         timeout: Optional[int] = None,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a OptimizationJob resource.
@@ -26567,10 +28176,11 @@ class OptimizationJob(Base):
         Parameters:
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -26608,6 +28218,13 @@ class OptimizationJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="OptimizationJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -26638,8 +28255,6 @@ class OptimizationJob(Base):
         Get all OptimizationJob resources
 
         Parameters:
-            next_token: A token that you use to get the next set of results following a truncated response. If the response to the previous request was truncated, that response provides the value for this token.
-            max_results: The maximum number of optimization jobs to return in the response. The default is 50.
             creation_time_after: Filters the results to only those optimization jobs that were created after the specified time.
             creation_time_before: Filters the results to only those optimization jobs that were created before the specified time.
             last_modified_time_after: Filters the results to only those optimization jobs that were updated after the specified time.
@@ -26797,7 +28412,7 @@ class PartnerApp(Base):
         enable_iam_session_based_identity: Optional[bool] = Unassigned(),
         enable_auto_minor_version_upgrade: Optional[bool] = Unassigned(),
         client_token: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["PartnerApp"]:
@@ -26984,7 +28599,7 @@ class PartnerApp(Base):
         enable_auto_minor_version_upgrade: Optional[bool] = Unassigned(),
         app_version: Optional[StrPipeVar] = Unassigned(),
         client_token: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
     ) -> Optional["PartnerApp"]:
         """
         Update a PartnerApp resource
@@ -27346,6 +28961,7 @@ class Pipeline(Base):
         parallelism_configuration: Lists the parallelism configuration applied to the pipeline.
         pipeline_version_display_name: The display name of the pipeline version.
         pipeline_version_description: The description of the pipeline version.
+        pipeline_version_aliases: The aliases assigned to the pipeline version.
 
     """
 
@@ -27364,6 +28980,7 @@ class Pipeline(Base):
     parallelism_configuration: Optional[ParallelismConfiguration] = Unassigned()
     pipeline_version_display_name: Optional[StrPipeVar] = Unassigned()
     pipeline_version_description: Optional[StrPipeVar] = Unassigned()
+    pipeline_version_aliases: Optional[List[StrPipeVar]] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -27406,8 +29023,9 @@ class Pipeline(Base):
         pipeline_definition: Optional[StrPipeVar] = Unassigned(),
         pipeline_definition_s3_location: Optional[PipelineDefinitionS3Location] = Unassigned(),
         pipeline_description: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         parallelism_configuration: Optional[ParallelismConfiguration] = Unassigned(),
+        pipeline_version_aliases: Optional[List[StrPipeVar]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Pipeline"]:
@@ -27424,6 +29042,7 @@ class Pipeline(Base):
             pipeline_description: A description of the pipeline.
             tags: A list of tags to apply to the created pipeline.
             parallelism_configuration: This is the configuration that controls the parallelism of the pipeline. If specified, it applies to all runs of this pipeline by default.
+            pipeline_version_aliases: The aliases to assign to the first version of the pipeline. You can use an alias instead of a pipeline version ID to start an execution, describe the pipeline, or list its executions. Each alias can contain 1-128 letters, numbers, periods (.), hyphens (-), and underscores (_), and can't consist of numbers only. An alias must be unique within the pipeline, and a version can have up to 10 aliases.
             session: Boto3 session.
             region: Region name.
 
@@ -27463,6 +29082,7 @@ class Pipeline(Base):
             "RoleArn": role_arn,
             "Tags": tags,
             "ParallelismConfiguration": parallelism_configuration,
+            "PipelineVersionAliases": pipeline_version_aliases,
         }
 
         operation_input_args = Base.populate_chained_attributes(
@@ -27486,6 +29106,7 @@ class Pipeline(Base):
         cls,
         pipeline_name: StrPipeVar,
         pipeline_version_id: Optional[int] = Unassigned(),
+        pipeline_version_alias: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Pipeline"]:
@@ -27494,7 +29115,8 @@ class Pipeline(Base):
 
         Parameters:
             pipeline_name: The name or Amazon Resource Name (ARN) of the pipeline to describe.
-            pipeline_version_id: The ID of the pipeline version to describe.
+            pipeline_version_id: The ID of the pipeline version to describe. You can't specify this with PipelineVersionAlias.
+            pipeline_version_alias: The alias of the pipeline version to describe. You can't specify this with PipelineVersionId. If no version of the pipeline has this alias, the request fails with a ResourceNotFound error. If you specify neither, SageMaker describes the latest version of the pipeline.
             session: Boto3 session.
             region: Region name.
 
@@ -27517,6 +29139,7 @@ class Pipeline(Base):
         operation_input_args = {
             "PipelineName": pipeline_name,
             "PipelineVersionId": pipeline_version_id,
+            "PipelineVersionAlias": pipeline_version_alias,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -27539,6 +29162,7 @@ class Pipeline(Base):
     def refresh(
         self,
         pipeline_version_id: Optional[int] = Unassigned(),
+        pipeline_version_alias: Optional[StrPipeVar] = Unassigned(),
     ) -> Optional["Pipeline"]:
         """
         Refresh a Pipeline resource
@@ -27560,8 +29184,13 @@ class Pipeline(Base):
         """
 
         operation_input_args = {
-            "PipelineName": self.pipeline_name,
+            "PipelineName": (
+                self.pipeline_arn
+                if not isinstance(self.pipeline_arn, Unassigned)
+                else self.pipeline_name
+            ),
             "PipelineVersionId": pipeline_version_id,
+            "PipelineVersionAlias": pipeline_version_alias,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -27584,6 +29213,7 @@ class Pipeline(Base):
         pipeline_description: Optional[StrPipeVar] = Unassigned(),
         role_arn: Optional[StrPipeVar] = Unassigned(),
         parallelism_configuration: Optional[ParallelismConfiguration] = Unassigned(),
+        pipeline_version_aliases: Optional[List[StrPipeVar]] = Unassigned(),
     ) -> Optional["Pipeline"]:
         """
         Update a Pipeline resource
@@ -27619,6 +29249,7 @@ class Pipeline(Base):
             "PipelineDescription": pipeline_description,
             "RoleArn": role_arn,
             "ParallelismConfiguration": parallelism_configuration,
+            "PipelineVersionAliases": pipeline_version_aliases,
         }
         logger.debug(f"Input request: {operation_input_args}")
         # serialize the input request
@@ -27789,6 +29420,7 @@ class Pipeline(Base):
         created_before: Optional[datetime.datetime] = Unassigned(),
         sort_by: Optional[StrPipeVar] = Unassigned(),
         sort_order: Optional[StrPipeVar] = Unassigned(),
+        managed_by: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> ResourceIterator["Pipeline"]:
@@ -27801,8 +29433,7 @@ class Pipeline(Base):
             created_before: A filter that returns the pipelines that were created before a specified time.
             sort_by: The field by which to sort results. The default is CreatedTime.
             sort_order: The sort order for results.
-            next_token: If the result of the previous ListPipelines request was truncated, the response includes a NextToken. To retrieve the next set of pipelines, use the token in the next request.
-            max_results: The maximum number of pipelines to return in the response.
+            managed_by: Filters the pipelines by who manages them. Specify AWS to return pipelines that Amazon Web Services manages, or CUSTOMER to return pipelines that you created. If you don't specify a value, the response includes both.
             session: Boto3 session.
             region: Region name.
 
@@ -27831,6 +29462,7 @@ class Pipeline(Base):
             "CreatedBefore": created_before,
             "SortBy": sort_by,
             "SortOrder": sort_order,
+            "ManagedBy": managed_by,
         }
 
         # serialize the input request
@@ -27869,6 +29501,8 @@ class PipelineExecution(Base):
         selective_execution_config: The selective execution configuration applied to the pipeline run.
         pipeline_version_id: The ID of the pipeline version.
         m_lflow_config:  The MLflow configuration of the pipeline execution.
+        pipeline_version_aliases: The aliases currently assigned to the pipeline version that the execution ran.
+        role_arn: The Amazon Resource Name (ARN) of the IAM role that the execution uses. SageMaker returns this value only for executions of pipelines that Amazon Web Services manages.
 
     """
 
@@ -27887,6 +29521,8 @@ class PipelineExecution(Base):
     selective_execution_config: Optional[SelectiveExecutionConfig] = Unassigned()
     pipeline_version_id: Optional[int] = Unassigned()
     m_lflow_config: Optional[MLflowConfiguration] = Unassigned()
+    pipeline_version_aliases: Optional[List[StrPipeVar]] = Unassigned()
+    role_arn: Optional[StrPipeVar] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -28048,6 +29684,7 @@ class PipelineExecution(Base):
         client_request_token: StrPipeVar,
         pipeline_parameters: Optional[List[Parameter]] = Unassigned(),
         mlflow_experiment_name: Optional[StrPipeVar] = Unassigned(),
+        pipeline_version_alias: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> None:
@@ -28083,6 +29720,8 @@ class PipelineExecution(Base):
             "SelectiveExecutionConfig": self.selective_execution_config,
             "PipelineVersionId": self.pipeline_version_id,
             "MlflowExperimentName": mlflow_experiment_name,
+            "PipelineVersionAlias": pipeline_version_alias,
+            "RoleArn": self.role_arn,
         }
         # serialize the input request
         operation_input_args = serialize(operation_input_args)
@@ -28130,7 +29769,9 @@ class PipelineExecution(Base):
     @Base.add_validate_call
     def wait_for_status(
         self,
-        target_status: Literal["Executing", "Stopping", "Stopped", "Failed", "Succeeded"],
+        target_status: Literal[
+            "Executing", "Stopping", "Stopped", "Failed", "Succeeded", "CompletedWithFailures"
+        ],
         poll: int = 5,
         timeout: Optional[int] = None,
     ) -> None:
@@ -28196,6 +29837,7 @@ class PipelineExecution(Base):
         created_before: Optional[datetime.datetime] = Unassigned(),
         sort_by: Optional[StrPipeVar] = Unassigned(),
         sort_order: Optional[StrPipeVar] = Unassigned(),
+        pipeline_version_alias: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> ResourceIterator["PipelineExecution"]:
@@ -28208,8 +29850,7 @@ class PipelineExecution(Base):
             created_before: A filter that returns the pipeline executions that were created before a specified time.
             sort_by: The field by which to sort results. The default is CreatedTime.
             sort_order: The sort order for results.
-            next_token: If the result of the previous ListPipelineExecutions request was truncated, the response includes a NextToken. To retrieve the next set of pipeline executions, use the token in the next request.
-            max_results: The maximum number of pipeline executions to return in the response.
+            pipeline_version_alias: The alias of a pipeline version. The response includes only the executions of the version that has this alias when you make the request. If no version of the pipeline has this alias, the request fails with a ResourceNotFound error.
             session: Boto3 session.
             region: Region name.
 
@@ -28239,6 +29880,7 @@ class PipelineExecution(Base):
             "CreatedBefore": created_before,
             "SortBy": sort_by,
             "SortOrder": sort_order,
+            "PipelineVersionAlias": pipeline_version_alias,
         }
 
         # serialize the input request
@@ -28312,8 +29954,6 @@ class PipelineExecution(Base):
         Gets a list of PipeLineExecutionStep objects.
 
         Parameters:
-            next_token: If the result of the previous ListPipelineExecutionSteps request was truncated, the response includes a NextToken. To retrieve the next set of pipeline execution steps, use the token in the next request.
-            max_results: The maximum number of pipeline execution steps to return in the response.
             sort_order: The field by which to sort results. The default is CreatedTime.
             session: Boto3 session.
             region: Region name.
@@ -28365,8 +30005,6 @@ class PipelineExecution(Base):
         Gets a list of parameters for a pipeline execution.
 
         Parameters:
-            next_token: If the result of the previous ListPipelineParametersForExecution request was truncated, the response includes a NextToken. To retrieve the next set of parameters, use the token in the next request.
-            max_results: The maximum number of parameters to return in the response.
             session: Boto3 session.
             region: Region name.
 
@@ -29035,7 +30673,7 @@ class ProcessingJob(Base):
         stopping_condition: Optional[ProcessingStoppingCondition] = Unassigned(),
         environment: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
         network_config: Optional[NetworkConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         experiment_config: Optional[ExperimentConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -29273,6 +30911,7 @@ class ProcessingJob(Base):
         poll: int = 5,
         timeout: Optional[int] = None,
         logs: Optional[bool] = False,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a ProcessingJob resource.
@@ -29281,10 +30920,11 @@ class ProcessingJob(Base):
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
             logs: Whether to print logs while waiting.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -29342,6 +30982,13 @@ class ProcessingJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="ProcessingJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -29379,8 +31026,6 @@ class ProcessingJob(Base):
             status_equals: A filter that retrieves only processing jobs with a specific status.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
-            next_token: If the result of the previous ListProcessingJobs request was truncated, the response includes a NextToken. To retrieve the next set of processing jobs, use the token in the next request.
-            max_results: The maximum number of processing jobs to return in the response.
             session: Boto3 session.
             region: Region name.
 
@@ -29490,7 +31135,7 @@ class Project(Base):
         service_catalog_provisioning_details: Optional[
             ServiceCatalogProvisioningDetails
         ] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         template_providers: Optional[List[CreateTemplateProvider]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -29648,7 +31293,7 @@ class Project(Base):
         service_catalog_provisioning_update_details: Optional[
             ServiceCatalogProvisioningUpdateDetails
         ] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         template_providers_to_update: Optional[List[UpdateTemplateProvider]] = Unassigned(),
     ) -> Optional["Project"]:
         """
@@ -29815,9 +31460,7 @@ class Project(Base):
         Parameters:
             creation_time_after: A filter that returns the projects that were created after a specified time.
             creation_time_before: A filter that returns the projects that were created before a specified time.
-            max_results: The maximum number of projects to return in the response.
             name_contains: A filter that returns the projects whose name contains a specified string.
-            next_token: If the result of the previous ListProjects request was truncated, the response includes a NextToken. To retrieve the next set of projects, use the token in the next request.
             sort_by: The field by which to sort results. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
             session: Boto3 session.
@@ -29920,8 +31563,6 @@ class ResourceCatalog(Base):
             creation_time_before:  Use this parameter to search for ResourceCatalogs created before a specific date and time.
             sort_order:  The order in which the resource catalogs are listed.
             sort_by:  The value on which the resource catalog list is sorted.
-            max_results:  The maximum number of results returned by ListResourceCatalogs.
-            next_token:  A token to resume pagination of ListResourceCatalogs results.
             session: Boto3 session.
             region: Region name.
 
@@ -30136,7 +31777,7 @@ class Space(Base):
         cls,
         domain_id: StrPipeVar,
         space_name: StrPipeVar,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         space_settings: Optional[SpaceSettings] = Unassigned(),
         ownership_settings: Optional[OwnershipSettings] = Unassigned(),
         space_sharing_settings: Optional[SpaceSharingSettings] = Unassigned(),
@@ -30532,8 +32173,6 @@ class Space(Base):
         Get all Space resources
 
         Parameters:
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: This parameter defines the maximum number of results that can be return in a single response. The MaxResults parameter is an upper bound, not a target. If there are more results available than the value specified, a NextToken is provided in the response. The NextToken indicates that the user should get the next set of results by providing this token as a part of a subsequent call. The default value for MaxResults is 10.
             sort_order: The sort order for the results. The default is Ascending.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             domain_id_equals: A parameter to search for the domain ID.
@@ -30627,7 +32266,7 @@ class StudioLifecycleConfig(Base):
         studio_lifecycle_config_name: StrPipeVar,
         studio_lifecycle_config_content: StrPipeVar,
         studio_lifecycle_config_app_type: StrPipeVar,
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["StudioLifecycleConfig"]:
@@ -30834,8 +32473,6 @@ class StudioLifecycleConfig(Base):
         Get all StudioLifecycleConfig resources
 
         Parameters:
-            max_results: The total number of items to return in the response. If the total number of items available is more than the value specified, a NextToken is provided in the response. To resume pagination, provide the NextToken value in the as part of a subsequent call. The default value is 10.
-            next_token: If the previous call to ListStudioLifecycleConfigs didn't return the full set of Lifecycle Configurations, the call returns a token for getting the next set of Lifecycle Configurations.
             name_contains: A string in the Lifecycle Configuration name. This filter returns only Lifecycle Configurations whose name contains the specified string.
             app_type_equals: A parameter to search for the App Type to which the Lifecycle Configuration is attached.
             creation_time_before: A filter that returns only Lifecycle Configurations created on or before the specified time.
@@ -31022,8 +32659,6 @@ class SubscribedWorkteam(Base):
 
         Parameters:
             name_contains: A string in the work team name. This filter returns only work teams whose name contains the specified string.
-            next_token: If the result of the previous ListSubscribedWorkteams request was truncated, the response includes a NextToken. To retrieve the next set of labeling jobs, use the token in the next request.
-            max_results: The maximum number of work teams to return in each page of the response.
             session: Boto3 session.
             region: Region name.
 
@@ -31108,8 +32743,6 @@ class Tag(Base):
 
         Parameters:
             resource_arn: The Amazon Resource Name (ARN) of the resource whose tags you want to retrieve.
-            next_token:  If the response to the previous ListTags request is truncated, SageMaker returns this token. To retrieve the next set of tags, use it in the subsequent request.
-            max_results: Maximum number of tags to return.
             session: Boto3 session.
             region: Region name.
 
@@ -31156,7 +32789,7 @@ class Tag(Base):
     def add_tags(
         cls,
         resource_arn: StrPipeVar,
-        tags: List[Tag],
+        tags: List[shapes.Tag],
         session: Optional[Session] = None,
         region: Optional[str] = None,
     ) -> None:
@@ -31412,7 +33045,7 @@ class TrainingJob(Base):
         resource_config: Optional[ResourceConfig] = Unassigned(),
         vpc_config: Optional[VpcConfig] = Unassigned(),
         stopping_condition: Optional[StoppingCondition] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         enable_network_isolation: Optional[bool] = Unassigned(),
         enable_inter_container_traffic_encryption: Optional[bool] = Unassigned(),
         enable_managed_spot_training: Optional[bool] = Unassigned(),
@@ -31771,6 +33404,7 @@ class TrainingJob(Base):
         poll: int = 5,
         timeout: Optional[int] = None,
         logs: Optional[bool] = False,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a TrainingJob resource.
@@ -31779,10 +33413,11 @@ class TrainingJob(Base):
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
             logs: Whether to print logs while waiting.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -31846,6 +33481,13 @@ class TrainingJob(Base):
                     logger.info(f"Final Resource Status: [bold]{current_status}")
 
                     if "failed" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="TrainingJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
+                    if raise_on_stopped and "stopped" in current_status.lower():
                         raise FailedStatusError(
                             resource_type="TrainingJob",
                             status=current_status,
@@ -31946,8 +33588,6 @@ class TrainingJob(Base):
         Get all TrainingJob resources
 
         Parameters:
-            next_token: If the result of the previous ListTrainingJobs request was truncated, the response includes a NextToken. To retrieve the next set of training jobs, use the token in the next request.
-            max_results: The maximum number of training jobs to return in the response.
             creation_time_after: A filter that returns only training jobs created after the specified time (timestamp).
             creation_time_before: A filter that returns only training jobs created before the specified time (timestamp).
             last_modified_time_after: A filter that returns only training jobs modified after the specified time (timestamp).
@@ -32077,7 +33717,7 @@ class TrainingPlan(Base):
         training_plan_name: StrPipeVar,
         training_plan_offering_id: StrPipeVar,
         spare_instance_count_per_ultra_server: Optional[int] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["TrainingPlan"]:
@@ -32303,8 +33943,6 @@ class TrainingPlan(Base):
         Get all TrainingPlan resources
 
         Parameters:
-            next_token: A token to continue pagination if more results are available.
-            max_results: The maximum number of results to return in the response.
             start_time_after: Filter to list only training plans with an actual start time after this date.
             start_time_before: Filter to list only training plans with an actual start time before this date.
             sort_by: The training plan field to sort the results by (e.g., StartTime, Status).
@@ -32418,7 +34056,7 @@ class TrainingSession(Base):
         output_config: TrainingSessionOutputConfig,
         model_package_group_arn: Optional[StrPipeVar] = Unassigned(),
         vpc_config: Optional[VpcConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["TrainingSession"]:
@@ -32890,7 +34528,7 @@ class TransformJob(Base):
         environment: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned(),
         data_capture_config: Optional[BatchDataCaptureConfig] = Unassigned(),
         data_processing: Optional[DataProcessing] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         experiment_config: Optional[ExperimentConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -33100,6 +34738,7 @@ class TransformJob(Base):
         poll: int = 5,
         timeout: Optional[int] = None,
         logs: Optional[bool] = False,
+        raise_on_stopped: bool = False,
     ) -> None:
         """
         Wait for a TransformJob resource.
@@ -33108,10 +34747,11 @@ class TransformJob(Base):
             poll: The number of seconds to wait between each poll.
             timeout: The maximum number of seconds to wait before timing out.
             logs: Whether to print logs while waiting.
+            raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
 
         Raises:
             TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-            FailedStatusError:   If the resource reaches a failed state.
+            FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
             WaiterError: Raised when an error occurs while waiting.
 
         """
@@ -33169,6 +34809,13 @@ class TransformJob(Base):
                             reason=self.failure_reason,
                         )
 
+                    if raise_on_stopped and "stopped" in current_status.lower():
+                        raise FailedStatusError(
+                            resource_type="TransformJob",
+                            status=current_status,
+                            reason=self.failure_reason,
+                        )
+
                     return
 
                 if timeout is not None and time.time() - start_time >= timeout:
@@ -33206,8 +34853,6 @@ class TransformJob(Base):
             status_equals: A filter that retrieves only transform jobs with a specific status.
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Descending.
-            next_token: If the result of the previous ListTransformJobs request was truncated, the response includes a NextToken. To retrieve the next set of transform jobs, use the token in the next request.
-            max_results: The maximum number of transform jobs to return in the response. The default value is 10.
             session: Boto3 session.
             region: Region name.
 
@@ -33310,7 +34955,7 @@ class Trial(Base):
         experiment_name: Union[StrPipeVar, object],
         display_name: Optional[StrPipeVar] = Unassigned(),
         metadata_properties: Optional[MetadataProperties] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Trial"]:
@@ -33563,8 +35208,6 @@ class Trial(Base):
             created_before: A filter that returns only trials created before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            max_results: The maximum number of trials to return in the response. The default value is 10.
-            next_token: If the previous call to ListTrials didn't return the full set of trials, the call returns a token for getting the next set of trials.
             session: Boto3 session.
             region: Region name.
 
@@ -33687,7 +35330,7 @@ class TrialComponent(Base):
         input_artifacts: Optional[Dict[StrPipeVar, TrialComponentArtifact]] = Unassigned(),
         output_artifacts: Optional[Dict[StrPipeVar, TrialComponentArtifact]] = Unassigned(),
         metadata_properties: Optional[MetadataProperties] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["TrialComponent"]:
@@ -34032,8 +35675,6 @@ class TrialComponent(Base):
             created_before: A filter that returns only components created before the specified time.
             sort_by: The property used to sort results. The default value is CreationTime.
             sort_order: The sort order. The default value is Descending.
-            max_results: The maximum number of components to return in the response. The default value is 10.
-            next_token: If the previous call to ListTrialComponents didn't return the full set of components, the call returns a token for getting the next set of components.
             session: Boto3 session.
             region: Region name.
 
@@ -34359,7 +36000,7 @@ class UserProfile(Base):
         user_profile_name: StrPipeVar,
         single_sign_on_user_identifier: Optional[StrPipeVar] = Unassigned(),
         single_sign_on_user_value: Optional[StrPipeVar] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         user_settings: Optional[UserSettings] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
@@ -34757,8 +36398,6 @@ class UserProfile(Base):
         Get all UserProfile resources
 
         Parameters:
-            next_token: If the previous response was truncated, you will receive this token. Use it in your next request to receive the next set of results.
-            max_results: This parameter defines the maximum number of results that can be return in a single response. The MaxResults parameter is an upper bound, not a target. If there are more results available than the value specified, a NextToken is provided in the response. The NextToken indicates that the user should get the next set of results by providing this token as a part of a subsequent call. The default value for MaxResults is 10.
             sort_order: The sort order for the results. The default is Ascending.
             sort_by: The parameter by which to sort the results. The default is CreationTime.
             domain_id_equals: A parameter by which to filter the results.
@@ -34865,7 +36504,7 @@ class Workforce(Base):
         cognito_config: Optional[CognitoConfig] = Unassigned(),
         oidc_config: Optional[OidcConfig] = Unassigned(),
         source_ip_config: Optional[SourceIpConfig] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         workforce_vpc_config: Optional[WorkforceVpcConfigRequest] = Unassigned(),
         ip_address_type: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
@@ -35242,8 +36881,6 @@ class Workforce(Base):
             sort_by: Sort workforces using the workforce name or creation date.
             sort_order: Sort workforces in ascending or descending order.
             name_contains: A filter you can use to search for workforces using part of the workforce name.
-            next_token: A token to resume pagination.
-            max_results: The maximum number of workforces returned in the response.
             session: Boto3 session.
             region: Region name.
 
@@ -35326,7 +36963,7 @@ class Workteam(Base):
         workforce_name: Optional[Union[StrPipeVar, object]] = Unassigned(),
         notification_configuration: Optional[NotificationConfiguration] = Unassigned(),
         worker_access_configuration: Optional[WorkerAccessConfiguration] = Unassigned(),
-        tags: Optional[List[Tag]] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Workteam"]:
@@ -35586,8 +37223,6 @@ class Workteam(Base):
             sort_by: The field to sort results by. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
             name_contains: A string in the work team's name. This filter returns only work teams whose name contains the specified string.
-            next_token: If the result of the previous ListWorkteams request was truncated, the response includes a NextToken. To retrieve the next set of labeling jobs, use the token in the next request.
-            max_results: The maximum number of work teams to return in each page of the response.
             session: Boto3 session.
             region: Region name.
 
@@ -35648,8 +37283,6 @@ class Workteam(Base):
 
         Parameters:
             workteam_arn: The Amazon Resource Name (ARN) of the work team for which you want to see labeling jobs for.
-            max_results: The maximum number of labeling jobs to return in each page of the response.
-            next_token: If the result of the previous ListLabelingJobsForWorkteam request was truncated, the response includes a NextToken. To retrieve the next set of labeling jobs, use the token in the next request.
             creation_time_after: A filter that returns only labeling jobs created after the specified time (timestamp).
             creation_time_before: A filter that returns only labeling jobs created before the specified time (timestamp).
             job_reference_code_contains: A filter the limits jobs to only the ones whose job reference code contains the specified string.

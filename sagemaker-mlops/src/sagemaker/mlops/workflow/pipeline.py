@@ -77,6 +77,7 @@ from sagemaker.mlops.workflow.selective_execution_config import SelectiveExecuti
 from sagemaker.core.workflow.step_outputs import StepOutput
 from sagemaker.mlops.workflow.steps import Step
 from sagemaker.mlops.workflow.condition_step import ConditionStep
+from sagemaker.mlops.workflow.for_each_step import ForEachStep
 from sagemaker.mlops.workflow.triggers import (
     PipelineSchedule,
     Trigger,
@@ -182,6 +183,7 @@ class Pipeline:
         description: str = None,
         tags: Optional[Tags] = None,
         parallelism_config: ParallelismConfiguration = None,
+        pipeline_version_aliases: Optional[List[str]] = None,
         *,
         _log_name_collision_hint: bool = True,
     ) -> Dict[str, Any]:
@@ -194,6 +196,9 @@ class Pipeline:
             parallelism_config (Optional[ParallelismConfiguration]): Parallelism configuration
                 that is applied to each of the executions of the pipeline. It takes precedence
                 over the parallelism configuration of the parent pipeline.
+            pipeline_version_aliases (Optional[List[str]]): Aliases to assign to the
+                first pipeline version (e.g. ["stable", "v1.0"]). Each alias must match
+                [a-zA-Z0-9._-]{1,128} and cannot be purely numeric. Max 10 per version.
 
         Returns:
             A response dict from the service.
@@ -212,6 +217,8 @@ class Pipeline:
         if self.sagemaker_session.local_mode:
             if parallelism_config:
                 logger.warning("Pipeline parallelism config is not supported in the local mode.")
+            if pipeline_version_aliases:
+                logger.warning("Pipeline version aliases are not supported in the local mode.")
             # TODO: replace with sagemaker-core methods
             return self.sagemaker_session.sagemaker_client.create_pipeline(self, description)
         tags = format_tags(tags)
@@ -221,6 +228,7 @@ class Pipeline:
         update_args(
             kwargs,
             Tags=tags,
+            PipelineVersionAliases=pipeline_version_aliases,
         )
         # TODO: replace with sagemaker-core methods
         try:
@@ -288,20 +296,27 @@ class Pipeline:
         )
         return kwargs
 
-    def describe(self, pipeline_version_id: int = None) -> Dict[str, Any]:
+    def describe(
+        self, pipeline_version_id: int = None, pipeline_version_alias: str = None
+    ) -> Dict[str, Any]:
         """Describes a Pipeline in the Workflow service.
 
         Args:
-            pipeline_version_id (Optional[str]): version ID of the pipeline to describe.
+            pipeline_version_id (Optional[int]): version ID of the pipeline to describe.
+            pipeline_version_alias (Optional[str]): alias of the pipeline version to describe.
+                Cannot be specified together with pipeline_version_id.
 
         Returns:
             Response dict from the service. See `boto3 client documentation
             <https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/\
 sagemaker.html#SageMaker.Client.describe_pipeline>`_
         """
+        _validate_version_selector(pipeline_version_id, pipeline_version_alias)
         kwargs = dict(PipelineName=self.name)
         if pipeline_version_id:
             kwargs["PipelineVersionId"] = pipeline_version_id
+        if pipeline_version_alias:
+            kwargs["PipelineVersionAlias"] = pipeline_version_alias
 
         return self.sagemaker_session.sagemaker_client.describe_pipeline(**kwargs)
 
@@ -310,6 +325,7 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         role_arn: str = None,
         description: str = None,
         parallelism_config: ParallelismConfiguration = None,
+        pipeline_version_aliases: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Updates a Pipeline in the Workflow service.
 
@@ -319,6 +335,11 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
             parallelism_config (Optional[ParallelismConfiguration]): Parallelism configuration
                 that is applied to each of the executions of the pipeline. It takes precedence
                 over the parallelism configuration of the parent pipeline.
+            pipeline_version_aliases (Optional[List[str]]): Aliases to assign to the new
+                pipeline version created by this update. Each alias must match
+                [a-zA-Z0-9._-]{1,128}. Only a definition change creates a new version; if the
+                definition is unchanged, the service rejects the aliases with a
+                ValidationException. To alias an existing version, use update_pipeline_version.
 
         Returns:
             A response dict from the service.
@@ -337,9 +358,12 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         if self.sagemaker_session.local_mode:
             if parallelism_config:
                 logger.warning("Pipeline parallelism config is not supported in the local mode.")
+            if pipeline_version_aliases:
+                logger.warning("Pipeline version aliases are not supported in the local mode.")
             return self.sagemaker_session.sagemaker_client.update_pipeline(self, description)
 
         kwargs = self._create_args(role_arn, description, parallelism_config)
+        update_args(kwargs, PipelineVersionAliases=pipeline_version_aliases)
         return self.sagemaker_session.sagemaker_client.update_pipeline(**kwargs)
 
     def upsert(
@@ -348,6 +372,7 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         description: str = None,
         tags: Optional[Tags] = None,
         parallelism_config: ParallelismConfiguration = None,
+        pipeline_version_aliases: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Creates a pipeline or updates it, if it already exists.
 
@@ -357,6 +382,9 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
             tags (Optional[Tags]): Tags to be passed.
             parallelism_config (Optional[Config for parallel steps, Parallelism configuration that
                 is applied to each of the executions
+            pipeline_version_aliases (Optional[List[str]]): Aliases to assign to the version this
+                call creates. When the pipeline already exists, the same rules as update() apply:
+                the service rejects aliases if the definition is unchanged.
 
         Returns:
             response dict from service
@@ -379,13 +407,19 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
                 description,
                 tags,
                 parallelism_config,
+                pipeline_version_aliases,
                 _log_name_collision_hint=False,
             )
         except ClientError as ce:
             if not _is_resource_already_exists_error(ce):
                 raise ce
             # already exists
-            response = self.update(role_arn, description, parallelism_config=parallelism_config)
+            response = self.update(
+                role_arn,
+                description,
+                parallelism_config=parallelism_config,
+                pipeline_version_aliases=pipeline_version_aliases,
+            )
             # add new tags to existing resource
             if tags is not None:
                 old_tags = self.sagemaker_session.sagemaker_client.list_tags(
@@ -394,7 +428,9 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
 
                 tag_keys = [tag["Key"] for tag in tags]
                 for old_tag in old_tags:
-                    if old_tag["Key"] not in tag_keys:
+                    # ``aws:`` tags are service-managed and cannot be set by a caller:
+                    # AddTags rejects them, so only carry over the caller's own tags.
+                    if old_tag["Key"] not in tag_keys and not old_tag["Key"].startswith("aws:"):
                         tags.append(old_tag)
 
                 self.sagemaker_session.sagemaker_client.add_tags(
@@ -414,12 +450,54 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         )
         return self.sagemaker_session.sagemaker_client.delete_pipeline(PipelineName=self.name)
 
+    def update_pipeline_version(
+        self,
+        pipeline_version_id: int,
+        aliases_to_add: Optional[List[str]] = None,
+        aliases_to_remove: Optional[List[str]] = None,
+        version_description: str = None,
+        version_display_name: str = None,
+    ) -> Dict[str, Any]:
+        """Updates a pipeline version's metadata and/or aliases.
+
+        Args:
+            pipeline_version_id (int): The version ID to update.
+            aliases_to_add (Optional[List[str]]): Aliases to assign to this version.
+                Each alias must match [a-zA-Z0-9._-]{1,128}, cannot be purely numeric,
+                and must be unique within the pipeline.
+            aliases_to_remove (Optional[List[str]]): Aliases to remove from this version.
+            version_description (Optional[str]): Updated description for the version.
+            version_display_name (Optional[str]): Updated display name for the version.
+
+        Returns:
+            A response dict from the service.
+        """
+        kwargs = dict(
+            PipelineArn=self.describe()["PipelineArn"],
+            PipelineVersionId=pipeline_version_id,
+        )
+        alias_operations = {}
+        if aliases_to_add:
+            alias_operations["Add"] = aliases_to_add
+        if aliases_to_remove:
+            alias_operations["Remove"] = aliases_to_remove
+        if alias_operations:
+            kwargs["PipelineVersionAliasOperations"] = alias_operations
+
+        update_args(
+            kwargs,
+            PipelineVersionDescription=version_description,
+            PipelineVersionDisplayName=version_display_name,
+        )
+        return self.sagemaker_session.sagemaker_client.update_pipeline_version(**kwargs)
+
     @_telemetry_emitter(
         feature=Feature.MLOPS,
         func_name="pipeline.start",
         telemetry_params=[
             ("selective_execution_config", TelemetryParamType.KWARG_EXISTS),
             ("parallelism_config", TelemetryParamType.KWARG_EXISTS),
+            ("role_arn", TelemetryParamType.KWARG_EXISTS),
         ],
     )
     def start(
@@ -431,6 +509,8 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         selective_execution_config: SelectiveExecutionConfig = None,
         mlflow_experiment_name: str = None,
         pipeline_version_id: int = None,
+        pipeline_version_alias: str = None,
+        role_arn: str = None,
     ):
         """Starts a Pipeline execution in the Workflow service.
 
@@ -448,12 +528,20 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
                 the experiment name specified in the pipeline's mlflow_config.
                 If provided, this will override the experiment name for this specific
                 pipeline execution only, without modifying the pipeline definition.
-            pipeline_version_id (Optional[str]): version ID of the pipeline to start the execution from. If not
+            pipeline_version_id (Optional[int]): version ID of the pipeline to start the execution from. If not
                 specified, uses the latest version ID.
+            pipeline_version_alias (Optional[str]): alias of the pipeline version to start the
+                execution from. Cannot be specified together with pipeline_version_id.
+            role_arn (Optional[str]): The IAM role the execution assumes. Required when starting a
+                managed pipeline (an AWS-managed pipeline whose ARN has the account ``aws``),
+                and rejected by the service for customer-owned pipelines. The caller needs
+                ``iam:PassRole`` on this role. Schedules created with ``put_triggers`` cannot
+                pass a role, so they cannot start managed pipelines.
 
         Returns:
             A `PipelineExecution` instance, if successful.
         """
+        _validate_version_selector(pipeline_version_id, pipeline_version_alias)
         if selective_execution_config is not None:
             if (
                 selective_execution_config.source_pipeline_execution_arn is None
@@ -474,17 +562,24 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
             SelectiveExecutionConfig=selective_execution_config,
             MlflowExperimentName=mlflow_experiment_name,
             PipelineVersionId=pipeline_version_id,
+            PipelineVersionAlias=pipeline_version_alias,
+            RoleArn=role_arn,
         )
         if self.sagemaker_session.local_mode:
             update_args(kwargs, PipelineParameters=parameters)
             return self.sagemaker_session.sagemaker_client.start_pipeline_execution(**kwargs)
         update_args(kwargs, PipelineParameters=format_start_parameters(parameters))
 
-        # retry on AccessDeniedException to cover case of tag propagation delay
-        response = retry_with_backoff(
-            lambda: self.sagemaker_session.sagemaker_client.start_pipeline_execution(**kwargs),
-            botocore_client_error_code="AccessDeniedException",
-        )
+        if role_arn:
+            # role_arn is only valid for managed pipelines, which the caller never just created, so
+            # AccessDeniedException is not a tag-propagation delay and should surface immediately.
+            response = self.sagemaker_session.sagemaker_client.start_pipeline_execution(**kwargs)
+        else:
+            # retry on AccessDeniedException to cover case of tag propagation delay
+            response = retry_with_backoff(
+                lambda: self.sagemaker_session.sagemaker_client.start_pipeline_execution(**kwargs),
+                botocore_client_error_code="AccessDeniedException",
+            )
         return PipelineExecution(
             arn=response["PipelineExecutionArn"],
             sagemaker_session=self.sagemaker_session,
@@ -985,6 +1080,11 @@ def _resolve_parallelism_config(parallelism_config):
     return parallelism_config
 
 
+def _validate_version_selector(pipeline_version_id, pipeline_version_alias):
+    if pipeline_version_id and pipeline_version_alias:
+        raise ValueError("Specify only one of pipeline_version_id and pipeline_version_alias.")
+
+
 def update_args(args: Dict[str, Any], **kwargs):
     """Updates the request arguments dict with a value, if populated.
 
@@ -1005,11 +1105,13 @@ def _generate_step_map(steps: Sequence[Step], step_map: dict):
         if step.name in step_map:
             raise ValueError(
                 "Pipeline steps cannot have duplicate names. In addition, steps added in "
-                "the ConditionStep cannot be added in the Pipeline steps list."
+                "the ConditionStep or ForEachStep cannot be added in the Pipeline steps list."
             )
         step_map[step.name] = step
         if isinstance(step, ConditionStep):
             _generate_step_map(step.if_steps + step.else_steps, step_map)
+        if isinstance(step, ForEachStep):
+            _generate_step_map(step.for_each_body, step_map)
 
 
 @attr.s
@@ -1289,6 +1391,11 @@ class PipelineGraph:
 
             if isinstance(step, ConditionStep):
                 for child_step in step.if_steps + step.else_steps:
+                    if isinstance(child_step, Step):
+                        dependency_list[child_step.name].add(step.name)
+
+            if isinstance(step, ForEachStep):
+                for child_step in step.for_each_body:
                     if isinstance(child_step, Step):
                         dependency_list[child_step.name].add(step.name)
 

@@ -21,7 +21,7 @@ import re
 import shlex
 import shutil
 from tempfile import TemporaryDirectory
-from typing import Optional, List, Union, Dict, Any, ClassVar
+from typing import Optional, List, Union, Dict, Any, Callable, ClassVar
 import yaml
 
 from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError
@@ -33,6 +33,9 @@ from sagemaker.core import shapes
 from sagemaker.core.shapes import AlgorithmSpecification, ModelPackageConfig
 from sagemaker.core.utils.utils import serialize
 from sagemaker.core.apiutils._boto_functions import to_pascal_case
+from sagemaker.core.common_utils import name_from_base
+
+from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, validate_call
 from sagemaker.core.config.config_schema import (
@@ -76,7 +79,6 @@ from sagemaker.train.configs import (
 from sagemaker.train.distributed import Torchrun, DistributedConfig
 from sagemaker.train.utils import (
     _default_s3_uri,
-    _get_unique_name,
     _is_valid_path,
     _is_valid_s3_uri,
     safe_serialize,
@@ -130,6 +132,25 @@ class Mode(Enum):
 
     LOCAL_CONTAINER = "LOCAL_CONTAINER"
     SAGEMAKER_TRAINING_JOB = "SAGEMAKER_TRAINING_JOB"
+
+
+@dataclass(frozen=True)
+class LocalTrainingResult:
+    """Result of a ``Mode.LOCAL_CONTAINER`` training run.
+
+    Exposes the local job state that has no remote ``TrainingJob`` equivalent, so
+    callers can handle local and remote results uniformly. See issue #6556.
+
+    Attributes:
+        training_job_name (str): The generated local training job name.
+        model_artifact_path (str): ``file://`` path to the local ``model.tar.gz``.
+        output_artifact_path (Optional[str]): ``file://`` path to the local
+            ``output.tar.gz`` when it can be derived, otherwise ``None``.
+    """
+
+    training_job_name: str
+    model_artifact_path: str
+    output_artifact_path: Optional[str] = None
 
 
 def _log_actionable_client_error(client_error: "ClientError") -> None:
@@ -187,9 +208,8 @@ class ModelTrainer(BaseModel):
         )
 
         train_data = InputData(channel_name="train", data_source="s3://bucket/train")
-        model_trainer.train(input_data_config=[train_data])
-
-        training_job = model_trainer._latest_training_job
+        training_job = model_trainer.train(input_data_config=[train_data])
+        assert training_job is model_trainer.latest_training_job
 
     Parameters:
         training_mode (Mode):
@@ -302,6 +322,7 @@ class ModelTrainer(BaseModel):
 
     # Created Artifacts
     _latest_training_job: Optional[resources.TrainingJob] = PrivateAttr(default=None)
+    _latest_local_training_result: Optional[LocalTrainingResult] = PrivateAttr(default=None)
 
     # Private TrainingJob Parameters
     _tensorboard_output_config: Optional[shapes.TensorBoardOutputConfig] = PrivateAttr(default=None)
@@ -351,6 +372,44 @@ class ModelTrainer(BaseModel):
     }
 
     config_mgr: SageMakerConfig = SageMakerConfig()
+
+    @property
+    def latest_local_training_result(self) -> Optional[LocalTrainingResult]:
+        """The result of the most recent ``Mode.LOCAL_CONTAINER`` training run.
+
+        Returns ``None`` if no local training job has been run on this trainer.
+        Remote jobs expose their state through ``_latest_training_job`` instead.
+        """
+        return self._latest_local_training_result
+
+    @property
+    def latest_training_job(self) -> Optional[resources.TrainingJob]:
+        """The ``TrainingJob`` created by the most recent ``train()`` call.
+
+        ``None`` until ``train()`` has submitted a job (a ``dry_run`` or a
+        ``PipelineSession`` capture submits nothing). The resource is bound to the
+        session and region the job was created with, so ``refresh()``, ``wait()``,
+        ``stop()`` and the ``training_job_name`` / ``training_job_arn`` attributes
+        work without a second lookup.
+
+        Assign a ``TrainingJob`` to re-attach a trainer to a job it did not create::
+
+            trainer.latest_training_job = TrainingJob.get("my-job")
+
+        Returns:
+            Optional[TrainingJob]: The latest created training job, or ``None``.
+        """
+        return self._latest_training_job
+
+    @latest_training_job.setter
+    def latest_training_job(self, training_job: Optional[resources.TrainingJob]) -> None:
+        if training_job is not None and not isinstance(training_job, resources.TrainingJob):
+            raise TypeError(
+                "latest_training_job must be a sagemaker.core.resources.TrainingJob or None, "
+                f"got {type(training_job).__name__}. Use TrainingJob.get(<name>) to attach "
+                "an existing job."
+            )
+        self._latest_training_job = training_job
 
     @property
     def output_data(self) -> str:
@@ -679,7 +738,13 @@ class ModelTrainer(BaseModel):
             Dict[str, Any]: The training job arguments.
         """
         self._populate_intelligent_defaults()
-        current_training_job_name = _get_unique_name(self.base_job_name)
+        # Use the shared name_from_base timestamp format so that
+        # sagemaker.core.common_utils.base_from_name can strip it back to base_job_name.
+        # trim_request_dict relies on base_from_name to preserve the prefix when a pipeline
+        # sets PipelineDefinitionConfig(use_custom_job_prefix=True) (issues #5776, #6299).
+        # Underscores are replaced because SageMaker job names disallow them; _get_unique_name
+        # used to do this and name_from_base does not.
+        current_training_job_name = name_from_base(self.base_job_name.replace("_", "-"))
         # Use input_s3_key_prefix (e.g. a pipeline name) as the leading key prefix when set;
         # otherwise fall back to base_job_name to preserve the default upload layout.
         input_data_key_prefix_root = self.input_s3_key_prefix or self.base_job_name
@@ -880,8 +945,15 @@ class ModelTrainer(BaseModel):
             training_request["model_package_config"] = self.model_package_config
 
         if boto3 or isinstance(self.sagemaker_session, PipelineSession):
-            if isinstance(self.sagemaker_session, PipelineSession):
-                training_request.pop("training_job_name", None)
+            # Keep training_job_name in the request. The TrainingStep strips it via
+            # trim_request_dict, which drops it by default but preserves the base_job_name
+            # prefix when PipelineDefinitionConfig(use_custom_job_prefix=True). Popping it here
+            # unconditionally left use_custom_job_prefix nothing to preserve (issue #5776, #6299).
+            # ``serialize`` renames the fields of Tag models to the boto-style
+            # {"Key": ..., "Value": ...} form the service requires, but passes plain dicts
+            # through untouched, so hand it the validated Tag objects. ``TrainingJob.create``
+            # takes the dicts instead, which it revalidates into its own Tag model.
+            training_request["tags"] = self.tags
             # Convert snake_case to PascalCase for AWS API
             pipeline_request = {to_pascal_case(k): v for k, v in training_request.items()}
             serialized_request = serialize(pipeline_request)
@@ -910,7 +982,8 @@ class ModelTrainer(BaseModel):
         wait: Optional[bool] = True,
         logs: Optional[bool] = True,
         dry_run: bool = False,
-    ):
+        on_submit: Optional[Callable[[resources.TrainingJob], None]] = None,
+    ) -> Optional[Union[resources.TrainingJob, str]]:
         """Train a model using AWS SageMaker.
 
         Args:
@@ -929,6 +1002,18 @@ class ModelTrainer(BaseModel):
                 If True, runs all validation (configuration, input resolution, hyperparameters)
                 without submitting a job. Returns None on success, raises on validation failure.
                 Defaults to False.
+            on_submit (Optional[Callable[[TrainingJob], None]]):
+                Called once with the created ``TrainingJob`` as soon as the service accepts
+                it, before any wait. Use it to record the job name or ARN of a long run. Not
+                called for a ``dry_run``, a ``PipelineSession`` capture, or local mode.
+
+        Returns:
+            Optional[Union[TrainingJob, str]]: The created ``sagemaker.core.resources.TrainingJob``
+                for a SageMaker training job, bound to the trainer's session and region; the
+                same object is available afterwards as ``latest_training_job``. For
+                ``Mode.LOCAL_CONTAINER`` training, the local model artifact path (see
+                ``latest_local_training_result``). ``None`` for a ``dry_run`` and a
+                ``PipelineSession`` capture (the step runs the job later).
         """
         training_request = self._create_training_job_args(input_data_config=input_data_config)
 
@@ -970,12 +1055,14 @@ class ModelTrainer(BaseModel):
                 )
                 raise
             self._latest_training_job = training_job
+            if on_submit is not None:
+                on_submit(training_job)
 
             if wait:
                 training_job.wait(logs=logs)
             if logs and not wait:
                 logger.warning(
-                    "Not displaing the training container logs as 'wait' is set to False."
+                    "Not displaying the training container logs as 'wait' is set to False."
                 )
 
         else:
@@ -999,9 +1086,27 @@ class ModelTrainer(BaseModel):
                 hyper_parameters=training_request["hyper_parameters"],
                 environment=training_request["environment"],
             )
-            local_container.train(wait)
+            # _LocalContainer.train returns the local model.tar.gz path; capture it
+            # and the sibling output.tar.gz so callers can access local job state
+            # the way _latest_training_job exposes remote jobs. See issue #6556.
+            model_artifact_path = local_container.train(wait)
+            output_artifact_path = None
+            if isinstance(model_artifact_path, str) and model_artifact_path.endswith(
+                "/model.tar.gz"
+            ):
+                output_artifact_path = model_artifact_path[: -len("model.tar.gz")] + "output.tar.gz"
+            self._latest_local_training_result = LocalTrainingResult(
+                training_job_name=training_request["training_job_name"],
+                model_artifact_path=model_artifact_path,
+                output_artifact_path=output_artifact_path,
+            )
         if self._temp_code_dir is not None:
             self._temp_code_dir.cleanup()
+        if self.training_mode == Mode.LOCAL_CONTAINER and self._latest_local_training_result:
+            return self._latest_local_training_result.model_artifact_path
+        if self.training_mode == Mode.SAGEMAKER_TRAINING_JOB:
+            return self._latest_training_job
+        return None
 
     def _resolve_staging_bucket(self) -> tuple[str, str]:
         """Resolve the S3 bucket and key prefix for staging training artifacts.
@@ -1510,14 +1615,23 @@ class ModelTrainer(BaseModel):
                 SourceModelPackageArn and ModelPackageGroupArn. If also specified in recipe,
                 direct param wins on conflict.
         """
-        if getattr(compute, "instance_preferences", None):
-            raise ValueError(
-                "Training recipes do not support ``instance_preferences``. "
-                "Set a single ``instance_type`` in Compute when using training recipes."
+        # With ``instance_preferences`` the recipe is rendered from the first entry (its
+        # instance type and, when the entries carry counts, its count). The request still
+        # carries the whole ordered list, so the service picks the entry with capacity.
+        instance_preferences = getattr(compute, "instance_preferences", None)
+        recipe_compute = compute
+        if instance_preferences:
+            first = instance_preferences[0]
+            first_count = getattr(first, "instance_count", None)
+            if not isinstance(first_count, int):
+                first_count = None
+            recipe_compute = Compute(
+                instance_type=first.instance_type,
+                instance_count=first_count or compute.instance_count,
             )
-        if compute.instance_type is None:
+        if recipe_compute.instance_type is None:
             raise ValueError("Must set ``instance_type`` in Compute when using training recipes.")
-        device_type = _determine_device_type(compute.instance_type)
+        device_type = _determine_device_type(recipe_compute.instance_type)
         recipe = _load_base_recipe(
             training_recipe=training_recipe, recipe_overrides=recipe_overrides
         )
@@ -1547,18 +1661,32 @@ class ModelTrainer(BaseModel):
             training_recipe=recipe,
             recipe_overrides=recipe_overrides,
             requirements=requirements,
-            compute=compute,
+            compute=recipe_compute,
             region_name=sagemaker_session.boto_region_name,
             role=role,
         )
+        if instance_preferences:
+            model_trainer_args["compute"] = compute
         if training_image is not None:
             model_trainer_args["training_image"] = training_image
 
         if hyperparameters and not is_nova:
-            logger.warning(
-                "Hyperparameters are not supported for general and LLMFT training recipes. "
-                + "Ignoring hyperparameters input."
+            # ``SageMaker.*`` hyperparameters (the MLflow link) are job-level settings the
+            # service and container read, so they are kept. Everything else lives in the recipe.
+            passthrough = (
+                {k: v for k, v in hyperparameters.items() if str(k).startswith("SageMaker.")}
+                if isinstance(hyperparameters, dict)
+                else {}
             )
+            if not is_llmft:
+                passthrough = {}
+            if passthrough:
+                model_trainer_args["hyperparameters"] = passthrough
+            if len(passthrough) < len(hyperparameters):
+                logger.warning(
+                    "Hyperparameters are not supported for general and LLMFT training recipes. "
+                    + "Ignoring hyperparameters input."
+                )
         if is_nova:
             if hyperparameters and isinstance(hyperparameters, str):
                 hyperparameters = cls._validate_and_fetch_hyperparameters_file(hyperparameters)

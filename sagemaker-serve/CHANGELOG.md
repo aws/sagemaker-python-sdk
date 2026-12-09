@@ -1,5 +1,90 @@
 # Changelog
 
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat: instance pools for single-model endpoints via ModelBuilder.deploy(fallback_instance_types=...) (#2292)
+- feature: instance pooling for multi-adapter (LoRA) deployments; size and deploy LoRA adapters in deployment recommendations (#2342, #2421)
+- feat: single-model and shadow deployments for fine-tuned models; select a fine-tuned model's hosting configuration by instance type (#2252, #2255)
+- feat: ModelBuilder.deploy(tracing_config=...), with tracing_config on every new endpoint config (#2241, #2252)
+- feature: register a fine-tuned model package with a base model from ModelBuilder.register (#2419)
+- feat: endpoint diagnostics and Bedrock deployment helpers (#2351)
+
+### Bug Fixes
+
+- fix(serve): support deploy(shadow=True) for JumpStart models (#2440)
+- fix(serve): accept unpublished fallback instance types in recipe instance pools (#2318)
+- fix: name only the model on pooled multi-adapter inference component specs (#2372)
+- fix: forward tags through ModelBuilder.deploy and ModelBuilder.register (#2212, #2242)
+- fix(core): update TracingConfig to the CreateEndpointConfig tracing contract (#2495)
+
+### Dependencies
+
+- Raise the sagemaker-core and sagemaker-train minimum versions to 2.31.0 and 1.31.0
+
+
+## v1.30.0 (2026-11-16)
+
+### Dependencies
+
+- Raise the sagemaker-core and sagemaker-train minimum versions to 2.30.0 and 1.30.0
+
+
+## v1.29.0 (2026-11-04)
+
+### New Features
+
+- feat(serve): describe an endpoint's traffic and size workloads from it (#6552)
+
+### Bug Fixes
+
+- fix: normalize tar member paths when extracting Bedrock model artifacts (#6543)
+
+### Tests
+
+- test(serve): run the recommender integ tests on ml.g6 and ml.g7 instances (#6557)
+
+
+## v1.28.0 (2026-10-29)
+
+### Bug Fixes
+
+- fix: close the remaining gaps in optional torch support (#6531)
+- fix(serve): pin pandas below 3.1.0 to unblock serve unit tests (#6524)
+- fix(serve): decouple the SMD orchestrator entrypoint from the container's sagemaker (#6200) (#6534)
+
+
+## v1.27.0 (2026-10-21)
+
+### Bug Fixes
+
+- fix: don't treat SageMaker model-package ARN as a HuggingFace model ID (#6513)
+- fix: let ModelBuilder.build() tag the SageMaker Model it creates (#6510)
+- fix: make sagemaker-serve test tooling and serving backends optional (#6512)
+
+
+## v1.26.0 (2026-10-19)
+
+### Bug Fixes
+
+- fix: pass the configured session to ModelBuilder's Model reloads (#6487)
+- fix: preserve all core container fields in ModelBuilder CreateModel requests (#6488)
+- fix: accept core shapes and omitted content types in ModelBuilder.register (#6489)
+- fix(serve): restore JumpStart default instance type from model spec (#6045)
+
+### Tests
+
+- test(serve): stop unit tests resolving IAM roles over the network (#6496)
+
+
+## v1.25.0 (2026-10-13)
+
+### Tests
+
+- test(serve): fix Bedrock resource leaks in Nova integ tests (#6398)
+
+
 ## v1.24.0 (2026-10-07)
 
 ### Bug Fixes

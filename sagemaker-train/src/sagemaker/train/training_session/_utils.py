@@ -34,12 +34,11 @@ logger = logging.getLogger(__name__)
 
 _PUBLIC_HUB_NAME = "SageMakerPublicHub"
 
-#: Hub content search-keyword prefix identifying a base model this client can
-#: fine-tune. Each model's recipes are tagged
-#: ``@recipe:{type}_{technique}_{strategy}`` (lowercase) on the Public Hub;
-#: matching on the prefix selects models carrying a compatible fine-tuning
-#: recipe regardless of the parameter-efficient strategy it uses.
-_TRAINABLE_RECIPE_KEYWORD_PREFIX = "@recipe:finetuning_mtrl_"
+#: Hub content search keyword identifying a base model this client can train.
+#: The Public Hub publishes each model's ``Capabilities`` as
+#: ``@capability:{capability}`` (lowercase) keywords; ``TRAINING_SESSION`` is
+#: set per region, so the keyword is present only where the model is served.
+_TRAINABLE_CAPABILITY_KEYWORD = "@capability:training_session"
 
 #: Hub content search-keyword prefix carrying a model's published id, spelled
 #: ``@huggingface-id:{provider}/{model}``. Free on the list summary, but keyword
@@ -206,11 +205,16 @@ def _public_model_id(hub_content_name: str, keywords: List[str], hub_client: Any
     return model_id
 
 
+def _is_trainable(keywords: List[str]) -> bool:
+    """Return True if the Hub entry carries the training-session capability keyword."""
+    return any(kw.lower() == _TRAINABLE_CAPABILITY_KEYWORD for kw in keywords)
+
+
 def _scan_trainable_hub_models(hub_client: Any) -> Dict[str, str]:
     """Return ``{model id: Hub content name}`` for the region's fine-tunable models.
 
-    Queries the SageMaker Public Hub and keeps the models that advertise a
-    compatible fine-tuning recipe (via their ``HubContentSearchKeywords``), so
+    Queries the SageMaker Public Hub and keeps the models that advertise the
+    training-session capability (via their ``HubContentSearchKeywords``), so
     the set is discovered live rather than hardcoded and a newly enabled model
     appears with no SDK change.
 
@@ -231,7 +235,7 @@ def _scan_trainable_hub_models(hub_client: Any) -> Dict[str, str]:
             if _is_excluded_base_model(hub_content_name):
                 continue
             keywords = item.get("HubContentSearchKeywords", []) or []
-            if not any(kw.lower().startswith(_TRAINABLE_RECIPE_KEYWORD_PREFIX) for kw in keywords):
+            if not _is_trainable(keywords):
                 continue
             trainable.append((hub_content_name, keywords))
         next_token = resp.get("NextToken")
@@ -1196,8 +1200,9 @@ def _validate_datum_lengths(datums: list[dict[str, Any]]) -> None:
                 f"datum[{index}]: lossFnInputs[{key!r}] has {actual} values but "
                 f"modelInput has {expected} tokens. Every per-token entry must "
                 f"be the same length as modelInput, covering the prompt as well "
-                f"as the response, e.g. weights=[0.0] * prompt_len + [1.0] * "
-                f"response_len for a {expected}-token input. Response-only "
+                f"as the response, e.g. model_input=tokens[:-1], "
+                f"target_tokens=tokens[1:], weights=[0.0] * (prompt_len - 1) + "
+                f"[1.0] * response_len for a {expected}-token modelInput. Response-only "
                 f"values are the usual cause of this mismatch."
             )
 

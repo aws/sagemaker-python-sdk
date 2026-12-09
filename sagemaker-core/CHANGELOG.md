@@ -1,5 +1,99 @@
 # Changelog
 
+## v2.31.0 (2026-11-29)
+
+### New Features
+
+- feature: Leaderboard and Candidate resources for the leaderboard API, with candidate Dimensions, optional DatasetArn and the launch model (#2387, #2432, #2553)
+- feat(core): ModelMonitorConfig resource for the model monitoring API (#2328)
+- feat(core): add an experimental API marker that warns on every experimental use (#2445, #2464)
+- feat: TracingConfig for endpoint configs (#2241)
+- feat: hub catalog search and caching, endpoint diagnostics and SDK helpers (#2351)
+- change: update image_uri_configs 11-19-2026
+- change: add missing regions to TensorFlow inference 2.20.0 image URI config (#6566)
+
+### Bug Fixes
+
+- fix(telemetry): resolve SDK version dynamically in user agent (#6546)
+- fix(core): update TracingConfig to the CreateEndpointConfig tracing contract (#2495)
+- fix(core): tolerate server-added fields on JumpStart config entries (#2560)
+- fix(core): bundle tools data files (#2562)
+- fix: match tags in either key casing in tag_exists and remove_tag_with_key (#2287)
+- fix: correct format_tag bugs (#2278)
+
+
+## v2.30.0 (2026-11-16)
+
+### New Features
+
+- feat: update SDK to use latest LMI v30 image for sdk v3.x (#6483)
+- feat(workflow): Add IfExpression and Omit for step arguments (#6567)
+- feature: Add Session.import_hub_content (#6565)
+- change: update image_uri_configs 11-06-2026, 11-09-2026, 11-13-2026 and 11-16-2026
+- change: Daily Sync with Botocore v1.44.2 (#6583)
+
+### Bug Fixes
+
+- fix: Python 3.14 tuner tags (#6554) and tuner source staging bucket (#6555) (#6578)
+
+
+## v2.29.0 (2026-11-04)
+
+### New Features
+
+- change: update image_uri_configs 11-02-2026
+
+### Bug Fixes
+
+- fix: validate symlinks stay within source root during model packaging (#6545)
+
+
+## v2.28.0 (2026-10-29)
+
+### New Features
+
+- add: metadata for huggingface vllm v0.30 and v0.31 (#6526)
+- change: add eusc-de-east-1 to PyTorch inference 2.6.0 image URI config (#6538)
+- change: add sa-west-1 to PyTorch training image URI config (#6516)
+
+### Bug Fixes
+
+- fix(codegen): restore codestyle-doc-tests compliance after botocore sync (#6523)
+
+
+## v2.27.0 (2026-10-21)
+
+### Bug Fixes
+
+- fix: keep the Transformer's configured session when waiting on or stopping a transform job (#6509)
+- fix: add g7e, p6-b200 and trn2 to volume size unsupported instance families (#6505)
+
+
+## v2.26.0 (2026-10-19)
+
+### New Features
+
+- Add sa-west-1 to JumpStart region_config and djl-neuronx image_uri config (#6478)
+- Add me-west-1 (RUH) JumpStart bucket info to region_config.json (#6455)
+
+
+## v2.25.0 (2026-10-13)
+
+### Bug Fixes
+
+- fix(core): prevent false-positive RoleValidationError under conditional access (#6029)
+- fix(core): resolve HuggingFace version alias in image URI tag (#5722)
+- fix(local): align local mode with the SageMaker service (#6317)
+- fix: make local mode health-check timeout configurable via session config (#5778)
+- fix(model-monitor): honor base_job_name for job definition names (#6372)
+- fix(processing): fix V3 shape regressions + KMS/requirements gaps in processors (#6364)
+- fix: accept CUSTOMIZATION capability in JumpStart hub documents (#6456)
+
+### Tests
+
+- chore(core): sync the bundled SageMaker service model with botocore (#6453)
+
+
 ## v2.24.0 (2026-10-07)
 
 ### New Features

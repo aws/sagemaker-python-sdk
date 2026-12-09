@@ -1,5 +1,187 @@
 # Changelog
 
+## v3.31.0 (2026-11-29)
+
+### New Features
+
+- feat(evaluate): GenAIEvaluator GA on the GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2552)
+- feat(prompt-opt): Prompt Optimization (APO), experimental: PromptOptimizer, per-step APO pipeline step, BaseTrainer.from_prompt, from_hub_model hosting config name (#2333, #2366, #2384, #2473, #2482, #2525)
+- feat(train): experimental HPO for serverless fine-tunes; require an HPO evaluation and pass GenAIEvaluator options through (#2485, #2519)
+- feat(train): Serverful SMTJ recipe selection, instance preferences, MLflow link (#2491)
+- feature: Leaderboard API: Leaderboard and Candidate resources and the launch model (#2387, #2432, #2553)
+- feat(core): ModelMonitorConfig resource (#2328); experimental API marker that warns on every use (#2445, #2464)
+- feat(serve): instance pools, LoRA adapter pooling and sizing, shadow and single-model deployments for fine-tuned models, TracingConfig (#2241, #2252, #2255, #2292, #2342, #2421)
+- feature: register a fine-tuned model package with a base model from ModelBuilder.register (#2419)
+- feat: hub catalog search and caching, trainer job handles, endpoint diagnostics and SDK helpers (#2351)
+- change: update image_uri_configs 11-19-2026
+- change: add missing regions to TensorFlow inference 2.20.0 image URI config (#6566)
+
+### Bug Fixes
+
+- fix(telemetry): resolve SDK version dynamically in user agent (#6546)
+- fix(prompt-opt): multi-variable eval row fill, APO eval row base model labels, grader Lambda without a resource policy, and other APO fixes (#2392, #2397, #2436, #2439, #2448, #2471, #2494, #2549)
+- fix(evaluate): bare judge id resolution and Evaluator.create gaps (#2380, #2443)
+- fix(train): pipeline variables on fine-tunes, serverful pipeline steps, HPO eval job project tag (#2403, #2404, #2406, #2408, #2409, #2552)
+- fix(train): use the verl length budget when it rounds down to SequenceLength (#6573)
+- fix(serve): shadow deploys for JumpStart models, instance pool and tag forwarding fixes (#2212, #2242, #2318, #2372, #2440)
+- fix(core): TracingConfig CreateEndpointConfig contract, JumpStart config entry tolerance, tools data files, tag key casing (#2278, #2287, #2495, #2560, #2562)
+- fix(data_preparer): default one output-location field; read SDG progress from S3OutputPath (#2552)
+
+### Tests
+
+- test(train): sagemaker-mlops on the unit-test PYTHONPATH, unit-test isolation (#2558, #2561); placeholder endpoint in HPO trailing slash test (#2503)
+- test(integ): look up reused fixtures by account-derived name (#6588)
+
+
+## v3.30.0 (2026-11-16)
+
+### New Features
+
+- feature: add DataPreparer for data generation, quality evaluation, and transformation jobs (#6585)
+- feat: support managed pipelines in Pipeline.start and Pipeline.get_all (#6581)
+- feat(workflow): Add IfExpression and Omit for step arguments (#6567)
+- feature: Add pipeline version alias support to Pipeline (#6574)
+- feature: Add HubContentStep and Session.import_hub_content (#6565)
+- feat: update SDK to use latest LMI v30 image for sdk v3.x (#6483)
+- feat: Add `dataset_file_format` parameter to DataSet.create() — allows specifying the dataset format (e.g. "HF_Prompt_Completion", "Bedrock_Converse", "Verl"). Defaults to "Custom"
+- feat: Add `document_schema_version` parameter to DataSet.create() — allows overriding the schema version (valid: "2.0.0", "3.0.0", "4.0.0", "5.0.0"). Defaults to "5.0.0"
+- change: update image_uri_configs 11-06-2026, 11-09-2026, 11-13-2026 and 11-16-2026
+- change: Daily Sync with Botocore v1.44.2 (#6583)
+
+### Bug Fixes
+
+- fix: preserve AgentCore context in RFT handlers (#6571)
+- fix: validate RFT rewards before reporting rollout success (#6572)
+- fix: Python 3.14 tuner tags (#6554) and tuner source staging bucket (#6555) (#6578)
+- fix: apply ModelTrainer output KMS key to tuner source upload (#6555) (#6559)
+- fix: expose local training result from ModelTrainer.train (#6556) (#6560)
+- fix: create AI Registry boto3 clients lazily to avoid import-time region errors (#6558)
+- fix: training-sessions - drop the static model list (#6568)
+- fix: use the shifted input form in training session loss input examples (#6584)
+- fix: use a distinct source URI for the FP pipeline version context (#6540)
+- fix: Update DataSet.create() default document_schema_version from "2.0.0" to "5.0.0" to enable lineage tracking, UI display, and Data Quality evaluation
+- fix: Produce v5-compatible hub content document (DatasetFileFormat, DatasetType: BYOD) instead of legacy v2 fields rejected by the v5 schema
+
+
+## v3.29.0 (2026-11-04)
+
+### New Features
+
+- feat(serve): describe an endpoint's traffic and size workloads from it (#6552)
+- change: update image_uri_configs 11-02-2026
+
+### Bug Fixes
+
+- fix: normalize tar member paths when extracting Bedrock model artifacts (#6543)
+- fix: validate symlinks stay within source root during model packaging (#6545)
+- fix: align recipe git clone error handling with git_utils (#6544)
+- fix(train): shell-quote values written to the training env file (#6517)
+
+### Tests
+
+- test(train): fix shallow SFT integ tests for recipe-catalogue drift (#6562)
+- test(serve): run the recommender integ tests on ml.g6 and ml.g7 instances (#6557)
+- test(train): make hyperparameters-file tests robust to global open/exists calls (#6561)
+- test(mlops): add prompt field to DPO preference integ dataset (#6553)
+
+
+## v3.28.0 (2026-10-29)
+
+### New Features
+
+- feat(mlops): Add AthenaStep pipeline step (#6508)
+- add: metadata for huggingface vllm v0.30 and v0.31 (#6526)
+- change: add eusc-de-east-1 to PyTorch inference 2.6.0 image URI config (#6538)
+- change: add sa-west-1 to PyTorch training image URI config (#6516)
+
+### Bug Fixes
+
+- fix(codegen): restore codestyle-doc-tests compliance after botocore sync (#6523)
+- fix: set VolumeKmsKeyId on ModelStep runtime repack job (#6537)
+- fix: use pipeline code_hash for FrameworkProcessor sourcedir upload (#6494)
+- fix: keep job name in pipeline request for ModelTrainer and HyperparameterTuner (#6323)
+- Fix s3 sse kms validate path (#5931)
+- fix: preserve volume KMS key in HyperparameterTuner training job definition (#6522)
+- fix: close the remaining gaps in optional torch support (#6531)
+- fix(serve): pin pandas below 3.1.0 to unblock serve unit tests (#6524)
+- fix(serve): decouple the SMD orchestrator entrypoint from the container's sagemaker (#6200) (#6534)
+
+### Tests
+
+- test(train): make SFT recipe-override integ tests recipe-proof (#6548)
+
+
+## v3.27.0 (2026-10-21)
+
+### New Features
+
+- feat(mlops): Add ForEach pipeline step (#6473)
+- feat(mlops): Add CleanupStep pipeline step (#6468)
+
+### Bug Fixes
+
+- fix: keep the Transformer's configured session when waiting on or stopping a transform job (#6509)
+- fix: add g7e, p6-b200 and trn2 to volume size unsupported instance families (#6505)
+- fix: carry ModelTrainer checkpoint and retry config into the tuning job definition (#6511)
+- fix: discover base models by Training Sessions capability (#6506)
+- fix: don't treat SageMaker model-package ARN as a HuggingFace model ID (#6513)
+- fix: let ModelBuilder.build() tag the SageMaker Model it creates (#6510)
+- fix: make sagemaker-serve test tooling and serving backends optional (#6512)
+
+
+## v3.26.0 (2026-10-19)
+
+### New Features
+
+- Add sa-west-1 to JumpStart region_config and djl-neuronx image_uri config (#6478)
+- Add me-west-1 (RUH) JumpStart bucket info to region_config.json (#6455)
+- feat(mlops): Add run conditions to step dependencies (#6475)
+
+### Bug Fixes
+
+- fix: emit boto-style tag keys in ModelTrainer pipeline requests (#6485)
+- fix: normalize ModelTrainer Tag objects inherited by HyperparameterTuner (#6482)
+- fix: pass the configured session to ModelBuilder's Model reloads (#6487)
+- fix: preserve all core container fields in ModelBuilder CreateModel requests (#6488)
+- fix: accept core shapes and omitted content types in ModelBuilder.register (#6489)
+- fix(serve): restore JumpStart default instance type from model spec (#6045)
+- fix: put the check steps' output KMS key on ProcessingOutputConfig and send CheckJobConfig tags (#6497)
+- fix: generate repack step for ModelBuilder.register/build in ModelStep (#5828, #5829) (#6338)
+- fix: keep source_code for a pipeline-variable model URI and stop repack mutating caller source (#6490)
+
+### Tests
+
+- test(train): patch mocks at the lookup site so unit tests stop calling AWS (#6491)
+- test(serve): stop unit tests resolving IAM roles over the network (#6496)
+
+
+## v3.25.0 (2026-10-13)
+
+### New Features
+
+- feat(train): add the interactive Training Sessions client surface (#6452)
+
+### Bug Fixes
+
+- fix(core): prevent false-positive RoleValidationError under conditional access (#6029)
+- fix(core): resolve HuggingFace version alias in image URI tag (#5722)
+- fix(local): align local mode with the SageMaker service (#6317)
+- fix: make local mode health-check timeout configurable via session config (#5778)
+- fix(model-monitor): honor base_job_name for job definition names (#6372)
+- fix(processing): fix V3 shape regressions + KMS/requirements gaps in processors (#6364)
+- fix: accept CUSTOMIZATION capability in JumpStart hub documents (#6456)
+- fix(train): bound pydantic to <3.0.0 for cross-package consistency (#6363)
+- fix(train): set input_data_config to None (#6154)
+
+### Tests
+
+- chore(core): sync the bundled SageMaker service model with botocore (#6453)
+- test(train): bound capacity wait in gated JumpStart train test (#6397)
+- test(train): bound capacity wait in SMTJ SFT integ test (#6409)
+- test(train): fail fast in HyperPod SFT integ tests (#6449)
+- test(serve): fix Bedrock resource leaks in Nova integ tests (#6398)
+
+
 ## v3.24.0 (2026-10-07)
 
 ### New Features

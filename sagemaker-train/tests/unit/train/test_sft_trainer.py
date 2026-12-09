@@ -4,6 +4,7 @@ from sagemaker.core.shapes import Tag
 from sagemaker.train.sft_trainer import SFTTrainer
 from sagemaker.train.common import TrainingType
 from sagemaker.core.resources import ModelPackage
+from sagemaker.core.workflow.pipeline_context import PipelineSession
 
 
 class TestSFTTrainer:
@@ -957,7 +958,7 @@ class TestSFTTrainerComputeDispatch:
 
         compute = HyperPodCompute(cluster_name="my-cluster", instance_type="ml.p5.48xlarge")
         trainer = self._make_trainer(compute=compute)
-        with patch.object(trainer, "_train_hyperpod", return_value="job-name") as mock_hp:
+        with patch.object(trainer, "_train_hyperpod", return_value=Mock()) as mock_hp:
             trainer.train(training_dataset="s3://bucket/data.jsonl", wait=False)
             mock_hp.assert_called_once()
 
@@ -1565,13 +1566,26 @@ class TestSFTTrainerSmtjS3DataType:
         mock_session.sagemaker_config = {}
 
         with (
-            patch("sagemaker.train.defaults.TrainDefaults") as mock_defaults,
+            # These three are imported into base_trainer at module level, so
+            # they must be patched in base_trainer's namespace -- patching them
+            # where they are defined does not rebind the reference base_trainer
+            # already holds. Left unpatched there, TrainDefaults hands back a
+            # real Session (so download_file issues a live HeadObject) and
+            # get_recipe_s3_uri calls DescribeHubContent for real. The two
+            # finetune_utils patches below are correct as written, because
+            # _train_serverful_smtj imports those names in its own body, so the
+            # import re-executes while the patch is active.
+            patch("sagemaker.train.base_trainer.TrainDefaults") as mock_defaults,
             patch(
-                "sagemaker.train.common_utils.finetune_utils.get_recipe_s3_uri",
+                "sagemaker.train.base_trainer.resolve_serverful_recipe",
+                return_value=({"Name": "llmft-recipe"}, "llmft"),
+            ),
+            patch(
+                "sagemaker.train.base_trainer.get_recipe_s3_uri",
                 return_value="s3://bucket/recipe.yaml",
             ),
             patch(
-                "sagemaker.train.common_utils.finetune_utils.get_training_image",
+                "sagemaker.train.base_trainer.get_training_image",
                 return_value="img:latest",
             ),
             patch(
@@ -2285,3 +2299,276 @@ class TestSFTTrainerPipelineSession:
         mock_training_job_create.assert_called_once()
         # Result is the actual TrainingJob
         assert result == mock_training_job
+
+
+class TestSFTTrainerPipelineSessionCapture:
+    """Capture behaviour under a PipelineSession.
+
+    Two things happen at different times and are therefore asserted separately:
+
+      1. `@runnable_by_pipeline` returns a `_StepArguments` immediately, WITHOUT running
+         train()'s body. Its `caller_name` comes from `retrieve_caller_name`, which
+         resolves this class via `train` + `input_data_config` -- SFTTrainer carries no
+         `training_image`, so before that branch was widened this was None and
+         `TrainingStep` rejected the step_args at construction.
+      2. The in-body interception block fires only when `TrainingStep` re-executes the
+         captured func. That is what turns the request into the step's arguments.
+
+    Note the two gates key on different objects: the decorator tests
+    `self_instance.sagemaker_session`, the block tests the session resolved by
+    `TrainDefaults.get_sagemaker_session`. Both are set here.
+    """
+
+    @staticmethod
+    def _wire(
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        """Same mock stack the non-pipeline train tests use, with a PipelineSession."""
+        pipeline_session = Mock(spec=PipelineSession)
+        pipeline_session.boto_session = Mock()
+        pipeline_session.boto_session.region_name = "us-west-2"
+        pipeline_session._intercept_create_request = Mock(return_value=None)
+
+        mock_validate_group.return_value = "test-group"
+        mock_resolve_model.return_value = ("test-model", "test-model")
+        mock_get_sagemaker_session.return_value = pipeline_session
+        mock_fine_tuning_options = Mock()
+        mock_fine_tuning_options.to_dict.return_value = {"learning_rate": "0.001"}
+        mock_get_options.return_value = (mock_fine_tuning_options, "model-arn", False)
+        mock_get_role.return_value = "test-role"
+        mock_unique_name.return_value = "test-job-name"
+        # Plain dicts, not bare Mocks. `serialize` walks nested values, and a Mock
+        # auto-creates attributes on access, so it recurses until RecursionError.
+        mock_input_config.return_value = [{"channel_name": "train"}]
+        mock_convert_channels.return_value = [{"channel_name": "train"}]
+        mock_output_config.return_value = {"s3_output_path": "s3://bucket/out"}
+        mock_mlflow_config.return_value = {"tracking_server_name": "t"}
+        mock_model_package_config.return_value = {"model_package_group_name": "test-group"}
+        return pipeline_session
+
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
+    def test_train_under_pipeline_session_returns_step_arguments(
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        from sagemaker.core.workflow.pipeline_context import _StepArguments
+
+        pipeline_session = self._wire(
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
+
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
+        result = trainer.train(wait=False)
+
+        assert isinstance(result, _StepArguments)
+        # The whole point: this was None before the train branch was widened, and a None
+        # caller_name is what TrainingStep rejects.
+        assert result.caller_name == "train"
+        # func and the instance are carried so TrainingStep can re-execute train() later.
+        assert result.func is not None
+        assert result.func_args[0] is trainer
+        # No job was submitted, and the block has NOT fired yet -- only re-execution fires it.
+        mock_training_job_create.assert_not_called()
+        pipeline_session._intercept_create_request.assert_not_called()
+
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
+    def test_re_executing_the_captured_func_intercepts_a_normalised_request(
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        """Drives the path TrainingStep.arguments takes, which is what fires the block."""
+        pipeline_session = self._wire(
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
+
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+        )
+        step_args = trainer.train(wait=False)
+
+        # What TrainingStep.arguments does via execute_job_functions.
+        step_args.func(*step_args.func_args, **step_args.func_kwargs)
+
+        pipeline_session._intercept_create_request.assert_called_once()
+        request, _second, func_name = pipeline_session._intercept_create_request.call_args[0]
+
+        # The interception name TrainingStep's guard is keyed to.
+        assert func_name == "train"
+        # PascalCase conversion happened.
+        assert "InputDataConfig" in request
+        assert "input_data_config" not in request
+        # session/region are transport, not request members.
+        assert "Session" not in request and "Region" not in request
+        # The step supplies the job name at execution, so the producer must not bake one in.
+        assert "TrainingJobName" not in request
+        # Tags normalised from the lowercase JumpStart form to Key/Value.
+        assert request["Tags"] and all(
+            set(t) == {"Key", "Value"} for t in request["Tags"]
+        ), request["Tags"]
+        # Still no job submitted, even on the re-execution pass.
+        mock_training_job_create.assert_not_called()
+
+    @patch("sagemaker.train.sft_trainer._resolve_model_and_name")
+    @patch("sagemaker.train.sft_trainer._get_fine_tuning_options_and_model_arn")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_role")
+    @patch("sagemaker.train.sft_trainer.TrainDefaults.get_sagemaker_session")
+    @patch("sagemaker.train.sft_trainer._get_unique_name")
+    @patch("sagemaker.train.sft_trainer._validate_and_resolve_model_package_group")
+    @patch("sagemaker.train.sft_trainer._create_input_data_config")
+    @patch("sagemaker.train.sft_trainer._convert_input_data_to_channels")
+    @patch("sagemaker.train.sft_trainer._create_output_config")
+    @patch("sagemaker.train.sft_trainer._create_mlflow_config")
+    @patch("sagemaker.train.sft_trainer._create_model_package_config")
+    @patch("sagemaker.core.resources.TrainingJob.create")
+    def test_a_user_supplied_tag_object_is_normalised_alongside_the_dict_tags(
+        self,
+        mock_training_job_create,
+        mock_model_package_config,
+        mock_mlflow_config,
+        mock_output_config,
+        mock_convert_channels,
+        mock_input_config,
+        mock_validate_group,
+        mock_unique_name,
+        mock_get_sagemaker_session,
+        mock_get_role,
+        mock_get_options,
+        mock_resolve_model,
+    ):
+        """Covers the non-dict arm of the Tags comprehension, which is genuinely reachable.
+
+        The list the block normalises is heterogeneous by construction: train() builds it as
+        `_get_studio_tags(...)` -- lowercase dicts -- then `tags.extend(self.tags or [])`,
+        and `BaseTrainer.tags` is typed `Optional[List[Tag]]`. So a caller passing `Tag`
+        pydantic objects puts both shapes in one list, and the `else {"Key": t.key, ...}`
+        arm handles them. The sibling test above supplies only the dict form, so it exercises
+        the isinstance-true arm alone.
+        """
+        from sagemaker.core.training.configs import Tag
+
+        pipeline_session = self._wire(
+            mock_training_job_create,
+            mock_model_package_config,
+            mock_mlflow_config,
+            mock_output_config,
+            mock_convert_channels,
+            mock_input_config,
+            mock_validate_group,
+            mock_unique_name,
+            mock_get_sagemaker_session,
+            mock_get_role,
+            mock_get_options,
+            mock_resolve_model,
+        )
+
+        # A pydantic Tag, not a dict -- assert that rather than trusting the type hint,
+        # since it is what routes execution to the else arm.
+        user_tag = Tag(key="owner", value="jaya")
+        assert not isinstance(user_tag, dict)
+
+        trainer = SFTTrainer(
+            model="test-model",
+            model_package_group="test-group",
+            training_dataset="s3://bucket/train",
+            sagemaker_session=pipeline_session,
+            tags=[user_tag],
+        )
+        step_args = trainer.train(wait=False)
+        step_args.func(*step_args.func_args, **step_args.func_kwargs)
+
+        request, _second, _func_name = pipeline_session._intercept_create_request.call_args[0]
+
+        # Every tag ends in the same Key/Value shape regardless of which arm produced it.
+        assert all(set(t) == {"Key", "Value"} for t in request["Tags"]), request["Tags"]
+        # The Tag object survived as a normalised entry -- not dropped, and not left as
+        # {"Key": None, "Value": None}, which is what the dict arm would have yielded had
+        # isinstance wrongly matched it.
+        assert {"Key": "owner", "Value": "jaya"} in request["Tags"], request["Tags"]
+        # The studio dict tags are still there too, so the else arm did not displace them.
+        assert len(request["Tags"]) > 1, request["Tags"]
+        mock_training_job_create.assert_not_called()

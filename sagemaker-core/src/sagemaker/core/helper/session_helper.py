@@ -962,6 +962,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         vpc_config=None,
         enable_network_isolation=None,
         role=None,
+        tracing_config_dict=None,
     ):
         """Create an SageMaker ``Endpoint`` from a list of production variants.
 
@@ -996,6 +997,9 @@ class Session(object):  # pylint: disable=too-many-public-methods
                 artifacts. After the endpoint is created, the inference code
                 might use the IAM role if it needs to access some AWS resources.
                 (default: None).
+            tracing_config_dict (dict): Specifies trace capture configuration, the
+                TracingConfig of the CreateEndpointConfig request. It comes last, after the
+                parameters that callers may pass positionally. (default: None).
         Returns:
             str: The name of the created ``Endpoint``.
         """
@@ -1011,6 +1015,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
             vpc_config=vpc_config,
             enable_network_isolation=enable_network_isolation,
             role=role,
+            tracing_config_dict=tracing_config_dict,
         )
         endpoint_tags = _append_project_tags(format_tags(tags))
 
@@ -1037,6 +1042,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         vpc_config=None,
         enable_network_isolation=None,
         role=None,
+        tracing_config_dict=None,
     ):
         """Build the ``CreateEndpointConfig`` request, applying config defaults.
 
@@ -1051,6 +1057,12 @@ class Session(object):  # pylint: disable=too-many-public-methods
                 instance_supports_kms(production_variant["InstanceType"])
                 for production_variant in production_variants
                 if "InstanceType" in production_variant
+            ]
+            + [
+                # A variant with instance pools names its instance types in its InstancePools.
+                instance_supports_kms(pool["InstanceType"])
+                for production_variant in production_variants
+                for pool in production_variant.get("InstancePools") or []
             ]
         )
 
@@ -1108,6 +1120,8 @@ class Session(object):  # pylint: disable=too-many-public-methods
             config_options["Tags"] = endpoint_config_tags
         if kms_key:
             config_options["KmsKeyId"] = kms_key
+        if tracing_config_dict is not None:
+            config_options["TracingConfig"] = tracing_config_dict
         if data_capture_config_dict is not None:
             inferred_data_capture_config_dict = update_nested_dictionary_with_values_from_config(
                 data_capture_config_dict, ENDPOINT_CONFIG_DATA_CAPTURE_PATH, sagemaker_session=self
@@ -1195,6 +1209,73 @@ class Session(object):  # pylint: disable=too-many-public-methods
         return self._intercept_create_request(
             config_options, submit, self.create_endpoint_config.__name__
         )
+
+    def import_hub_content(
+        self,
+        hub_name,
+        hub_content_name,
+        hub_content_type,
+        document_schema_version,
+        hub_content_document,
+        hub_content_version=None,
+        hub_content_display_name=None,
+        hub_content_description=None,
+        hub_content_markdown=None,
+        support_status=None,
+        hub_content_search_keywords=None,
+        tags=None,
+    ):
+        """Import content into a SageMaker hub.
+
+        This is the producer for a pipeline ``HubContentStep``.
+
+        Args:
+            hub_name (str): Name or ARN of the hub to import into.
+            hub_content_name (str): Name of the hub content.
+            hub_content_type (str): Type of the hub content, for example
+                ``Model``, ``DataSet`` or ``JsonDoc``.
+            document_schema_version (str): Version of the content document schema.
+            hub_content_document (Union[str, dict]): The content document. A dict
+                is serialized to JSON when the request is sent.
+            hub_content_version (str): Version to import. When omitted, the
+                service assigns the next version.
+            hub_content_display_name (str): Display name of the hub content.
+            hub_content_description (str): Description of the hub content.
+            hub_content_markdown (str): Markdown description of the hub content.
+            support_status (str): Support status of the hub content.
+            hub_content_search_keywords (list[str]): Searchable keywords.
+            tags (Optional[Tags]): Tags to apply to the hub content.
+
+        Returns:
+            dict: The ``ImportHubContent`` response. Under a ``PipelineSession``
+            the captured step arguments are returned instead and no service call
+            is made.
+        """
+        request = {
+            "HubName": hub_name,
+            "HubContentName": hub_content_name,
+            "HubContentType": hub_content_type,
+            "DocumentSchemaVersion": document_schema_version,
+            "HubContentDocument": hub_content_document,
+        }
+        optional = {
+            "HubContentVersion": hub_content_version,
+            "HubContentDisplayName": hub_content_display_name,
+            "HubContentDescription": hub_content_description,
+            "HubContentMarkdown": hub_content_markdown,
+            "SupportStatus": support_status,
+            "HubContentSearchKeywords": hub_content_search_keywords,
+            "Tags": _append_project_tags(format_tags(tags)),
+        }
+        request.update({key: value for key, value in optional.items() if value is not None})
+
+        def submit(request):
+            if isinstance(request["HubContentDocument"], dict):
+                request["HubContentDocument"] = json.dumps(request["HubContentDocument"])
+            logger.info("Importing hub content %s into hub %s", hub_content_name, hub_name)
+            return self.sagemaker_client.import_hub_content(**request)
+
+        return self._intercept_create_request(request, submit, self.import_hub_content.__name__)
 
     def create_endpoint(self, endpoint_name, config_name, tags=None, wait=True, live_logging=False):
         """Create an Amazon SageMaker ``Endpoint`` according to the configuration in the request.
@@ -2873,6 +2954,8 @@ def production_variant(
     managed_instance_scaling=None,
     routing_config=None,
     inference_ami_version=None,
+    instance_pools=None,
+    variant_instance_provision_timeout=None,
 ):
     """Create a production variant description suitable for use in a ``ProductionVariant`` list.
 
@@ -2906,6 +2989,14 @@ def production_variant(
             https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-inference-code.html
             #your-algorithms
             -inference-algo-ping-requests
+        instance_pools (list[dict]): The ``InstancePools`` of this production variant: up to
+            five ``{"InstanceType", "Priority", "ModelNameOverride"}`` dicts that SageMaker
+            provisions from in priority order (1 is highest), falling back to the next pool when
+            it lacks capacity. When set, it replaces ``instance_type``, which is then not sent
+            (default: None).
+        variant_instance_provision_timeout (int): The total time, in seconds, that SageMaker
+            spends provisioning the variant's instances across its ``instance_pools``. Only used
+            with ``instance_pools`` (default: None).
 
     Returns:
         dict[str, str]: An SageMaker ``ProductionVariant`` description
@@ -2928,7 +3019,14 @@ def production_variant(
     else:
         initial_instance_count = initial_instance_count or 1
         production_variant_configuration["InitialInstanceCount"] = initial_instance_count
-        production_variant_configuration["InstanceType"] = instance_type
+        if instance_pools:
+            production_variant_configuration["InstancePools"] = instance_pools
+            update_args(
+                production_variant_configuration,
+                VariantInstanceProvisionTimeoutInSeconds=variant_instance_provision_timeout,
+            )
+        else:
+            production_variant_configuration["InstanceType"] = instance_type
         update_args(
             production_variant_configuration,
             VolumeSizeInGB=volume_size,

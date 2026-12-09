@@ -50,6 +50,11 @@ EXPECTED_STEP_TYPES = {
     "INFERENCE_COMPONENT": "InferenceComponent",
     "LINEAGE": "Lineage",
     "JOB": "Job",
+    "CLEANUP": "Cleanup",
+    "HUB_CONTENT": "HubContent",
+    "FOR_EACH": "ForEach",
+    "ATHENA": "Athena",
+    "BEDROCK_ADVANCED_PROMPT_OPTIMIZATION": "BedrockAdvancedPromptOptimization",
 }
 
 
@@ -127,6 +132,31 @@ def test_job_config_document_is_a_string_property():
 
     # Contrast: a modeled structure member does get walked.
     assert isinstance(step.properties.SecondaryStatusTransitions, Properties)
+
+
+def test_job_config_document_reference_descends_into_the_document():
+    step = JobStep(name="my-job")
+    document = step.properties.JobConfigDocument
+
+    assert document.DatasetArn.expr == {"Get": "Steps.my-job.JobConfigDocument.DatasetArn"}
+    assert document.ServiceOutput.MlflowDetails.RunId.expr == {
+        "Get": "Steps.my-job.JobConfigDocument.ServiceOutput.MlflowDetails.RunId"
+    }
+    assert document.OutputDatasetArns[0].expr == {
+        "Get": "Steps.my-job.JobConfigDocument.OutputDatasetArns[0]"
+    }
+    assert document.DatasetArn._referenced_steps == [step]
+
+
+def test_job_config_document_does_not_answer_non_document_attributes():
+    # Only PascalCase names are JSON keys. Anything else must still raise, so
+    # duck-typing probes (``hasattr(x, "arn")``, copy/pickle hooks) see no member.
+    document = JobStep(name="my-job").properties.JobConfigDocument
+
+    assert not hasattr(document, "arn")
+    assert not hasattr(document, "__deepcopy__")
+    with pytest.raises(AttributeError):
+        document._private
 
 
 def test_job_step_properties_reference_the_step_instance():

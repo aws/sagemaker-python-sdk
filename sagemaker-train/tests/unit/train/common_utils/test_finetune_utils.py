@@ -35,6 +35,7 @@ from sagemaker.train.common_utils.finetune_utils import (
     _is_hub_content_not_found,
     _validate_s3_path_exists,
     _parse_sequence_length,
+    _sequence_length_ceiling,
 )
 from sagemaker.core.resources import ModelPackage, ModelPackageGroup
 from sagemaker.ai_registry.dataset import DataSet
@@ -674,7 +675,9 @@ class TestFinetuneUtils:
 
         assert config.s3_output_path == "s3://bucket/output"
         assert config.kms_key_id == "kms-key"
-        mock_validate_s3.assert_called_once_with("s3://bucket/output", mock_session)
+        mock_validate_s3.assert_called_once_with(
+            "s3://bucket/output", mock_session, kms_key_id="kms-key"
+        )
 
     def test__convert_input_data_to_channels(self):
 
@@ -877,6 +880,24 @@ class TestFinetuneUtils:
         )
         mock_s3_client.put_object.assert_called_once_with(
             Bucket="test-bucket", Key="prefix/", Body=b""
+        )
+
+    @patch("boto3.client")
+    def test__validate_s3_path_exists_with_prefix_not_exists_kms(self, mock_boto_client):
+        """Test S3 path validation uses SSE-KMS when kms_key_id is provided"""
+        mock_session = Mock()
+        mock_s3_client = Mock()
+        mock_session.boto_session.client.return_value = mock_s3_client
+        mock_s3_client.list_objects_v2.return_value = {}  # No contents
+
+        _validate_s3_path_exists("s3://test-bucket/prefix", mock_session, kms_key_id="kms-key")
+
+        mock_s3_client.put_object.assert_called_once_with(
+            Bucket="test-bucket",
+            Key="prefix/",
+            Body=b"",
+            ServerSideEncryption="aws:kms",
+            SSEKMSKeyId="kms-key",
         )
 
 
@@ -1267,6 +1288,81 @@ class TestResolveIntermediateCheckpointMpg:
 
     def test__parse_sequence_length_with_empty(self):
         assert _parse_sequence_length("") == 0
+
+    def test__sequence_length_ceiling_prefers_length_param_max_over_label(self):
+        # verl-grpo-rlvr-gemma-4-e4b-it-lora: 20480-token budget labelled "16K".
+        options = {
+            "max_prompt_length": {"default": 16384, "min": 512, "max": 20480},
+            "max_response_length": {"default": 4096, "min": 100, "max": 20480},
+        }
+        assert _sequence_length_ceiling(options, "16K") == 20480
+
+    def test__sequence_length_ceiling_uses_dataset_max_len_max(self):
+        assert _sequence_length_ceiling({"dataset_max_len": {"max": 24576}}, "16K") == 24576
+
+    def test__sequence_length_ceiling_falls_back_to_label(self):
+        assert _sequence_length_ceiling({"max_prompt_length": {"default": 1024}}, "8K") == 8192
+
+    def test__sequence_length_ceiling_ignores_max_outside_label_bucket(self):
+        # llmft llama-3-2-1b-instruct SFT: generic 131072 max on a "4K" recipe.
+        options = {"dataset_max_len": {"default": 4096, "min": 256, "max": 131072}}
+        assert _sequence_length_ceiling(options, "4K") == 4096
+
+    def test__sequence_length_ceiling_falls_back_to_label_when_budgets_disagree(self):
+        options = {
+            "max_prompt_length": {"default": 16384, "max": 20480},
+            "max_response_length": {"default": 4096, "max": 30000},
+        }
+        assert _sequence_length_ceiling(options, "16K") == 16384
+
+    def test__sequence_length_ceiling_ignores_max_below_label(self):
+        assert _sequence_length_ceiling({"dataset_max_len": {"max": 2048}}, "4K") == 4096
+
+    def test__sequence_length_ceiling_none_without_label(self):
+        assert _sequence_length_ceiling({"max_prompt_length": {"max": 20480}}, None) is None
+
+    @patch("sagemaker.train.common_utils.finetune_utils._get_hub_content_metadata")
+    def test__get_fine_tuning_options_rl_defaults_fit_floored_label(self, mock_get_hub_content):
+        mock_session = Mock()
+        mock_session.boto_session.region_name = "us-west-2"
+        mock_s3 = Mock()
+        mock_s3.get_object.return_value = {
+            "Body": Mock(
+                read=Mock(
+                    return_value=(
+                        b'{"max_prompt_length": {"type": "integer", "default": 16384,'
+                        b' "min": 512, "max": 20480},'
+                        b' "max_response_length": {"type": "integer", "default": 4096,'
+                        b' "min": 100, "max": 20480}}'
+                    )
+                )
+            )
+        }
+        mock_session.boto_session.client.return_value = mock_s3
+        mock_get_hub_content.return_value = {
+            "hub_content_arn": "arn:aws:sagemaker:us-west-2:123456789012:model/test-model",
+            "hub_content_document": {
+                "GatedBucket": False,
+                "RecipeCollection": [
+                    {
+                        "CustomizationTechnique": "RLVR",
+                        "SmtjRecipeTemplateS3Uri": "s3://bucket/template.yaml",
+                        "SmtjOverrideParamsS3Uri": "s3://bucket/params.json",
+                        "Peft": "LORA",
+                        "SequenceLength": "16K",
+                    }
+                ],
+            },
+        }
+
+        options, _, _ = _get_fine_tuning_options_and_model_arn(
+            "test-model", "RLVR", "LORA", mock_session
+        )
+
+        options.validate_length_constraints()
+        options.max_response_length = 4097
+        with pytest.raises(ValueError, match="exceeds the recipe's supported sequence length"):
+            options.validate_length_constraints()
 
     @patch("sagemaker.train.common_utils.finetune_utils._get_hub_content_metadata")
     def test__get_fine_tuning_options_filters_by_exact_sequence_length(self, mock_get_hub_content):
@@ -2091,3 +2187,86 @@ class TestDefaultBucketOwnershipGuard:
 
         with pytest.raises(ValueError, match="not owned by account"):
             _validate_s3_path_exists("s3://sagemaker-us-west-2-111122223333/output", mock_session)
+
+
+class TestPipelineVariableDataset:
+    """A dataset known only at pipeline execution passes through the channel builders."""
+
+    @staticmethod
+    def _variable():
+        from sagemaker.core.workflow.parameters import ParameterString
+
+        return ParameterString(name="TrainData")
+
+    @patch("sagemaker.train.common_utils.finetune_utils._validate_dataset_arn")
+    def test__extract_dataset_source_returns_a_pipeline_variable_unvalidated(self, mock_validate):
+        variable = self._variable()
+
+        assert _extract_dataset_source(variable, "training_dataset") is variable
+        mock_validate.assert_not_called()
+
+    def test__create_input_data_config_keeps_pipeline_variables(self):
+        from sagemaker.core.workflow.parameters import ParameterString
+
+        training = self._variable()
+        validation = ParameterString(name="ValidationData")
+
+        config = _create_input_data_config(training, validation)
+
+        assert [c.channel_name for c in config] == ["train", "validation"]
+        assert config[0].data_source is training
+        assert config[1].data_source is validation
+
+    @pytest.mark.parametrize("s3_data_type", ["S3Prefix", "Converse"])
+    def test__convert_input_data_to_channels_maps_a_pipeline_variable_to_s3(self, s3_data_type):
+        from sagemaker.core.utils.utils import serialize
+
+        variable = self._variable()
+        input_data = [InputData(channel_name="train", data_source=variable)]
+
+        channels = _convert_input_data_to_channels(input_data, s3_data_type=s3_data_type)
+
+        s3_source = channels[0].data_source.s3_data_source
+        assert s3_source.s3_uri is variable
+        assert s3_source.s3_data_type == s3_data_type
+        assert "DatasetSource" not in serialize(channels[0].data_source)
+
+    def test__convert_input_data_to_channels_still_maps_an_arn_to_a_dataset_source(self):
+        arn = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/Hub/DataSet/ds/1.0.0"
+        input_data = [InputData(channel_name="train", data_source=arn)]
+
+        channels = _convert_input_data_to_channels(input_data)
+
+        assert channels[0].data_source.dataset_source.dataset_arn == arn
+
+    @patch("sagemaker.train.common_utils.finetune_utils._validate_dataset_arn")
+    def test__extract_dataset_source_keeps_a_dataset_source_placeholder(self, mock_validate):
+        from sagemaker.core.training.configs import DatasetSource
+
+        dataset = DatasetSource(dataset_arn=self._variable())
+
+        assert _extract_dataset_source(dataset, "training_dataset") is dataset
+        mock_validate.assert_not_called()
+
+    def test__extract_dataset_source_unwraps_a_literal_dataset_source_arn(self):
+        from sagemaker.core.training.configs import DatasetSource
+
+        arn = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/Hub/DataSet/ds/1.0.0"
+
+        assert _extract_dataset_source(DatasetSource(dataset_arn=arn), "training_dataset") == arn
+        with pytest.raises(ValueError, match="training_dataset must be a valid"):
+            _extract_dataset_source(DatasetSource(dataset_arn="not-an-arn"), "training_dataset")
+
+    def test__convert_input_data_to_channels_maps_a_dataset_source_placeholder(self):
+        from sagemaker.core.utils.utils import serialize
+        from sagemaker.core.training.configs import DatasetSource
+
+        variable = self._variable()
+        input_data = [
+            InputData(channel_name="train", data_source=DatasetSource(dataset_arn=variable))
+        ]
+
+        channels = _convert_input_data_to_channels(input_data, s3_data_type="Converse")
+
+        assert channels[0].data_source.dataset_source.dataset_arn is variable
+        assert "S3DataSource" not in serialize(channels[0].data_source)
