@@ -52,6 +52,31 @@ class TestTorchServePrepare(unittest.TestCase):
         mock_inference_spec.prepare.assert_called_once_with(str(model_path))
         mock_capture.assert_called_once()
 
+    @patch("sagemaker.serve.model_server.torchserve.prepare.capture_dependencies")
+    @patch("sagemaker.serve.model_server.torchserve.prepare.is_1p_image_uri", return_value=False)
+    def test_prepare_for_torchserve_returns_serve_pkl_digest(self, mock_is_1p, mock_capture):
+        """The returned digest is the SHA-256 of serve.pkl and matches metadata.json."""
+        import hashlib
+        from sagemaker.core.remote_function.core.serialization import _MetaData
+        from sagemaker.serve.model_server.torchserve.prepare import prepare_for_torchserve
+
+        model_path = Path(self.temp_dir) / "model"
+        code_dir = model_path / "code"
+        code_dir.mkdir(parents=True)
+        (code_dir / "serve.pkl").write_bytes(b"pickled spec")
+
+        digest = prepare_for_torchserve(
+            model_path=str(model_path),
+            shared_libs=[],
+            dependencies={},
+            session=Mock(),
+            image_uri="test-image",
+        )
+
+        self.assertEqual(digest, hashlib.sha256(b"pickled spec").hexdigest())
+        recorded = _MetaData.from_json((code_dir / "metadata.json").read_bytes())
+        self.assertEqual(recorded.sha256_hash, digest)
+
     @patch("os.rename")
     @patch("sagemaker.serve.model_server.torchserve.prepare.compute_hash")
     @patch("sagemaker.serve.model_server.torchserve.prepare.capture_dependencies")

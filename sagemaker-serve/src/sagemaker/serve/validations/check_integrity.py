@@ -3,9 +3,15 @@
 from __future__ import absolute_import
 import hmac
 import hashlib
+import os
 from pathlib import Path
 
 from sagemaker.core.remote_function.core.serialization import _MetaData
+
+# Container environment variable carrying the expected SHA-256 of serve.pkl. It is a digest,
+# not a secret. It travels with the model definition (CreateModel), which a writer of the S3
+# model artifact cannot change, unlike metadata.json, which is stored next to the pickle.
+PICKLE_SHA256_ENV_VAR = "SAGEMAKER_SERVE_PICKLE_SHA256"
 
 
 def compute_hash(buffer: bytes) -> str:
@@ -17,11 +23,15 @@ def perform_integrity_check(buffer: bytes, metadata_path: Path):
     """Validates the integrity of bytes by comparing the hash value."""
     actual_hash_value = compute_hash(buffer=buffer)
 
-    if not Path.exists(metadata_path):
-        raise ValueError("Path to metadata.json does not exist")
+    # Prefer the digest pinned in the container environment; fall back to metadata.json for
+    # models built before the digest was pinned.
+    expected_hash_value = os.environ.get(PICKLE_SHA256_ENV_VAR)
+    if not expected_hash_value:
+        if not Path.exists(metadata_path):
+            raise ValueError("Path to metadata.json does not exist")
 
-    with open(str(metadata_path), "rb") as md:
-        expected_hash_value = _MetaData.from_json(md.read()).sha256_hash
+        with open(str(metadata_path), "rb") as md:
+            expected_hash_value = _MetaData.from_json(md.read()).sha256_hash
 
     if not hmac.compare_digest(expected_hash_value, actual_hash_value):
         raise ValueError("Integrity check for the serialized function or data failed.")

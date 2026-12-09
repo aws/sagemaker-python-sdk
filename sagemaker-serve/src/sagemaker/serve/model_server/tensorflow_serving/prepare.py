@@ -20,12 +20,15 @@ def prepare_for_tf_serving(
     model_path: str,
     shared_libs: List[str],
     dependencies: Dict[str, Any],
-) -> None:
+) -> str:
     """Prepares the model for serving.
 
-    Nothing is returned: the SHA-256 digest of ``serve.pkl`` is recorded in
-    ``metadata.json`` and verified against it in the container, so there is no secret to
-    hand back to the caller.
+    The SHA-256 digest of ``serve.pkl`` is recorded in ``metadata.json`` and returned so the
+    caller can pin it in the container environment (``SAGEMAKER_SERVE_PICKLE_SHA256``), where
+    it is verified before ``serve.pkl`` is loaded. The digest is not a secret.
+
+    Returns:
+        str: The SHA-256 hex digest of ``serve.pkl``.
 
     Args:
         model_path (str): Path to the model directory.
@@ -62,3 +65,4 @@ def prepare_for_tf_serving(
     hash_value = compute_hash(buffer=buffer)
     with open(str(code_dir.joinpath("metadata.json")), "wb") as metadata:
         metadata.write(_MetaData(hash_value).to_json())
+    return hash_value
