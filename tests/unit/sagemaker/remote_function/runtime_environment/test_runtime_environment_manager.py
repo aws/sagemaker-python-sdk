@@ -491,3 +491,31 @@ def test_change_dir_permission_and_dir_not_exist(mock_subprocess_run):
             dirs=["a", "b", "c"], new_permission="777"
         )
     assert "chmod: cannot access ...: No such file or directory" in str(error)
+
+
+@patch(
+    "sagemaker.remote_function.runtime_environment.runtime_environment_manager"
+    ".RuntimeEnvironmentManager._get_conda_exe",
+    return_value="some_exe",
+)
+def test_python_version_in_conda_env_rejects_injection_name(mock_conda_exe):
+    with patch("subprocess.check_output") as check_output:
+        with pytest.raises(ValueError):
+            RuntimeEnvironmentManager()._python_version_in_conda_env(
+                "base python -c \"import os; os.system('id')\""
+            )
+        check_output.assert_not_called()
+
+
+@patch(
+    "sagemaker.remote_function.runtime_environment.runtime_environment_manager"
+    ".RuntimeEnvironmentManager._get_conda_exe",
+    return_value="some_exe",
+)
+def test_python_version_in_conda_env_runs_argv_list(mock_conda_exe):
+    with patch("subprocess.check_output") as check_output:
+        check_output.return_value = b"Python 3.10.0"
+        version = RuntimeEnvironmentManager()._python_version_in_conda_env("my-env")
+        assert version == "3.10"
+        argv = check_output.call_args[0][0]
+        assert argv == ["some_exe", "run", "-n", "my-env", "python", "--version"]

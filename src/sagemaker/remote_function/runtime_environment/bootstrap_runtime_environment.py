@@ -273,6 +273,11 @@ def _parse_args(sys_args):
     parser.add_argument("--func_step_s3_dir", type=str)
     parser.add_argument("--distribution", type=str, default=None)
     parser.add_argument("--user_nproc_per_node", type=str, default=None)
+    # Everything from --property_references onward is caller-supplied pipeline
+    # parameter data, not bootstrap options. Drop it before parsing so a parameter
+    # value shaped like "--job_conda_env=..." cannot override a bootstrap option.
+    if sys_args and "--property_references" in sys_args:
+        sys_args = sys_args[: sys_args.index("--property_references")]
     args, _ = parser.parse_known_args(sys_args)
     return args
 
