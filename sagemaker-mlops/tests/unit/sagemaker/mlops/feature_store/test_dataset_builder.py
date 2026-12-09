@@ -296,6 +296,98 @@ class TestDatasetBuilder:
         assert len(builder._feature_groups_to_be_merged) == 1
 
 
+class TestEventTimeSql:
+    @pytest.fixture
+    def builder(self):
+        return DatasetBuilder(
+            _sagemaker_session=Mock(), _base=Mock(), _output_path="s3://bucket/out"
+        )
+
+    @pytest.mark.parametrize(
+        "feature_type,cast",
+        [
+            (FeatureTypeEnum.STRING, "from_iso8601_timestamp"),
+            (FeatureTypeEnum.INTEGRAL, "from_unixtime"),
+            (FeatureTypeEnum.FRACTIONAL, "from_unixtime"),
+        ],
+    )
+    @pytest.mark.parametrize("bounds", [(True, False), (False, True), (True, True)])
+    def test_event_time_range_casts(self, builder, feature_type, cast, bounds):
+        feature = FeatureDefinition(feature_name="event_time", feature_type=feature_type)
+        start = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
+        end = datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc)
+        builder.with_event_time_range(start if bounds[0] else None, end if bounds[1] else None)
+
+        conditions = builder._construct_event_time_conditions("origin_0", feature)
+
+        expected = []
+        if bounds[0]:
+            expected.append(f'{cast}(origin_0."event_time") >= from_unixtime(1704067200.0)')
+        if bounds[1]:
+            expected.append(f'{cast}(origin_0."event_time") <= from_unixtime(1704153600.0)')
+        assert conditions == expected
+
+    def test_event_time_range_without_bounds(self, builder):
+        feature = FeatureDefinition(feature_name="event_time", feature_type="String")
+        assert builder._construct_event_time_conditions("origin_0", feature) == []
+
+    @pytest.mark.parametrize(
+        "base_type,joined_type,base_cast,joined_cast",
+        [
+            ("String", "String", "from_iso8601_timestamp", "from_iso8601_timestamp"),
+            ("String", "Fractional", "from_iso8601_timestamp", "from_unixtime"),
+            ("Fractional", "String", "from_unixtime", "from_iso8601_timestamp"),
+            ("Fractional", "Fractional", "from_unixtime", "from_unixtime"),
+            ("Integral", "String", "from_unixtime", "from_iso8601_timestamp"),
+            (FeatureTypeEnum.STRING, "String", "from_iso8601_timestamp", "from_iso8601_timestamp"),
+        ],
+    )
+    def test_point_in_time_join_casts(
+        self, builder, base_type, joined_type, base_cast, joined_cast
+    ):
+        builder._event_time_identifier_feature_name = "event_time"
+        builder._event_time_identifier_feature_type = base_type
+        builder.point_in_time_accurate_join()
+        fg = FeatureGroupToBeMerged(
+            features=["id", "event_time"],
+            included_feature_names=["id", "event_time"],
+            projected_feature_names=["id", "event_time"],
+            catalog="AwsDataCatalog",
+            database="db",
+            table_name="table",
+            record_identifier_feature_name="id",
+            event_time_identifier_feature=FeatureDefinition(
+                feature_name="event_time", feature_type=joined_type
+            ),
+            target_feature_name_in_base="id",
+        )
+
+        assert builder._construct_join_condition(fg, "1") == (
+            '\nJOIN fg_1\nON fg_base."id" = fg_1."id"'
+            f'\nAND {base_cast}(fg_base."event_time") >= '
+            f'{joined_cast}(fg_1."event_time")'
+        )
+
+    def test_join_without_point_in_time(self, builder):
+        fg = FeatureGroupToBeMerged(
+            features=["id", "event_time"],
+            included_feature_names=["id", "event_time"],
+            projected_feature_names=["id", "event_time"],
+            catalog="AwsDataCatalog",
+            database="db",
+            table_name="table",
+            record_identifier_feature_name="id",
+            event_time_identifier_feature=FeatureDefinition(
+                feature_name="event_time", feature_type="String"
+            ),
+            target_feature_name_in_base="id",
+        )
+
+        assert builder._construct_join_condition(fg, "1") == (
+            '\nJOIN fg_1\nON fg_base."id" = fg_1."id"'
+        )
+
+
 class TestDatasetBuilderCreate:
     @pytest.fixture
     def mock_session(self):
