@@ -20,6 +20,7 @@ import subprocess
 import json
 import os
 import shlex
+import re
 import sys
 from pathlib import Path
 import logging
@@ -187,7 +188,10 @@ def set_env(
     # Hyperparameters
     hps = deserialize_hyperparameters(hyperparameters_config)
     for key, value in hps.items():
-        key_upper = key.replace("-", "_").upper()
+        # The name is exported as a bash variable, so anything outside [A-Za-z0-9_] (the
+        # "." in "SageMaker.MlflowRunId", "-") becomes "_". SM_HPS and hyperparameters.json
+        # keep the original name.
+        key_upper = re.sub(r"[^0-9A-Za-z_]", "_", key).upper()
         env_vars[f"SM_HP_{key_upper}"] = value
     env_vars["SM_HPS"] = hps
 

@@ -19,6 +19,7 @@ from typing import Dict, Union, List, TYPE_CHECKING
 
 import attr
 
+import botocore.exceptions
 import botocore.loaders
 
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 class PropertiesMeta(ABCMeta):
     """Load an internal shapes attribute from the botocore service model
 
-    for sagemaker, emr, and athena services.
+    for sagemaker, emr, athena, and bedrock services.
     """
 
     _shapes_map = dict()
@@ -50,6 +51,22 @@ class PropertiesMeta(ABCMeta):
             mcs._shapes_map["athena"] = athena_model["shapes"]
 
         return super().__new__(mcs, *args, **kwargs)
+
+    @classmethod
+    def _load_bedrock_shapes(mcs) -> Dict:
+        """Load the bedrock shapes on first use and cache them.
+
+        Loaded lazily so that users who never build a bedrock ``Properties`` do not
+        pay for parsing the service model. Older botocore builds may not ship the
+        bedrock model; the map is then empty.
+        """
+        if "bedrock" not in mcs._shapes_map:
+            try:
+                model = botocore.loaders.Loader().load_service_model("bedrock", "service-2")
+                mcs._shapes_map["bedrock"] = model["shapes"]
+            except botocore.exceptions.UnknownServiceError:
+                mcs._shapes_map["bedrock"] = {}
+        return mcs._shapes_map["bedrock"]
 
 
 class Properties(StepOutput, metaclass=PropertiesMeta):
@@ -80,6 +97,8 @@ class Properties(StepOutput, metaclass=PropertiesMeta):
         shape_names = [] if shape_names is None else shape_names
         self._shape_names = shape_names if shape_name is None else [shape_name] + shape_names
 
+        if service_name == "bedrock":
+            PropertiesMeta._load_bedrock_shapes()
         shapes = Properties._shapes_map.get(service_name, {})
 
         for name in self._shape_names:
@@ -257,6 +276,32 @@ class PropertiesMap(Properties):
         self._step is not pickleable, so we need to remove it from the object.
         """
         return Properties, (self.step_name, self.path, self.shape_name)
+
+
+class _PropertiesJsonDocument(Properties):
+    """A string property whose value is a JSON document a reference may descend into.
+
+    The service model types the member as a plain string, so no members below it are
+    modeled. Accessing a PascalCase attribute, or indexing, returns a reference one
+    level deeper (``Steps.<name>.JobConfigDocument.DatasetArn``,
+    ``...OutputDatasetArns[0]``). Nothing is checked here: the pipeline service parses
+    the JSON when it resolves the reference at execution time.
+
+    Only names starting with an upper-case letter are treated as JSON keys, so other
+    attribute probes (``hasattr(value, "arn")``, copy and pickle hooks) still raise
+    ``AttributeError``.
+    """
+
+    def __getattr__(self, name: str):
+        """Return a reference to the JSON key ``name`` inside this document."""
+        if not name[:1].isupper():
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return _PropertiesJsonDocument(self.step_name, f"{self.path}.{name}", step=self._step)
+
+    def __getitem__(self, item: Union[int, str]):
+        """Return a reference to the list index or JSON key ``item`` inside this document."""
+        suffix = f"['{item}']" if isinstance(item, str) else f"[{item}]"
+        return _PropertiesJsonDocument(self.step_name, f"{self.path}{suffix}", step=self._step)
 
 
 @attr.s

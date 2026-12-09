@@ -44,15 +44,19 @@ jobs:
       GH_TOKEN: ${{ secrets.token }}
     steps:
       - name: Wait for dependency (${{ inputs.dep_package }}==${{ inputs.dep_version }}) on conda-forge
+        env:
+          PACKAGE: ${{ inputs.dep_package }}
+          VERSION: ${{ inputs.dep_version }}
         run: |
-          PACKAGE="${{ inputs.dep_package }}"
-          VERSION="${{ inputs.dep_version }}"
+          # Query the anaconda.org API directly instead of `conda search`:
+          # ubuntu-latest (ubuntu-26.04) no longer ships Miniconda, so `conda`
+          # is not installed and every check silently reported not_found.
           echo "Waiting for ${PACKAGE}==${VERSION} on conda-forge..."
           for i in $(seq 1 ${{ inputs.max_attempts }}); do
-            RESULT=$(conda search -c conda-forge --override-channels \
-              "${PACKAGE}==${VERSION}" --json 2>/dev/null \
-              | python3 -c "import sys,json; d=json.load(sys.stdin); print('found' if d.get('$PACKAGE') else 'not_found')" \
-              2>/dev/null || echo "not_found")
+            RESULT=$(curl -sSf --retry 3 --max-time 30 \
+              "https://api.anaconda.org/package/conda-forge/${PACKAGE}" \
+              | python3 -c "import os,sys,json; d=json.load(sys.stdin); print('found' if os.environ['VERSION'] in d.get('versions', []) else 'not_found')" \
+              || echo "error")
             echo "Attempt $i: ${RESULT}"
             [ "$RESULT" = "found" ] && echo "${PACKAGE}==${VERSION} is available." && exit 0
             sleep ${{ inputs.poll_interval }}

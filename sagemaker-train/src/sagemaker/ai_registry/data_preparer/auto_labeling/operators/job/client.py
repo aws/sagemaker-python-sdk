@@ -42,13 +42,12 @@ from pathlib import Path
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerError
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
-from sagemaker.ai_registry.data_preparer.auto_labeling.operators._bedrock import (
-    _set_telemetry_attribution,
-)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (
     INDEX_ARTIFACTS,
     INDEX_FILENAME,
     LABELING_SCHEMA_VERSION,
+    LABELING_SUBDIR,
+    TOKEN_USAGE_FILENAME,
     LabelingRequestError,
     to_dataset_job_config,
 )
@@ -117,11 +116,9 @@ def _region_bound_session(region):
     """A region-bound V3 SDK ``Session`` so the job runs in ``region``, not the ambient default.
 
     ``DataPreparer`` has no region parameter, so the region arrives through its session.
-    It tags the process as the SageMaker agent plugin (telemetry attribution).
     """
     import boto3
 
-    _set_telemetry_attribution()
     from sagemaker.core.helper.session_helper import Session
 
     return Session(boto_session=boto3.Session(region_name=_s3.resolve_region(region)))
@@ -429,7 +426,6 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             how to re-attach.
     """
     DataPreparer = _data_preparer_class()  # pylint: disable=invalid-name
-    _set_telemetry_attribution()
     if session is None:
         session = _region_bound_session(region)
     # Accept either field spelling; normalize to what the deployed schema declares.
@@ -625,6 +621,63 @@ def _labeling_summary_class():
 _SUMMARY_RESOLVED_FIELDS = frozenset({"artifacts", "labeled_dataset_arn", "review_dataset_arn"})
 
 
+def _token_usage_uri_for(index_uri):
+    """The S3 URI of a labeling job's ``token_usage_report.json``, from its index URI.
+
+    The job writes the report at its output root, beside ``report.json`` and one level
+    above ``labeling/index.json``; ``index.json`` does not list it, so the URI is derived
+    from the index's, not looked up.
+
+    Args:
+        index_uri: The job's ``.../labeling/index.json`` URI.
+
+    Returns:
+        The report's URI, or ``None`` when ``index_uri`` is not in a ``labeling/`` folder.
+    """
+    marker = f"/{LABELING_SUBDIR}/"
+    if not isinstance(index_uri, str) or marker not in index_uri:
+        return None
+    return index_uri.rsplit(marker, 1)[0] + "/" + TOKEN_USAGE_FILENAME
+
+
+def _read_token_usage(token_usage_uri, region):
+    """A labeling job's ``token_usage_report.json`` document, best-effort.
+
+    The report is the one every SDG job writes: ``aggregate`` (``input_tokens``,
+    ``output_tokens``, ``cache_read_input_tokens``, ``cache_write_input_tokens``,
+    ``total_tokens``, ...) and ``per_model`` (the same counts per ``region`` and
+    ``model_id``). The service reports tokens, not dollars. ``aggregate`` also carries
+    ``input_tpm``, the customer's tokens-per-minute setting: a rate limit, not a count,
+    so it is never summed.
+
+    The counts are a floor. They cover the job's last container attempt only: each
+    attempt starts a fresh gateway, which writes its own report over the earlier
+    attempt's, so a job that restarted used at least this many tokens.
+
+    Args:
+        token_usage_uri: The report's S3 URI (:func:`_token_usage_uri_for`), or ``None``.
+        region: The region.
+
+    Returns:
+        The document as written, or ``None`` when there is no URI, the object is missing
+        or unreadable, or it carries no ``aggregate`` object. It never raises: token
+        usage is a report aid, never a reason to fail a run.
+    """
+    if not token_usage_uri:
+        return None
+    try:
+        bucket, key = _s3.split_s3_uri(token_usage_uri)
+        body = _s3.s3_client(region).get_object(Bucket=bucket, Key=key)["Body"].read()
+        doc = json.loads(body)
+    except Exception as e:  # noqa: BLE001 - best-effort: a missing or bad report is no failure
+        _log.info("no token usage read from %s: %s: %s", token_usage_uri, type(e).__name__, e)
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("aggregate"), dict):
+        _log.info("no token usage in %s: it carries no aggregate object", token_usage_uri)
+        return None
+    return doc
+
+
 def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_dataset_arn=None):
     """Read a finished labeling job's result through the SDK and download its artifacts.
 
@@ -643,8 +696,13 @@ def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_datase
 
     Returns:
         A dict with ``index_uri``, ``files`` (artifact name to local path), ``summary``,
-        ``labeled_dataset_arn``, ``review_dataset_arn`` and ``artifact_uris``; ``summary``
-        is the container's ``labeling_summary.json`` document as written (PascalCase keys).
+        ``labeled_dataset_arn``, ``review_dataset_arn``, ``artifact_uris``, ``token_usage``
+        and ``token_usage_uri``; ``summary`` is the container's ``labeling_summary.json``
+        document as written (PascalCase keys). ``token_usage`` is the job's
+        ``token_usage_report.json`` as written (``aggregate`` and ``per_model``), read from
+        the job output root, and ``token_usage_uri`` its S3 URI; both are ``None`` when the
+        report is missing or unreadable, which never fails the read. The counts cover the
+        job's last container attempt only, so they are a floor for a job that restarted.
 
     Raises:
         FileNotFoundError: No DataSet ARN, or the DataSet carries no labeling result to
@@ -683,6 +741,10 @@ def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_datase
     document = summary.model_dump(
         by_alias=True, exclude_none=True, exclude=_SUMMARY_RESOLVED_FIELDS
     )
+    token_usage_uri = _token_usage_uri_for(index_uri)
+    token_usage = _read_token_usage(token_usage_uri, region)
+    if token_usage is None:
+        token_usage_uri = None  # name no report the run could not read
     return {
         "index_uri": index_uri,
         "files": files,
@@ -690,4 +752,6 @@ def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_datase
         "labeled_dataset_arn": summary.labeled_dataset_arn or dataset_arn,
         "review_dataset_arn": review_dataset_arn or summary.review_dataset_arn,
         "artifact_uris": uris,
+        "token_usage": token_usage,
+        "token_usage_uri": token_usage_uri,
     }

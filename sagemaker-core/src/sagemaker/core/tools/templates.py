@@ -131,7 +131,7 @@ def load(
 GET_NAME_METHOD_TEMPLATE = """
 def get_name(self) -> str:
     attributes = vars(self)
-    resource_name = '{resource_lower}_name'
+    resource_name = '{name_attribute}'
     resource_name_split = resource_name.split('_')
     attribute_name_candidates = []
 
@@ -272,6 +272,11 @@ if "failed" in current_status.lower():
     raise FailedStatusError(resource_type="{resource_name}", status=current_status, reason={reason})
 """
 
+STOPPED_STATUS_ERROR_TEMPLATE = """
+if raise_on_stopped and "stopped" in current_status.lower():
+    raise FailedStatusError(resource_type="{resource_name}", status=current_status, reason={reason})
+"""
+
 INIT_WAIT_LOGS_TEMPLATE = """
 instance_count = {get_instance_count}
 if logs:
@@ -302,19 +307,20 @@ WAIT_METHOD_TEMPLATE = '''
 def wait(
     self,
     poll: int = 5,
-    timeout: Optional[int] = None,
-    {logs_arg}
+    timeout: Optional[int] = None,{logs_arg}
+    raise_on_stopped: bool = False,
 ) -> None:
     """
     Wait for a {resource_name} resource.
 
     Parameters:
         poll: The number of seconds to wait between each poll.
-        timeout: The maximum number of seconds to wait before timing out.
-        {logs_arg_doc}
+        timeout: The maximum number of seconds to wait before timing out.{logs_arg_doc}
+        raise_on_stopped: Whether to raise FailedStatusError when the resource stops instead of completing.
+
     Raises:
         TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
-        FailedStatusError:   If the resource reaches a failed state.
+        FailedStatusError:   If the resource reaches a failed state, or a stopped state when raise_on_stopped is True.
         WaiterError: Raised when an error occurs while waiting.
 
     """
@@ -346,6 +352,7 @@ def wait(
             if current_status in terminal_states:
                 logger.info(f"Final Resource Status: [bold]{{current_status}}")
 {failed_error_block}
+{stopped_error_block}
                 return
 
             if timeout is not None and time.time() - start_time >= timeout:
@@ -636,8 +643,12 @@ class Base(BaseModel):
     _region: Optional[str] = PrivateAttr(default=None)
 
     @classmethod
-    def get_sagemaker_client(cls, session = None, region_name = None, service_name = 'sagemaker'):
-        return SageMakerClient(session=session, region_name=region_name).get_client(service_name=service_name)
+    def get_sagemaker_client(
+        cls, session = None, region_name = None, service_name = 'sagemaker', config = None
+    ):
+        return SageMakerClient(session=session, region_name=region_name, config=config).get_client(
+            service_name=service_name
+        )
 
     def _set_client_context(self, session: Optional[Session] = None, region: Optional[str] = None):
         self._session = session

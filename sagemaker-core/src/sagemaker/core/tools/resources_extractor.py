@@ -17,7 +17,11 @@ from typing import Optional
 import pandas as pd
 
 from sagemaker.core.utils.utils import get_textual_rich_logger
-from sagemaker.core.tools.constants import CLASS_METHODS, OBJECT_METHODS
+from sagemaker.core.tools.constants import (
+    CLASS_METHODS,
+    CREATE_OPERATION_OVERRIDES,
+    OBJECT_METHODS,
+)
 from sagemaker.core.tools.data_extractor import (
     load_additional_operations_data,
     load_combined_operations_data,
@@ -26,9 +30,23 @@ from sagemaker.core.tools.data_extractor import (
 from sagemaker.core.tools.method import Method
 
 log = get_textual_rich_logger(__name__)
+
+
 """
 This class is used to extract the resources and its actions from the service-2.json file.
 """
+
+
+def read_operation_name(operations: dict, resource_name: str) -> Optional[str]:
+    """Return the operation that reads one resource, or None.
+
+    ``Describe<Resource>`` is the SageMaker convention; newer API families name the same
+    operation ``Get<Resource>`` (``GetModelMonitorConfig``), so that is the fallback.
+    """
+    for prefix in ("Describe", "Get"):
+        if (operation_name := prefix + resource_name) in operations:
+            return operation_name
+    return None
 
 
 class ResourcesExtractor:
@@ -96,6 +114,15 @@ class ResourcesExtractor:
             if resource_name not in self.resource_methods:
                 self.resource_methods[resource_name] = dict()
             for operation_name, operation in resource_operations.items():
+                if operation_name not in self.operations:
+                    # The sample model is replaced wholesale by a botocore sync; operations
+                    # that exist only in a hand-applied splice vanish with it.
+                    raise KeyError(
+                        f"additional_operations.json routes {operation_name} to {resource_name}, "
+                        "but the service model has no such operation. A botocore sync replaces "
+                        "the sample model wholesale; re-apply the family with "
+                        "src/sagemaker/core/tools/splice_service_model.py or drop the route"
+                    )
                 self.actions_under_resource.add(operation_name)
                 method = Method(**operation)
                 method.get_docstring_title(self.operations[operation_name])
@@ -193,7 +220,7 @@ class ResourcesExtractor:
             status_chain (list): The status chain for the resource.
             resource_states (list): The states associated with the resource.
         """
-        resource_operation = self.operations["Describe" + resource_name]
+        resource_operation = self.operations[read_operation_name(self.operations, resource_name)]
         resource_operation_output_shape_name = resource_operation["output"]["shape"]
         output_members_data = self.shapes[resource_operation_output_shape_name]["members"]
         if len(output_members_data) == 1:
@@ -277,7 +304,7 @@ class ResourcesExtractor:
                 action_low = action.lower()
                 resource_low = resource.lower()
 
-                if action_low.split(resource_low)[0] == "describe":
+                if action == read_operation_name(self.operations, resource):
                     class_methods.add("get")
                     object_methods.add("refresh")
 
@@ -293,6 +320,11 @@ class ResourcesExtractor:
                     if "Deleting" in resource_states or "DELETING" in resource_states:
                         object_methods.add("wait_for_delete")
 
+                    continue
+
+                if action == CREATE_OPERATION_OVERRIDES.get(resource):
+                    # e.g. AddCandidate backs Candidate.create(); see CREATE_OPERATION_OVERRIDES.
+                    class_methods.add("create")
                     continue
 
                 if action_low.split(resource_low)[0] == "create":

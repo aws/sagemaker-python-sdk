@@ -93,6 +93,19 @@ _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES = frozenset(
 )
 
 
+def _cuda_13_inference_ami(image_uri: Optional[str], instance_type: Optional[str]) -> Optional[str]:
+    """The CUDA 13 inference AMI for a cu130 DLC on a compatible instance family, else None."""
+    if not isinstance(image_uri, str) or not isinstance(instance_type, str):
+        return None
+    # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
+    # recognizes a tag ending in ``-cu130`` without requiring a suffix.
+    if "cu130" not in image_uri.rpartition(":")[2].split("-"):
+        return None
+    if instance_type.rsplit(".", 1)[0] not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
+        return None
+    return _CUDA_13_INFERENCE_AMI
+
+
 class _ModelBuilderServers(object):
     # pylint: disable=attribute-defined-outside-init
     # Mixin sets attributes on the composed ModelBuilder instance during
@@ -352,20 +365,7 @@ class _ModelBuilderServers(object):
         """Resolve a CUDA-compatible inference AMI without overriding the caller."""
         if inference_ami_version is not None:
             return inference_ami_version
-        if not isinstance(self.image_uri, str) or not isinstance(instance_type, str):
-            return inference_ami_version
-
-        # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
-        # recognizes a tag ending in ``-cu130`` without requiring a suffix.
-        image_tag = self.image_uri.rpartition(":")[2]
-        if "cu130" not in image_tag.split("-"):
-            return inference_ami_version
-
-        instance_family = instance_type.rsplit(".", 1)[0]
-        if instance_family not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
-            return inference_ami_version
-
-        return _CUDA_13_INFERENCE_AMI
+        return _cuda_13_inference_ami(self.image_uri, instance_type)
 
     def _build_for_hf_server(self, model_server: ModelServer) -> Model:
         """Build a HuggingFace model for a hub-download serving container.

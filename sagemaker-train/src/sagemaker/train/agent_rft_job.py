@@ -34,6 +34,8 @@ from sagemaker.train.defaults import TrainDefaults
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT = object()
+
 JOB_CATEGORY = "AgentRFT"
 TERMINAL_STATUSES = ("Completed", "Failed", "Stopped")
 
@@ -115,20 +117,50 @@ class AgentRFTJob:
         self._job.refresh()
         self._cached_config = None
 
-    def wait(self, poll: int = 5, timeout: Optional[int] = 3000, max_log_lines: int = 20):
+    def wait(
+        self,
+        poll: Optional[int] = None,
+        timeout: Optional[int] = _DEFAULT,
+        max_log_lines: int = 20,
+        max_budget_usd: Optional[float] = None,
+        max_billed_tokens: Optional[int] = None,
+        **budget_kwargs,
+    ):
         """Wait for job to reach terminal status.
 
         Args:
-            poll: Seconds between polls.
-            timeout: Maximum seconds to wait.
-            max_log_lines: Maximum number of log lines to display. Defaults to 20.
+            poll: Seconds between polls. Defaults to 5, or 60 when waiting with a budget.
+            timeout: Maximum seconds to wait; None waits until the job ends. Defaults to 3000, or None
+                when waiting with a budget, so the budget rather than the clock ends the wait.
+            max_log_lines: Maximum number of log lines to display. Defaults to 20. Ignored when
+                ``max_budget_usd`` or ``max_billed_tokens`` is set: waiting with a budget does not stream
+                the job's logs, and logs only the budget warnings and the stop.
+            max_budget_usd: Stop the job once its spend at list price reaches this many USD.
+            max_billed_tokens: Stop the job once its billable tokens (prefill + sample + train) reach this count.
+            **budget_kwargs: Passed to ``sagemaker.train.budget.job.wait_with_budget``
+                (``warn_at_percent``, ``price_per_1m``, ``stop_timeout``).
+
+        Raises:
+            BudgetExceededError: The job was stopped at the budget. ``last_saved_state_path`` is the
+                job's output model package to resume from, or None if the job did not stop in time.
         """
+        if max_budget_usd is not None or max_billed_tokens is not None:
+            from sagemaker.train.budget import job as _budget_job
+
+            return _budget_job.wait_with_budget(
+                self._job,
+                max_budget_usd=max_budget_usd,
+                max_billed_tokens=max_billed_tokens,
+                poll=60 if poll is None else poll,
+                timeout=None if timeout is _DEFAULT else timeout,
+                **budget_kwargs,
+            )
         from sagemaker.train.common_utils.job_wait import wait as _job_wait
 
         _job_wait(
             self._job,
-            poll=poll,
-            timeout=timeout,
+            poll=5 if poll is None else poll,
+            timeout=3000 if timeout is _DEFAULT else timeout,
             description=self.description,
             max_log_lines=max_log_lines,
         )

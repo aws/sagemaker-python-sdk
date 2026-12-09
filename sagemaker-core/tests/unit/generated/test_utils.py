@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch, call
 from sagemaker.core.resources import TrainingJob, DataQualityJobDefinition
 from sagemaker.core.shapes import (
     AdditionalS3DataSource,
+    ProductionVariant,
+    TracingConfig,
     TrialComponent,
     TrialComponentParameterValue,
 )
@@ -399,6 +401,29 @@ def test_serialize_preserves_falsy_dict_values():
 def test_serialize_preserves_falsy_list_values():
     assert serialize([False, 0, ""]) == [False, 0, ""]  # noqa: F405
     assert serialize([None, "x", Unassigned(), 1]) == ["x", 1]  # noqa: F405
+
+
+def test_serialize_production_variant_omits_empty_instance_pools():
+    variant = ProductionVariant(variant_name="AllTraffic", instance_pools=[])
+    assert serialize(variant) == {"VariantName": "AllTraffic"}  # noqa: F405
+
+
+def test_serialize_tracing_config_keeps_false_and_zero():
+    tracing = TracingConfig(enable_tracing=False, initial_sampling_percentage=0)
+    expected = {"EnableTracing": False, "InitialSamplingPercentage": 0}
+    assert serialize(tracing) == expected  # noqa: F405
+
+    class RegionalTracingConfig(TracingConfig):
+        pass
+
+    subclass = RegionalTracingConfig(enable_tracing=False, initial_sampling_percentage=0)
+    assert serialize(subclass) == expected  # noqa: F405
+
+    # Only the two required members are kept: an empty optional member is dropped as in any shape.
+    empty_uri = TracingConfig(
+        enable_tracing=False, initial_sampling_percentage=0, large_payload_delivery_s3_uri=""
+    )
+    assert serialize(empty_uri) == expected  # noqa: F405
 
 
 def test_serialize_method_nested_shape():

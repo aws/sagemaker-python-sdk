@@ -77,6 +77,54 @@ Interactive Training Sessions
    :undoc-members:
    :show-inheritance:
 
+Budget Controls
+---------------
+
+.. automodule:: sagemaker.train.budget
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.surface
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.estimate
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.pilot
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.guard
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.logger
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.usage
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.pricing
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: sagemaker.train.budget.exceptions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Model Evaluation
 ----------------
 
@@ -93,4 +141,9 @@ Multi-Turn RL Evaluation
    :undoc-members:
    :show-inheritance:
 
+Hyperparameter Optimization (experimental)
+------------------------------------------
 
+.. automodule:: sagemaker.train.hyperparameter_optimization
+   :members:
+   :show-inheritance:

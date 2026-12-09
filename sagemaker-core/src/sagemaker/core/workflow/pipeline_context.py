@@ -414,6 +414,9 @@ def retrieve_caller_name(job_instance):
     ):
         return "train"
 
+    if hasattr(job_instance, "evaluate") and hasattr(job_instance, "_capture_evaluation_step"):
+        return "train"
+
     if isinstance(job_instance, Transformer):
         return "transform"
 

@@ -388,6 +388,12 @@ class AccelerationConfigModel(BaseConfig):
 class ConfigSchemaModel(BaseConfig):
     """ConfigSchemaModel"""
 
+    # Tolerate new server-added fields on inference/training config entries (e.g.
+    # QualityBenchmarks / BBH scores the live JumpStart hub now returns), matching
+    # HubContentDocument's own extra="ignore". Without this, BaseConfig's
+    # extra="forbid" rejects the entire hub content document.
+    model_config = ConfigDict(validate_assignment=True, extra="ignore", frozen=True)
+
     ComponentNames: List[str]
     HubContentDependencies: Optional[List[HubContentDependencyModel]] = None
     BenchmarkMetrics: Optional[Dict[str, List[BenchmarkMetricModel]]] = None
