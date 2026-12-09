@@ -232,7 +232,9 @@ def describe_endpoint_traffic(
     )
 
     boto_session = _boto_session(sagemaker_session) or boto3.session.Session()
-    sagemaker = boto_session.client("sagemaker")
+    from sagemaker.core.utils.utils import SageMakerClient
+
+    sagemaker = SageMakerClient(session=boto_session).sagemaker_client
     endpoint = sagemaker.describe_endpoint(EndpointName=endpoint_name)
     target = _resolve_target(sagemaker, endpoint, inference_component_name, variant_name)
     observability = _detailed_observability(sagemaker, endpoint)

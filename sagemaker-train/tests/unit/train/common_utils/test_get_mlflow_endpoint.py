@@ -33,9 +33,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_get_endpoint_success(self):
         """Test successful endpoint retrieval."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
             mock_client.describe_mlflow_tracking_server.return_value = {
                 "TrackingServerUrl": "https://example.mlflow.com"
             }
@@ -44,7 +46,7 @@ class TestGetMLflowTrackingServerEndpoint:
 
             assert result == "https://example.mlflow.com"
             mock_boto_client.assert_called_once_with(
-                "sagemaker", region_name=_TrainingJobConstants.DEFAULT_AWS_REGION
+                region_name=_TrainingJobConstants.DEFAULT_AWS_REGION
             )
             mock_client.describe_mlflow_tracking_server.assert_called_once_with(
                 TrackingServerName="test-server"
@@ -52,9 +54,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_get_endpoint_with_custom_region(self):
         """Test endpoint retrieval with custom region."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
             mock_client.describe_mlflow_tracking_server.return_value = {
                 "TrackingServerUrl": "https://example.mlflow.com"
             }
@@ -62,7 +66,7 @@ class TestGetMLflowTrackingServerEndpoint:
             result = _get_mlflow_tracking_server_endpoint("test-server", "us-east-1")
 
             assert result == "https://example.mlflow.com"
-            mock_boto_client.assert_called_once_with("sagemaker", region_name="us-east-1")
+            mock_boto_client.assert_called_once_with(region_name="us-east-1")
 
     def test_empty_tracking_server_name_raises_error(self):
         """Test that empty tracking server name raises ValueError."""
@@ -79,9 +83,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_no_tracking_url_in_response(self):
         """Test error when no TrackingServerUrl in response."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
             mock_client.describe_mlflow_tracking_server.return_value = {}
 
             with pytest.raises(MLflowEndpointError) as exc_info:
@@ -91,9 +97,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_resource_not_found_error(self):
         """Test ResourceNotFound error handling."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
 
             client_error = ClientError(
                 {"Error": {"Code": "ResourceNotFound", "Message": "Server not found"}},
@@ -111,9 +119,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_generic_client_error(self):
         """Test generic ClientError handling."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
 
             client_error = ClientError(
                 {"Error": {"Code": "AccessDenied", "Message": "Access denied"}},
@@ -129,9 +139,11 @@ class TestGetMLflowTrackingServerEndpoint:
 
     def test_strips_whitespace_from_inputs(self):
         """Test that whitespace is stripped from inputs."""
-        with patch("boto3.client") as mock_boto_client:
+        with patch(
+            "sagemaker.train.common_utils.get_mlflow_endpoint.SageMakerClient"
+        ) as mock_boto_client:
             mock_client = MagicMock()
-            mock_boto_client.return_value = mock_client
+            mock_boto_client.return_value.sagemaker_client = mock_client
             mock_client.describe_mlflow_tracking_server.return_value = {
                 "TrackingServerUrl": "https://example.mlflow.com"
             }
@@ -139,7 +151,7 @@ class TestGetMLflowTrackingServerEndpoint:
             result = _get_mlflow_tracking_server_endpoint("  test-server  ", "  us-east-1  ")
 
             assert result == "https://example.mlflow.com"
-            mock_boto_client.assert_called_once_with("sagemaker", region_name="us-east-1")
+            mock_boto_client.assert_called_once_with(region_name="us-east-1")
             mock_client.describe_mlflow_tracking_server.assert_called_once_with(
                 TrackingServerName="test-server"
             )

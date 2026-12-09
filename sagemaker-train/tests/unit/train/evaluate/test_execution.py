@@ -404,11 +404,11 @@ class TestGetOrCreatePipeline:
 class TestStartPipelineExecution:
     """Tests for _start_pipeline_execution function."""
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_start_execution_without_session(self, mock_boto3_client):
         """Test starting pipeline execution without session."""
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": DEFAULT_EXECUTION_ARN
         }
@@ -421,7 +421,7 @@ class TestStartPipelineExecution:
         )
 
         assert result == DEFAULT_EXECUTION_ARN
-        mock_boto3_client.assert_called_once_with("sagemaker", region_name=DEFAULT_REGION)
+        mock_boto3_client.assert_called_once_with(region_name=DEFAULT_REGION)
         mock_client.start_pipeline_execution.assert_called_once()
 
     def test_start_execution_with_session(self, mock_session):
@@ -473,11 +473,11 @@ class TestCreateExecutionFromPipelineExecution:
 class TestExtractOutputS3LocationFromSteps:
     """Tests for _extract_output_s3_location_from_steps function."""
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_extract_from_custom_model_step(self, mock_boto3_client):
         """Test extracting S3 path from EvaluateCustomModel step."""
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.describe_training_job.return_value = {
             "OutputDataConfig": {"S3OutputPath": DEFAULT_S3_OUTPUT_PATH}
         }
@@ -494,11 +494,11 @@ class TestExtractOutputS3LocationFromSteps:
 
         assert result == DEFAULT_S3_OUTPUT_PATH
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_extract_from_base_model_step(self, mock_boto3_client):
         """Test extracting S3 path from EvaluateBaseModel step."""
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.describe_training_job.return_value = {
             "OutputDataConfig": {"S3OutputPath": DEFAULT_S3_OUTPUT_PATH}
         }
@@ -526,11 +526,11 @@ class TestExtractOutputS3LocationFromSteps:
 
         assert result is None
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_extract_describe_training_job_fails(self, mock_boto3_client):
         """Test extracting when DescribeTrainingJob fails."""
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         error_response = {"Error": {"Code": "ResourceNotFound"}}
         mock_client.describe_training_job.side_effect = ClientError(
             error_response, "DescribeTrainingJob"
@@ -548,11 +548,11 @@ class TestExtractOutputS3LocationFromSteps:
 
         assert result is None
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_extract_with_generic_exception(self, mock_boto3_client):
         """Test extracting handles generic exceptions gracefully."""
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.describe_training_job.side_effect = Exception("Unexpected error")
 
         mock_step = MagicMock()
@@ -567,7 +567,7 @@ class TestExtractOutputS3LocationFromSteps:
 
         assert result is None
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_extract_with_malformed_step(self, mock_boto3_client):
         """Test extracting with step that raises exception on attribute access."""
         mock_step = MagicMock()
@@ -978,7 +978,7 @@ class TestEvaluationPipelineExecutionRefresh:
 class TestEvaluationPipelineExecutionStop:
     """Tests for EvaluationPipelineExecution.stop() method."""
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_stop_execution(self, mock_boto3_client):
         """Test stopping a pipeline execution."""
         execution = EvaluationPipelineExecution(
@@ -988,7 +988,7 @@ class TestEvaluationPipelineExecutionStop:
         )
 
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
 
         mock_pe = MagicMock()
         mock_pe.pipeline_execution_status = "Stopping"
@@ -1012,7 +1012,7 @@ class TestEvaluationPipelineExecutionStop:
         # Should not raise an error
         execution.stop()
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_stop_with_client_error(self, mock_boto3_client):
         """Test stop handling ClientError."""
         execution = EvaluationPipelineExecution(
@@ -1026,12 +1026,12 @@ class TestEvaluationPipelineExecutionStop:
         mock_client.stop_pipeline_execution.side_effect = ClientError(
             error_response, "StopPipelineExecution"
         )
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
 
         # Should not raise, just log error
         execution.stop()
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_stop_with_generic_exception(self, mock_boto3_client):
         """Test stop handling generic exception."""
         execution = EvaluationPipelineExecution(
@@ -1042,12 +1042,12 @@ class TestEvaluationPipelineExecutionStop:
 
         mock_client = MagicMock()
         mock_client.stop_pipeline_execution.side_effect = Exception("Unexpected error")
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
 
         # Should not raise, just log error
         execution.stop()
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.execution.SageMakerClient")
     def test_stop_with_session_client(self, mock_boto3_client):
         """Test stop with session that doesn't have boto_session attribute."""
         execution = EvaluationPipelineExecution(
@@ -1057,7 +1057,7 @@ class TestEvaluationPipelineExecutionStop:
         )
 
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
 
         mock_pe = MagicMock()
         mock_pe.pipeline_execution_status = "Stopping"

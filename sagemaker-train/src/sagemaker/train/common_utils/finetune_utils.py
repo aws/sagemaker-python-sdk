@@ -14,6 +14,7 @@ from sagemaker.core.resources import ModelPackage, ModelPackageGroup
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.s3.utils import resolve_s3_uri_placeholders
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.train.common_utils.recipe_utils import _get_hub_content_metadata
 from sagemaker.train.common_utils.model_aliases import normalize_model_name as _normalize_model_name
 
@@ -327,7 +328,7 @@ def _validate_model_in_hub(model_name: str, sagemaker_session=None):
 
 def _get_beta_session():
     """Create a SageMaker session with beta endpoint for demo purposes."""
-    sm_client = boto3.client("sagemaker", region_name=DEFAULT_REGION)
+    sm_client = SageMakerClient(region_name=DEFAULT_REGION).sagemaker_client
     return Session(sagemaker_client=sm_client)
 
 
@@ -374,11 +375,14 @@ def _get_current_domain_id(sagemaker_session) -> Optional[str]:
     return None
 
 
+# Module-level so SageMakerClient's cache, keyed on config identity, reuses one entry.
+_PROD_SM_CLIENT_CONFIG = botocore.config.Config(ignore_configured_endpoint_urls=True)
+
+
 def _get_prod_sm_client(sagemaker_session) -> "boto3.client":
     """Create a boto3 SageMaker client that always hits prod (no custom endpoint_url)."""
     region = sagemaker_session.boto_session.region_name
-    config = botocore.config.Config(ignore_configured_endpoint_urls=True)
-    return boto3.client("sagemaker", region_name=region, config=config)
+    return SageMakerClient(region_name=region, config=_PROD_SM_CLIENT_CONFIG).sagemaker_client
 
 
 def _resolve_mlflow_resource_arn(

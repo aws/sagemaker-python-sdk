@@ -18,7 +18,7 @@ import json
 import math
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import boto3
 import pytest
@@ -42,9 +42,12 @@ COMPONENT = "my-ic"
 @pytest.fixture(autouse=True)
 def _offline_telemetry():
     """Keep the telemetry decorator from sending anything."""
-    with patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request"), patch(
-        "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-        return_value=None,
+    with (
+        patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request"),
+        patch(
+            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+            return_value=None,
+        ),
     ):
         yield
 
@@ -152,7 +155,9 @@ def _session(sagemaker_client, cloudwatch_client):
         region_name="us-east-1",
     )
     clients = {"sagemaker": sagemaker_client, "cloudwatch": cloudwatch_client}
-    session.client = MagicMock(side_effect=lambda name, **_: clients[name])
+    # SageMakerClient also builds the runtime, feature store and metrics clients;
+    # this module only uses the sagemaker and cloudwatch ones.
+    session.client = MagicMock(side_effect=lambda name, **_: clients.get(name, MagicMock()))
     return session
 
 
@@ -160,8 +165,9 @@ def _describe(api, sagemaker_client=None, cloudwatch_client=None, **kwargs):
     cloudwatch = cloudwatch_client or _cloudwatch_client()
     cloudwatch._endpoint.http_session = api
     session = _session(sagemaker_client or _sagemaker_client(), cloudwatch)
-    with patch.object(traffic_module.time, "time", return_value=NOW), patch.object(
-        traffic_module.time, "sleep"
+    with (
+        patch.object(traffic_module.time, "time", return_value=NOW),
+        patch.object(traffic_module.time, "sleep"),
     ):
         return describe_endpoint_traffic(ENDPOINT, sagemaker_session=session, **kwargs)
 
@@ -766,7 +772,7 @@ class TestSessionHandling:
             traffic = describe_endpoint_traffic(ENDPOINT, sagemaker_session=sm_session)
 
         assert traffic.inference_component_name == COMPONENT
-        boto_session.client.assert_any_call("sagemaker")
+        boto_session.client.assert_any_call("sagemaker", region_name="us-east-1", config=ANY)
 
 
 def _stats(mean, stddev, peak=None):

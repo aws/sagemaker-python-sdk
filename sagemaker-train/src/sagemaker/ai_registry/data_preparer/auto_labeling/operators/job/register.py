@@ -102,9 +102,9 @@ def _not_found(e):
 
 
 def _sm_client(region):
-    import boto3
+    from sagemaker.core.utils.utils import SageMakerClient
 
-    return boto3.client("sagemaker", region_name=region)
+    return SageMakerClient(region_name=region).sagemaker_client
 
 
 def ai_registry_hub_name(account_id, region):
