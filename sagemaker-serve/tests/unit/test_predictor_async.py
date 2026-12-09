@@ -156,6 +156,37 @@ class TestAsyncPredictor(unittest.TestCase):
         self.mock_predictor.disable_data_capture.assert_called_once()
 
 
+class TestFailureFileHandling(unittest.TestCase):
+    def test_failure_file_is_read_as_text_not_deserialized(self):
+        from botocore.exceptions import WaiterError
+        from sagemaker.core.exceptions import AsyncInferenceModelError
+        from sagemaker.serve.async_inference import WaiterConfig
+
+        predictor = Mock()
+        predictor.endpoint_name = "test-endpoint"
+        predictor.sagemaker_session = Mock()
+        predictor._handle_response.side_effect = AssertionError("deserialized")
+        async_predictor = AsyncPredictor(predictor)
+
+        def wait(**kwargs):
+            if kwargs["Key"] == "output":
+                raise WaiterError("object_exists", "timed out", {})
+
+        async_predictor.s3_client = Mock()
+        async_predictor.s3_client.get_waiter.return_value.wait.side_effect = wait
+        async_predictor.s3_client.get_object.return_value = {
+            "Body": io.BytesIO(b"model crashed \xff")
+        }
+
+        with self.assertRaises(AsyncInferenceModelError) as ctx:
+            async_predictor._check_output_and_failure_paths(
+                "s3://bucket/output", "s3://bucket/failure", WaiterConfig(max_attempts=1, delay=0)
+            )
+
+        self.assertIn("model crashed", str(ctx.exception))
+        predictor._handle_response.assert_not_called()
+
+
 class _StubPredictor:
     """Minimal predictor exposing the attributes ``AsyncPredictor`` relies on."""
 
