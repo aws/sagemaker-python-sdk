@@ -20,6 +20,7 @@ import json
 import os
 import random
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -752,6 +753,186 @@ def test_the_row_estimate_warns_over_the_cap_and_near_it(proj, monkeypatch):
     )
     plan = R.prepare_round(**proj.corpus_kw(input_data=uri))
     assert not [w for w in plan.warnings if "rows by size" in w and "--eval has" not in w]
+
+
+# ---- can the gold certify the target ------------------------------------------------------------
+
+
+def _gold_file(proj, n):
+    return _jsonl(
+        os.path.join(proj.root, "gold", f"gold_{n}.jsonl"),
+        [
+            {"id": f"g{i}", "text": f"gold row {i}", "gt_label": "a" if i % 2 else "b"}
+            for i in range(n)
+        ],
+    )
+
+
+def _gold_size_notes(plan):
+    return [w for w in plan.warnings if "gold rows" in w and w.startswith("WARNING:")]
+
+
+def test_certify_rows_matches_the_job():
+    # The all-right minimums are the container's spot_check_size.
+    assert {t: R.certify_rows(t) for t in (0.85, 0.90, 0.95, 0.96, 0.97, 0.98, 0.99)} == {
+        0.85: 19,
+        0.90: 29,
+        0.95: 59,
+        0.96: 74,
+        0.97: 99,
+        0.98: 149,
+        0.99: 299,
+    }
+    job = importlib.import_module("sagemaker.ai_registry.data_preparer.auto_labeling.operators.job")
+    assert "certify_rows" in job.__all__ and job.certify_rows is R.certify_rows
+
+
+def _reference_certify_rows(target, alpha=0.05):
+    """The smallest n whose all-right one-sided Clopper-Pearson bound reaches ``target``."""
+    n = 1
+    while alpha ** (1.0 / n) < target:
+        n += 1
+    return n
+
+
+def test_certify_rows_matches_clopper_pearson_on_every_target():
+    targets = [i / 10000 for i in range(8500, 9901)]  # 0.85 to 0.99 in steps of 0.0001
+    assert len(targets) == 1401
+    mismatches = [
+        (t, R.certify_rows(t), _reference_certify_rows(t))
+        for t in targets
+        if R.certify_rows(t) != _reference_certify_rows(t)
+    ]
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    "target, alpha",
+    [
+        (0.0, 0.05),
+        (1.0, 0.05),
+        (-0.1, 0.05),
+        (1.5, 0.05),
+        (float("nan"), 0.05),
+        (float("inf"), 0.05),
+        (True, 0.05),
+        (False, 0.05),
+        ("0.9", 0.05),
+        (None, 0.05),
+        (0.95, 0.0),
+        (0.95, 1.0),
+        (0.95, 1.5),
+        (0.95, float("nan")),
+        (0.95, True),
+        (0.95, "0.05"),
+    ],
+)
+def test_certify_rows_refuses_out_of_range(target, alpha):
+    with pytest.raises(ValueError, match="must be a number between 0 and 1"):
+        R.certify_rows(target, alpha)
+
+
+def test_gold_too_small_for_the_target_warns_before_upload(proj):
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 58), target=0.95))
+    assert _gold_size_notes(plan) == [
+        "WARNING: 58 gold rows can't certify target 0.95 even if every row is right (it "
+        "needs 59); the job would certify nothing and route every row to review. Add test "
+        "rows, lower TARGET, or omit TARGET to route on the 0.85 bar with no promise."
+    ]
+    # 59 can certify when every row is right: only the wide-bound note is left.
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 59), target=0.95))
+    assert _gold_size_notes(plan) == [
+        "WARNING: a target of 0.95 with 59 gold rows (under 100) gives a wide bound."
+    ]
+
+
+def test_under_fifty_is_the_floor_at_a_low_target(proj):
+    # At 0.90 the bound needs 29, but under 50 the job certifies nothing either way, so 28
+    # and 29 get the same under-50 warning and neither names 29.
+    under_50 = (
+        "WARNING: {} gold rows; under 50 the job certifies nothing (NotCertified, "
+        "insufficient_eval_rows) and routes every row to review. Add test rows, or omit "
+        "TARGET to route on the 0.85 bar with no promise."
+    )
+    for n in (28, 29, 49):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=0.9))
+        assert _gold_size_notes(plan) == [under_50.format(n)]
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 50), target=0.9))
+    assert _gold_size_notes(plan) == []
+
+
+def test_under_fifty_at_a_high_target_keeps_the_reason(proj):
+    # Under 50 the job reports insufficient_eval_rows whatever the target, so the under-50
+    # reason stays first; at 0.95 it adds the rows the bound needs and the wide-bound note.
+    for n in (6, 40):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=0.95))
+        assert _gold_size_notes(plan) == [
+            f"WARNING: {n} gold rows; under 50 the job certifies nothing (NotCertified, "
+            "insufficient_eval_rows) and routes every row to review. Add test rows, or omit "
+            "TARGET to route on the 0.85 bar with no promise. Target 0.95 needs 59 gold rows "
+            "even if every row is right.",
+            f"WARNING: a target of 0.95 with {n} gold rows (under 100) gives a wide bound.",
+        ]
+
+
+def _within(seconds, fn):
+    """Run ``fn`` in a thread; fail if it is still running after ``seconds``."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except Exception as err:  # pylint: disable=broad-except
+            box["error"] = err
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), f"still running after {seconds}s"
+    return box
+
+
+_RANGE = "; a lower target means labels with no accuracy promise (send no --target)"
+
+
+@pytest.mark.parametrize(
+    "target, refusal",
+    [
+        (1.0, "Scoring.Target must be between 0.85 and 0.99, got 1.0" + _RANGE),
+        (1.5, "Scoring.Target must be between 0.85 and 0.99, got 1.5" + _RANGE),
+        (True, "Scoring.Target must be a number"),
+        ("0.9", "Scoring.Target must be a number"),
+    ],
+)
+@pytest.mark.parametrize("n", [6, 60])
+def test_out_of_range_target_is_refused_not_hung(proj, n, target, refusal):
+    # The gold-size check skips a target the request check refuses, so the round ends with
+    # that refusal (before any upload) instead of searching forever for rows that certify 1.0.
+    assert _within(5, lambda: R._gold_size_warnings(n, target)) == {"value": []}
+    gold = _gold_file(proj, n)
+    box = _within(30, lambda: R.prepare_round(**proj.corpus_kw(eval_data=gold, target=target)))
+    assert isinstance(box.get("error"), R.RoundRefused)
+    assert str(box["error"]) == f"labeling request refused before anything was uploaded: {refusal}"
+
+
+def test_no_target_no_gold_size_warning(proj):
+    # With no target the job routes on the 0.85 bar and promises nothing.
+    for n in (10, 58):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=None))
+        assert _gold_size_notes(plan) == []
+        assert not any("certif" in w for w in plan.warnings if w.startswith("WARNING:"))
+
+
+def test_remote_gold_keeps_its_note(proj):
+    plan = R.prepare_round(**proj.corpus_kw(eval_data="s3://b/gold.jsonl", target=0.95))
+    assert _gold_size_notes(plan) == []
+    assert (
+        "NOTE: --eval is an s3:// object, so the gold is not checked here (demos among the "
+        "gold rows, fewer than 50 gold rows, rows with no text field or no id, labels "
+        "outside the label set). The gold is seed-sized: to check it, download it with the "
+        "hub_ops resolve action (REF = <it>, OUT = <proj>/work/gold.jsonl, DOWNLOAD = True) "
+        "and pass that file."
+    ) in plan.warnings
 
 
 # ---- the options -------------------------------------------------------------------------------

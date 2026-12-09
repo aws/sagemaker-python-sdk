@@ -42,6 +42,7 @@ from __future__ import absolute_import
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -868,6 +869,89 @@ def check_golden_review(manifest, eval_path, eval_rows):
     return counts, note, list(checked.events)
 
 
+def certify_rows(target: float, alpha: float = 0.05) -> int:
+    """The fewest gold rows that can certify ``target`` when every row is right.
+
+    The job certifies with a one-sided Clopper-Pearson lower bound. When all ``n`` gold
+    rows are right that bound is ``alpha ** (1 / n)``, so the fewest rows that reach the
+    target is ``ceil(log(alpha) / log(target))``, the container's
+    ``finalizer.spot_check_size``: 19 at 0.85, 29 at 0.90, 59 at 0.95, 74 at 0.96, 99 at
+    0.97, 149 at 0.98 and 299 at 0.99. This is the best case at one cutoff. The job tests
+    several cutoffs at ``alpha / len(grid)``, which needs more rows:
+    ``certify_rows(target, 0.05 / k)`` gives the count for ``k`` cutoffs.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling import certify_rows
+
+        if len(gold_rows) < certify_rows(0.95):  # 59
+            print("this gold can't certify 0.95 even if every row is right")
+
+    Args:
+        target: The accuracy to certify, a number strictly between 0 and 1.
+        alpha: The bound's one-sided error rate, a number strictly between 0 and 1.
+            The job's is 0.05.
+
+    Returns:
+        The smallest ``n`` with ``alpha ** (1 / n) >= target``.
+
+    Raises:
+        ValueError: If ``target`` or ``alpha`` is a bool, not a number, or not strictly
+            between 0 and 1.
+    """
+    for name, value in (("target", target), ("alpha", alpha)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 < value < 1.0:
+            raise ValueError(f"{name} must be a number between 0 and 1 (exclusive), got {value!r}")
+    return math.ceil(math.log(alpha) / math.log(target))
+
+
+def _gold_size_warnings(n_gold: int, target: Optional[float]) -> List[str]:
+    """Warn when a targeted run's gold is too small to certify, before anything is uploaded.
+
+    The job scores only gold rows it accepts, so ``n_gold`` all right at one cutoff is
+    the best case. Under ``MIN_EVAL_ROWS``, or under the rows that best case needs, the job
+    certifies nothing and routes every row to review. With no target the job routes on the
+    0.85 bar and promises nothing, so there is nothing to warn about. A target that is not a
+    number between ``MIN_TARGET`` and ``MAX_TARGET`` gets no warning here: the request
+    check refuses it later in the round. This warns and never refuses.
+    """
+    if (
+        isinstance(target, bool)
+        or not isinstance(target, (int, float))
+        or not backend.MIN_TARGET - 1e-9 <= target <= backend.MAX_TARGET + 1e-9
+    ):
+        return []
+    need = certify_rows(float(target))
+    if n_gold < backend.MIN_EVAL_ROWS:
+        under = (
+            f"WARNING: {n_gold} gold rows; under {backend.MIN_EVAL_ROWS} the job certifies "
+            "nothing (NotCertified, insufficient_eval_rows) and routes every row to review. "
+            "Add test rows, or omit TARGET to route on the 0.85 bar with no promise."
+        )
+        if need > backend.MIN_EVAL_ROWS:
+            under += f" Target {target} needs {need} gold rows even if every row is right."
+        warnings = [under]
+        if target >= backend.WARN_TARGET and n_gold < backend.WARN_EVAL_ROWS:
+            warnings.append(
+                f"WARNING: a target of {target} with {n_gold} gold rows (under "
+                f"{backend.WARN_EVAL_ROWS}) gives a wide bound."
+            )
+        return warnings
+    if n_gold < need:
+        return [
+            f"WARNING: {n_gold} gold rows can't certify target {target} even if every row is "
+            f"right (it needs {need}); the job would certify nothing and route every row to "
+            "review. Add test rows, lower TARGET, or omit TARGET to route on the 0.85 bar "
+            "with no promise."
+        ]
+    if target >= backend.WARN_TARGET and n_gold < backend.WARN_EVAL_ROWS:
+        return [
+            f"WARNING: a target of {target} with {n_gold} gold rows (under "
+            f"{backend.WARN_EVAL_ROWS}) gives a wide bound."
+        ]
+    return []
+
+
 def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-argument
     *,
     spec: str,
@@ -1502,17 +1586,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                 cap_warning = gold_cap_warning(estimated_rows, n_scored_gold, n_fit)
                 if cap_warning:
                     warnings.append(cap_warning)
-            if len(gold_rows) < backend.MIN_EVAL_ROWS and routing:
-                warnings.append(
-                    f"WARNING: {len(gold_rows)} gold rows; under {backend.MIN_EVAL_ROWS} the job "
-                    "certifies nothing (NotCertified, insufficient_eval_rows) and routes every "
-                    "row to review."
-                )
-            if (target or 0) >= backend.WARN_TARGET and len(gold_rows) < backend.WARN_EVAL_ROWS:
-                warnings.append(
-                    f"WARNING: a target of {target} with {len(gold_rows)} gold rows (under "
-                    f"{backend.WARN_EVAL_ROWS}) gives a wide bound."
-                )
+            # Before any upload: can this gold certify the target even if every row is right?
+            warnings.extend(_gold_size_warnings(len(gold_rows), target))
             if option_rows and task == "classification":
                 fit_warning = check_gold_labels(
                     option_rows, label_field, label_names, spec_text, recalibration_fit
