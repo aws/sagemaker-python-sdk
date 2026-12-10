@@ -225,6 +225,11 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # even if boto User-Agent header format is updated in the future
         # Ref: https://botocore.amazonaws.com/v1/documentation/api/latest/reference/config.html
 
+        from sagemaker.core.utils.client_factory import (
+            create_sagemaker_client,
+            customize_sagemaker_client,
+        )
+
         # Create sagemaker_client with the botocore_config object
         # This config is customized to append SageMaker Python SDK specific user_agent suffix
         if sagemaker_client is not None:
@@ -233,27 +238,41 @@ class Session(object):  # pylint: disable=too-many-public-methods
             from sagemaker.core.user_agent import get_user_agent_extra_suffix
 
             config = botocore.config.Config(user_agent_extra=get_user_agent_extra_suffix())
-            self.sagemaker_client = self.boto_session.client("sagemaker", config=config)
+            self.sagemaker_client = create_sagemaker_client(
+                self.boto_session, "sagemaker", config=config
+            )
 
         if sagemaker_runtime_client is not None:
             self.sagemaker_runtime_client = sagemaker_runtime_client
         else:
             config = botocore.config.Config(read_timeout=80)
-            self.sagemaker_runtime_client = self.boto_session.client(
-                "runtime.sagemaker", config=config
+            self.sagemaker_runtime_client = create_sagemaker_client(
+                self.boto_session, "runtime.sagemaker", config=config
             )
 
         if sagemaker_featurestore_runtime_client:
             self.sagemaker_featurestore_runtime_client = sagemaker_featurestore_runtime_client
         else:
-            self.sagemaker_featurestore_runtime_client = self.boto_session.client(
-                "sagemaker-featurestore-runtime"
+            self.sagemaker_featurestore_runtime_client = create_sagemaker_client(
+                self.boto_session, "sagemaker-featurestore-runtime"
             )
 
         if sagemaker_metrics_client:
             self.sagemaker_metrics_client = sagemaker_metrics_client
         else:
-            self.sagemaker_metrics_client = self.boto_session.client("sagemaker-metrics")
+            self.sagemaker_metrics_client = create_sagemaker_client(
+                self.boto_session, "sagemaker-metrics"
+            )
+
+        # Clients the caller supplied get the same customizations as the ones built
+        # above (customizing a client twice is a no-op).
+        for client in (
+            self.sagemaker_client,
+            self.sagemaker_runtime_client,
+            self.sagemaker_featurestore_runtime_client,
+            self.sagemaker_metrics_client,
+        ):
+            customize_sagemaker_client(client)
 
         self.s3_client = self.boto_session.client("s3", region_name=self.boto_region_name)
         self.s3_resource = self.boto_session.resource("s3", region_name=self.boto_region_name)

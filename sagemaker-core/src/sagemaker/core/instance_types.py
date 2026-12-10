@@ -32,6 +32,7 @@ from sagemaker.core.jumpstart import artifacts
 from sagemaker.core.jumpstart.constants import DEFAULT_JUMPSTART_SAGEMAKER_SESSION
 from sagemaker.core.jumpstart.enums import JumpStartModelType
 from sagemaker.core.helper.session_helper import Session
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +323,9 @@ def list_instance_types(
     Raises:
         botocore.exceptions.NoRegionError: If neither ``region`` nor the session has a region.
     """
-    sagemaker_client = _boto_session(session).client("sagemaker", region_name=region)
+    sagemaker_client = create_sagemaker_client(
+        _boto_session(session), "sagemaker", region_name=region
+    )
     shape = sagemaker_client.meta.service_model.shape_for(PRODUCTION_VARIANT_INSTANCE_TYPE_SHAPE)
     return list(shape.enum)
 

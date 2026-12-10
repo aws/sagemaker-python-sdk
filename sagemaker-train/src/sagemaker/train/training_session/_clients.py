@@ -42,6 +42,7 @@ from sagemaker.train.training_session._endpoints import (
     _endpoint_overrides,
     _resolve_region,
 )
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,8 @@ def _control_plane_client(
     resolved_region = _resolve_region(region, boto_session=boto_session)
     endpoint, _ = _endpoint_overrides()
     session = boto_session or boto3.Session()
-    client = session.client(
+    client = create_sagemaker_client(
+        session,
         "sagemaker",
         region_name=resolved_region,
         endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
@@ -147,7 +149,8 @@ def _runtime_client(
     _, endpoint = _endpoint_overrides()
     session = boto_session or boto3.Session()
     try:
-        return session.client(
+        return create_sagemaker_client(
+            session,
             _RUNTIME_SERVICE_NAME,
             region_name=resolved_region,
             endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.

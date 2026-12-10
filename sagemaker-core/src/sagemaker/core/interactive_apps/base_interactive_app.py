@@ -25,6 +25,7 @@ import webbrowser
 from typing import Optional
 import boto3
 from sagemaker.core.helper.session_helper import Session, NOTEBOOK_METADATA_FILE
+from sagemaker.core.utils.client_factory import create_sagemaker_client
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,9 @@ class BaseInteractiveApp(abc.ABC):
                     " configuration."
                 )
 
-        self._sagemaker_client = boto3.client("sagemaker", region_name=self.region)
+        self._sagemaker_client = create_sagemaker_client(
+            boto3, "sagemaker", region_name=self.region
+        )
         # Used to store domain and user profile info retrieved from Studio environment.
         self._domain_id = None
         self._user_profile_name = None
