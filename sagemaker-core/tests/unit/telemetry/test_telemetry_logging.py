@@ -214,7 +214,7 @@ class TestTelemetryLogging(unittest.TestCase):
             expected_extra_str,
         )
 
-    @patch.dict(os.environ, {PLATFORM_ENV_VAR: "Verse"})
+    @patch.dict(os.environ, {PLATFORM_ENV_VAR: "ai-optimizer"})
     @patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
     @patch("sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config")
     def test_telemetry_emitter_uses_platform_env_var(
@@ -225,7 +225,7 @@ class TestTelemetryLogging(unittest.TestCase):
         LocalSagemakerClientMock().mock_create_model()
 
         extra = mock_send_telemetry_request.call_args.args[5]
-        assert "&x-platform=Verse&" in extra
+        assert "&x-platform=ai-optimizer&" in extra
 
     @patch.dict(os.environ, {PLATFORM_ENV_VAR: "my env&x-accountId=evil"})
     @patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")

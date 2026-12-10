@@ -68,11 +68,11 @@ def no_platform_env(monkeypatch):
 
 
 def test_get_platform_env_var_takes_precedence(monkeypatch):
-    monkeypatch.setenv(PLATFORM_ENV_VAR, "Verse")
+    monkeypatch.setenv(PLATFORM_ENV_VAR, "ai-optimizer")
     with patch(
         "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
     ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
-        assert get_platform() == "Verse"
+        assert get_platform() == "ai-optimizer"
 
 
 def test_get_platform_empty_env_var_is_ignored(monkeypatch):
