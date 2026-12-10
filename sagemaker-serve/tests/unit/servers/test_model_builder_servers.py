@@ -240,12 +240,13 @@ class TestBuildForTorchServe(unittest.TestCase):
         """Test building for LOCAL_CONTAINER mode."""
         self.builder.mode = Mode.LOCAL_CONTAINER
         self.builder.model = Mock()
-        mock_ts_prepare.return_value = ""
+        mock_ts_prepare.return_value = "a" * 64
         mock_create.return_value = Mock()
 
         self.builder._build_for_torchserve()
 
         mock_ts_prepare.assert_called_once()
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "a" * 64)
         self.assertEqual(self.builder.secret_key, "")
         mock_create.assert_called_once()
 
@@ -260,13 +261,14 @@ class TestBuildForTorchServe(unittest.TestCase):
         """Test building for SAGEMAKER_ENDPOINT mode."""
         self.builder.mode = Mode.SAGEMAKER_ENDPOINT
         self.builder.model = Mock()
-        mock_ts_prepare.return_value = ""
+        mock_ts_prepare.return_value = "b" * 64
         mock_create.return_value = Mock()
         mock_prepare.return_value = ("s3://bucket/model.tar.gz", None)
 
         self.builder._build_for_torchserve()
 
         mock_ts_prepare.assert_called_once()
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "b" * 64)
         self.assertEqual(self.builder.secret_key, "")
         mock_prepare.assert_called_with(should_upload_artifacts=True)
 
@@ -1143,13 +1145,14 @@ class TestBuildForTensorFlowServing(unittest.TestCase):
     @patch.object(MockModelBuilderServers, "_create_model")
     def test_build_mlflow_model(self, mock_create, mock_prepare_mode, mock_tf_prepare, mock_save):
         """Test building MLflow model for TensorFlow Serving."""
-        mock_tf_prepare.return_value = ""
+        mock_tf_prepare.return_value = "c" * 64
         mock_create.return_value = Mock()
         mock_prepare_mode.return_value = ("s3://bucket/model.tar.gz", None)
 
         self.builder._build_for_tensorflow_serving()
 
         self.assertEqual(self.builder.secret_key, "")
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "c" * 64)
         mock_save.assert_called_once()
         mock_create.assert_called_once()
 
