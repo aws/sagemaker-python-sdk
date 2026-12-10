@@ -247,6 +247,16 @@ class TestPlainBulletLabelSet:
         spec = "### Label Set\n- **joy:** happy\n- **fear:** scared\n- Note: pick one\n"
         assert _names(spec) == ["joy", "fear"]
 
+    def test_a_note_bullet_beside_a_table_under_the_heading_is_not_the_label_set(self):
+        # Review of #6636 and CR-330577882: any table under the heading is read before plain
+        # items, in the SDK and in the job, so a note bullet never replaces the table.
+        spec = (
+            "### Label Set\n| Intent | Description |\n|---|---|\n"
+            "| billing | payment questions |\n| refund | money back |\n"
+            "- Tie-break: prefer refund when both apply\n"
+        )
+        assert _names(spec) == ["billing", "refund"]
+
     def test_a_table_under_the_heading_still_wins(self):
         spec = (
             "### Label Set\n- x: not this\n\n| Label | Definition |\n|---|---|\n| joy | happy |\n"

@@ -143,8 +143,10 @@ def parse_label_set(spec_text):
     Label Set heading, then its plain list items (``- name: definition``, see
     :func:`_parse_plain_bullets`), then the ``### Labelling Rules`` bullets
     (``- **name:** ...``), then the first pipe-table anywhere in the spec. Plain items
-    come before the Labelling Rules bullets, which may cover only some labels; the
-    service's job reads plain items the same way.
+    come after any table under the heading, so a note bullet beside a table is never read
+    as the labels, and before the Labelling Rules bullets, which may cover only some
+    labels. The service job reads plain items with the same rule and in the same place
+    relative to the table under the heading; its table rules (a label header) differ.
 
     Example::
 
