@@ -17,6 +17,11 @@ from sagemaker.core.utils.user_agent import (
     get_user_agent_extra_suffix,
     sanitize_user_agent_string_component,
 )
+from sagemaker.core.user_agent import (
+    NOTEBOOK_INSTANCE_PLATFORM,
+    PLATFORM_ENV_VAR,
+    get_platform,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +59,49 @@ def test_process_studio_metadata_file_exists(tmp_path):
 def test_process_studio_metadata_file_not_exists(tmp_path):
     with patch("os.path.exists", return_value=False):
         assert process_studio_metadata_file() is None
+
+
+# Test get_platform function
+@pytest.fixture
+def no_platform_env(monkeypatch):
+    monkeypatch.delenv(PLATFORM_ENV_VAR, raising=False)
+
+
+def test_get_platform_env_var_takes_precedence(monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV_VAR, "Verse")
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == "Verse"
+
+
+def test_get_platform_empty_env_var_is_ignored(monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV_VAR, "")
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
+    ):
+        assert get_platform() == "JupyterLab"
+
+
+def test_get_platform_studio(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="CodeEditor"
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == "CodeEditor"
+
+
+def test_get_platform_notebook_instance(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == NOTEBOOK_INSTANCE_PLATFORM
+
+
+def test_get_platform_none(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value=None):
+        assert get_platform() is None
 
 
 # Test sanitize_user_agent_string_component function
