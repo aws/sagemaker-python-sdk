@@ -230,10 +230,11 @@ class Session(object):  # pylint: disable=too-many-public-methods
         if sagemaker_client is not None:
             self.sagemaker_client = sagemaker_client
         else:
-            from sagemaker.core.user_agent import get_user_agent_extra_suffix
+            from sagemaker.core.utils.utils import SageMakerClient
 
-            config = botocore.config.Config(user_agent_extra=get_user_agent_extra_suffix())
-            self.sagemaker_client = self.boto_session.client("sagemaker", config=config)
+            self.sagemaker_client = SageMakerClient(
+                session=self.boto_session, region_name=self._region_name
+            ).sagemaker_client
 
         if sagemaker_runtime_client is not None:
             self.sagemaker_runtime_client = sagemaker_runtime_client

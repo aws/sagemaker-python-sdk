@@ -8,8 +8,8 @@ import pytest
 
 from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
 from sagemaker.core.utils.user_agent import (
-    SagemakerCore_PREFIX,
-    SagemakerCore_VERSION,
+    SDK_PREFIX,
+    SDK_VERSION,
     NOTEBOOK_PREFIX,
     STUDIO_PREFIX,
     process_notebook_metadata_file,
@@ -82,23 +82,23 @@ def test_sanitize_replaces_space_with_dash():
 
 # Test get_user_agent_extra_suffix function
 def test_get_user_agent_extra_suffix():
-    assert get_user_agent_extra_suffix() == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION}"
+    assert get_user_agent_extra_suffix() == f"lib/{SDK_PREFIX}#{SDK_VERSION}"
 
     with patch(
-        "sagemaker.core.utils.user_agent.process_notebook_metadata_file",
+        "sagemaker.core.user_agent.process_notebook_metadata_file",
         return_value="instance_type",
     ):
         assert (
             get_user_agent_extra_suffix()
-            == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION} md/{NOTEBOOK_PREFIX}#instance_type"
+            == f"lib/{SDK_PREFIX}#{SDK_VERSION} md/{NOTEBOOK_PREFIX}#instance_type"
         )
 
     with patch(
-        "sagemaker.core.utils.user_agent.process_studio_metadata_file", return_value="studio_type"
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="studio_type"
     ):
         assert (
             get_user_agent_extra_suffix()
-            == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION} md/{STUDIO_PREFIX}#studio_type"
+            == f"lib/{SDK_PREFIX}#{SDK_VERSION} md/{STUDIO_PREFIX}#studio_type"
         )
 
 

@@ -82,6 +82,14 @@ _CONNECT_TIMEOUT = 10
 _READ_TIMEOUT = 60
 
 
+# Module-level so SageMakerClient's cache, keyed on config identity, reuses one entry.
+_CONTROL_PLANE_CONFIG = Config(
+    retries={"mode": "standard", "max_attempts": _CONTROL_PLANE_RETRIES},
+    connect_timeout=_CONNECT_TIMEOUT,
+    read_timeout=_READ_TIMEOUT,
+)
+
+
 def _control_plane_client(
     region: Optional[str] = None,
     *,
@@ -94,17 +102,14 @@ def _control_plane_client(
     """
     resolved_region = _resolve_region(region, boto_session=boto_session)
     endpoint, _ = _endpoint_overrides()
-    session = boto_session or boto3.Session()
-    client = session.client(
-        "sagemaker",
+    from sagemaker.core.utils.utils import SageMakerClient
+
+    client = SageMakerClient(
+        session=boto_session,
         region_name=resolved_region,
         endpoint_url=endpoint,  # None leaves the endpoint to botocore's rules.
-        config=Config(
-            retries={"mode": "standard", "max_attempts": _CONTROL_PLANE_RETRIES},
-            connect_timeout=_CONNECT_TIMEOUT,
-            read_timeout=_READ_TIMEOUT,
-        ),
-    )
+        config=_CONTROL_PLANE_CONFIG,
+    ).sagemaker_client
     _require_control_plane_operations(client)
     return client
 

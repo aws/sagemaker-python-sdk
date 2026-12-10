@@ -93,9 +93,9 @@ def test_eval_job_uses_the_default_sagemaker_client():
         output_s3_base="s3://b/out",
         endpoint_arn=ENDPOINT_ARN,
     )
-    with mock.patch("boto3.client") as make:
+    with mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make:
         job.describe("apo-eval-x")
-    make.assert_called_once_with("sagemaker", region_name="us-west-2")
+    make.assert_called_once_with(region_name="us-west-2")
 
 
 # --- step image ----------------------------------------------------------------
