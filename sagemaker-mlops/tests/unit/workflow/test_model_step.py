@@ -307,3 +307,67 @@ def test_no_repack_step_for_unrecognized_model_type():
 
     assert step.steps == []
     mock_repack.assert_not_called()
+
+
+def test_register_base_model_in_model_step_with_training_output():
+    """register(base_model=...) under a PipelineSession captures a logged, uncompressed-weights
+    CreateModelPackage request linked to the training job whose output folder it registers."""
+    import boto3
+
+    from sagemaker.core.shapes.shapes import BaseModel
+    from sagemaker.core.workflow.functions import Join
+    from sagemaker.core.workflow.pipeline_context import PipelineSession
+    from sagemaker.mlops.workflow.model_step import ModelStep
+    from sagemaker.mlops.workflow.steps import TrainingStep
+    from sagemaker.serve.model_builder import ModelBuilder
+
+    role = "arn:aws:iam::111122223333:role/R"
+    telemetry = "sagemaker.core.telemetry.telemetry_logging"
+    train_step = TrainingStep(name="Train")
+    model_artifacts = train_step.properties.ModelArtifacts.S3ModelArtifacts
+
+    with (
+        patch(f"{telemetry}.resolve_value_from_config", return_value=False),
+        patch(f"{telemetry}._send_telemetry_request"),
+        patch("sagemaker.serve.model_builder.resolve_and_validate_role", return_value=role),
+        patch.object(PipelineSession, "default_bucket", return_value="test-bucket"),
+    ):
+        session = PipelineSession(
+            boto_session=boto3.Session(
+                region_name="us-west-2",
+                aws_access_key_id="testing",
+                aws_secret_access_key="testing",
+            )
+        )
+        builder = ModelBuilder(
+            s3_model_data_url=model_artifacts, role_arn=role, sagemaker_session=session
+        )
+        step_args = builder.register(
+            model_package_group_name="my-group",
+            base_model=BaseModel(
+                hub_content_name="meta-textgeneration-llama-3-2-1b-instruct",
+                hub_content_version="1.0.0",
+            ),
+        )
+        step = ModelStep(name="Register", step_args=step_args)
+
+    container = step.arguments["InferenceSpecification"]["Containers"][0]
+    s3_data_source = container["ModelDataSource"]["S3DataSource"]
+
+    assert step.arguments["ModelPackageGroupName"] == "my-group"
+    assert set(container) == {"ModelDataSource", "BaseModel", "IsCheckpoint"}
+    assert isinstance(s3_data_source["S3Uri"], Join)
+    assert s3_data_source["S3Uri"].expr == {
+        "Std:Join": {"On": "", "Values": [model_artifacts.expr, "/"]}
+    }
+    assert s3_data_source["S3DataType"] == "S3Prefix"
+    assert s3_data_source["CompressionType"] == "None"
+    assert container["BaseModel"] == {
+        "HubContentName": "meta-textgeneration-llama-3-2-1b-instruct",
+        "HubContentVersion": "1.0.0",
+    }
+    assert container["IsCheckpoint"] is False
+    assert step.arguments["ModelPackageRegistrationType"] == "Logged"
+    assert step.arguments["CustomerMetadataProperties"]["trainingJobArn"].expr == {
+        "Get": "Steps.Train.TrainingJobArn"
+    }

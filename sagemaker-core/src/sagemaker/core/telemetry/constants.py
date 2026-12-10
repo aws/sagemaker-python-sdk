@@ -34,6 +34,8 @@ class Feature(Enum):
     MODEL_CUSTOMIZATION_OSS = 20
     INFERENCE_RECOMMENDER = 21
     DATA_PREPARATION = 22
+    PROMPT_OPTIMIZATION = 24
+    HYPERPARAMETER_OPTIMIZATION = 26
 
     def __str__(self):  # pylint: disable=E0307
         """Return the feature name."""

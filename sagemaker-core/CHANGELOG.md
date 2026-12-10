@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.32.0 (2026-12-09)
+
+### New Features
+
+- feat: add Text Embeddings Inference (TEI) 1.9.3 and 1.9.4 image URI configs (#6624)
+
+### Bug Fixes
+
+- fix(telemetry): flush telemetry on process exit (#6615)
+- fix(telemetry): change HPO feature code from 25 to 26 (#6617)
+- fix(telemetry): stop DataPreparer and unit tests from polluting usage telemetry (#6623)
+
+
+## v2.31.0 (2026-11-29)
+
+### New Features
+
+- feature: Leaderboard and Candidate resources for the leaderboard API, with candidate Dimensions, optional DatasetArn and the launch model (#2387, #2432, #2553)
+- feat(core): ModelMonitorConfig resource for the model monitoring API (#2328)
+- feat(core): add an experimental API marker that warns on every experimental use (#2445, #2464)
+- feat: TracingConfig for endpoint configs (#2241)
+- feat: hub catalog search and caching, endpoint diagnostics and SDK helpers (#2351)
+- change: update image_uri_configs 11-19-2026
+- change: add missing regions to TensorFlow inference 2.20.0 image URI config (#6566)
+
+### Bug Fixes
+
+- fix(telemetry): resolve SDK version dynamically in user agent (#6546)
+- fix(core): update TracingConfig to the CreateEndpointConfig tracing contract (#2495)
+- fix(core): tolerate server-added fields on JumpStart config entries (#2560)
+- fix(core): bundle tools data files (#2562)
+- fix: match tags in either key casing in tag_exists and remove_tag_with_key (#2287)
+- fix: correct format_tag bugs (#2278)
+
+
 ## v2.30.0 (2026-11-16)
 
 ### New Features

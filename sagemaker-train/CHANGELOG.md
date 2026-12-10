@@ -1,5 +1,56 @@
 # Changelog
 
+## v1.32.0 (2026-12-09)
+
+### New Features
+
+- feat(data_preparer): add DataPreparer.analyze() for GapAnalysis jobs (#6629)
+- feat(train): add budget controls for training sessions and AgentRFT jobs (#6621)
+
+### Bug Fixes
+
+- fix(train): use budget wait defaults in AgentRFTJob.wait (#6626)
+- fix(auto-labeling): record and report the labeling job's Bedrock tokens (#6613)
+- fix(auto-labeling): row estimate, BYOC overlay check, resumable partial review (#6608)
+
+
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat(evaluate): GenAIEvaluator for the unified evaluation job API, on the GA GenAIEvaluation 1.0.0 schema, with SAGEMAKER candidates, LLM-as-judge, inference params, RagConfiguration, HPO and prompt optimization (#2148, #2268, #2309, #2412, #2552)
+- feat(evaluate): PipelineSession support and pipeline-variable candidates for evaluation jobs (#2228, #2282)
+- feat: write AWS/Evaluator v2.1.0 and read v0.1.0 criteria verdicts (#2434)
+- feat(prompt-opt): Prompt Optimization (APO), experimental: grader bridge, APO on SageMaker models, PromptOptimizer on a per-step APO pipeline, BaseTrainer.from_prompt (#2319, #2324, #2333, #2366, #2384, #2473)
+- feat(prompt-opt): from_hub_model takes a hosting config name; tag eval jobs and resources for the managed policy (#2451, #2482, #2525)
+- feat(train): experimental HPO for serverless fine-tunes; require an HPO evaluation and pass GenAIEvaluator options through (#2485, #2519)
+- feat(train): Serverful SMTJ recipe selection, instance preferences, MLflow link (#2491)
+- feat: trainer job handles (#2351)
+
+### Bug Fixes
+
+- fix(prompt-opt): fill every variable in multi-variable eval rows; label each APO eval row's base model; never start with an empty TargetModel (#2392, #2471, #2494)
+- fix(prompt-opt): prompt modelId, model packages, composite grader, train-row checks, version lookup and step-code loading (#2397, #2436, #2439)
+- fix(prompt-opt): move APO telemetry to code 24; stop adding a resource policy to the grader Lambda (#2448, #2549)
+- fix(evaluate): resolve a bare GenAIEvaluator judge id to its profile; close Evaluator.create gaps for S3, Lambda and versions (#2380, #2443)
+- fix(train): pipeline variables as fine-tune dataset and hyperparameters, serverful channel mapping and validation (#2403, #2408, #2409)
+- fix: capture serverful SFT training and evaluator jobs as one pipeline step (#2404, #2406)
+- fix(train): tag HPO eval jobs with the project id (#2552)
+- fix(data_preparer): default one output-location field; read SDG progress from S3OutputPath (#2552)
+- fix(train): use the verl length budget when it rounds down to SequenceLength (#6573)
+- fix: _get_prod_sm_client honors the AWS_ENDPOINT_URL_SAGEMAKER env var (#2123)
+
+### Tests
+
+- test(train): put sagemaker-mlops on the unit-test PYTHONPATH (#2558); unit-test isolation and codestyle (#2561)
+- test(train): use placeholder endpoint in HPO trailing slash test (#2503)
+- test(integ): look up reused fixtures by account-derived name (#6588)
+
+### Dependencies
+
+- Raise the sagemaker-core minimum version to 2.31.0
+
+
 ## v1.30.0 (2026-11-16)
 
 ### New Features

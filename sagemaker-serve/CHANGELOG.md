@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.32.0 (2026-12-09)
+
+### Bug Fixes
+
+- fix(serve): pin default TEI image version to 1.8.2 so ModelBuilder TEI auto-detection stays deployable (#6639)
+
+
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat: instance pools for single-model endpoints via ModelBuilder.deploy(fallback_instance_types=...) (#2292)
+- feature: instance pooling for multi-adapter (LoRA) deployments; size and deploy LoRA adapters in deployment recommendations (#2342, #2421)
+- feat: single-model and shadow deployments for fine-tuned models; select a fine-tuned model's hosting configuration by instance type (#2252, #2255)
+- feat: ModelBuilder.deploy(tracing_config=...), with tracing_config on every new endpoint config (#2241, #2252)
+- feature: register a fine-tuned model package with a base model from ModelBuilder.register (#2419)
+- feat: endpoint diagnostics and Bedrock deployment helpers (#2351)
+
+### Bug Fixes
+
+- fix(serve): support deploy(shadow=True) for JumpStart models (#2440)
+- fix(serve): accept unpublished fallback instance types in recipe instance pools (#2318)
+- fix: name only the model on pooled multi-adapter inference component specs (#2372)
+- fix: forward tags through ModelBuilder.deploy and ModelBuilder.register (#2212, #2242)
+- fix(core): update TracingConfig to the CreateEndpointConfig tracing contract (#2495)
+
+### Dependencies
+
+- Raise the sagemaker-core and sagemaker-train minimum versions to 2.31.0 and 1.31.0
+
+
 ## v1.30.0 (2026-11-16)
 
 ### Dependencies

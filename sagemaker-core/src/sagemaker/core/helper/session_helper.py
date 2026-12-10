@@ -962,6 +962,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         vpc_config=None,
         enable_network_isolation=None,
         role=None,
+        tracing_config_dict=None,
     ):
         """Create an SageMaker ``Endpoint`` from a list of production variants.
 
@@ -996,6 +997,9 @@ class Session(object):  # pylint: disable=too-many-public-methods
                 artifacts. After the endpoint is created, the inference code
                 might use the IAM role if it needs to access some AWS resources.
                 (default: None).
+            tracing_config_dict (dict): Specifies trace capture configuration, the
+                TracingConfig of the CreateEndpointConfig request. It comes last, after the
+                parameters that callers may pass positionally. (default: None).
         Returns:
             str: The name of the created ``Endpoint``.
         """
@@ -1011,6 +1015,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
             vpc_config=vpc_config,
             enable_network_isolation=enable_network_isolation,
             role=role,
+            tracing_config_dict=tracing_config_dict,
         )
         endpoint_tags = _append_project_tags(format_tags(tags))
 
@@ -1037,6 +1042,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         vpc_config=None,
         enable_network_isolation=None,
         role=None,
+        tracing_config_dict=None,
     ):
         """Build the ``CreateEndpointConfig`` request, applying config defaults.
 
@@ -1051,6 +1057,12 @@ class Session(object):  # pylint: disable=too-many-public-methods
                 instance_supports_kms(production_variant["InstanceType"])
                 for production_variant in production_variants
                 if "InstanceType" in production_variant
+            ]
+            + [
+                # A variant with instance pools names its instance types in its InstancePools.
+                instance_supports_kms(pool["InstanceType"])
+                for production_variant in production_variants
+                for pool in production_variant.get("InstancePools") or []
             ]
         )
 
@@ -1108,6 +1120,8 @@ class Session(object):  # pylint: disable=too-many-public-methods
             config_options["Tags"] = endpoint_config_tags
         if kms_key:
             config_options["KmsKeyId"] = kms_key
+        if tracing_config_dict is not None:
+            config_options["TracingConfig"] = tracing_config_dict
         if data_capture_config_dict is not None:
             inferred_data_capture_config_dict = update_nested_dictionary_with_values_from_config(
                 data_capture_config_dict, ENDPOINT_CONFIG_DATA_CAPTURE_PATH, sagemaker_session=self
@@ -2940,6 +2954,8 @@ def production_variant(
     managed_instance_scaling=None,
     routing_config=None,
     inference_ami_version=None,
+    instance_pools=None,
+    variant_instance_provision_timeout=None,
 ):
     """Create a production variant description suitable for use in a ``ProductionVariant`` list.
 
@@ -2973,6 +2989,14 @@ def production_variant(
             https://docs.aws.amazon.com/sagemaker/latest/dg/your-algorithms-inference-code.html
             #your-algorithms
             -inference-algo-ping-requests
+        instance_pools (list[dict]): The ``InstancePools`` of this production variant: up to
+            five ``{"InstanceType", "Priority", "ModelNameOverride"}`` dicts that SageMaker
+            provisions from in priority order (1 is highest), falling back to the next pool when
+            it lacks capacity. When set, it replaces ``instance_type``, which is then not sent
+            (default: None).
+        variant_instance_provision_timeout (int): The total time, in seconds, that SageMaker
+            spends provisioning the variant's instances across its ``instance_pools``. Only used
+            with ``instance_pools`` (default: None).
 
     Returns:
         dict[str, str]: An SageMaker ``ProductionVariant`` description
@@ -2995,7 +3019,14 @@ def production_variant(
     else:
         initial_instance_count = initial_instance_count or 1
         production_variant_configuration["InitialInstanceCount"] = initial_instance_count
-        production_variant_configuration["InstanceType"] = instance_type
+        if instance_pools:
+            production_variant_configuration["InstancePools"] = instance_pools
+            update_args(
+                production_variant_configuration,
+                VariantInstanceProvisionTimeoutInSeconds=variant_instance_provision_timeout,
+            )
+        else:
+            production_variant_configuration["InstanceType"] = instance_type
         update_args(
             production_variant_configuration,
             VolumeSizeInGB=volume_size,

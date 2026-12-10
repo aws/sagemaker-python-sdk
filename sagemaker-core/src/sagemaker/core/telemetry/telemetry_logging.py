@@ -13,13 +13,17 @@
 """Telemetry module for SageMaker Python SDK to collect usage data and metrics."""
 
 from __future__ import absolute_import
+import atexit
+import contextlib
+import contextvars
 import logging
 import os
 import platform
+import re
 import sys
 import threading
 from time import perf_counter
-from typing import List
+from typing import List, Optional
 import functools
 import requests
 from urllib.parse import quote
@@ -67,15 +71,47 @@ TELEMETRY_OPT_OUT_MESSAGING = (
 )
 _telemetry_msg_shown = False
 
+# An AWS account ID is exactly 12 ASCII digits. ``\d`` would also match other
+# Unicode digits, such as Arabic-Indic numerals.
+_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
+
 # Seconds to wait for the telemetry endpoint before giving up on an event.
 TELEMETRY_REQUEST_TIMEOUT = 2
+
+# Default total seconds to wait at interpreter exit for pending telemetry sends.
+# Overridable with the SAGEMAKER_TELEMETRY_EXIT_TIMEOUT environment variable;
+# 0 disables the wait.
+TELEMETRY_EXIT_TIMEOUT = 2
+TELEMETRY_EXIT_TIMEOUT_ENV_VAR = "SAGEMAKER_TELEMETRY_EXIT_TIMEOUT"
+
+_pending_sends = set()
+_pending_sends_lock = threading.Lock()
+
+
+def _reset_pending_sends_after_fork():
+    """Give a forked child its own lock and an empty pending set.
+
+    The parent's send threads do not exist in the child, and the inherited lock
+    may have been held by one of them at the moment of the fork.
+    """
+    global _pending_sends, _pending_sends_lock  # pylint: disable=W0603
+    _pending_sends = set()
+    _pending_sends_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_pending_sends_after_fork)
 
 # Telemetry must never sit in the caller's critical path, so every event is sent
 # from a daemon thread. A slow or unreachable telemetry endpoint (for example from
 # inside a VPC with no route to it) can no longer stall the SDK call the customer
-# actually made, and because the threads are daemons a pending send cannot delay
-# interpreter shutdown either. No event is ever dropped: one thread is started per
-# event.
+# actually made. One thread is started per event.
+#
+# Daemon threads are killed when the interpreter exits, so a short-lived script
+# that ends right after a decorated call would lose that event. An ``atexit``
+# handler therefore waits for pending sends, bounded in total by
+# TELEMETRY_EXIT_TIMEOUT seconds, so a hung endpoint can delay exit by at most
+# that long.
 #
 # Special case worth calling out: Feature Store ingestion is decorated at more than
 # one level (``ingest_dataframe`` and ``IngestionManagerPandas.run``), so a single
@@ -97,12 +133,47 @@ FEATURE_TO_CODE = {
     str(Feature.MODEL_CUSTOMIZATION_OSS): 20,
     str(Feature.INFERENCE_RECOMMENDER): 21,
     str(Feature.DATA_PREPARATION): 22,
+    str(Feature.PROMPT_OPTIMIZATION): 24,
+    str(Feature.HYPERPARAMETER_OPTIMIZATION): 26,
 }
+
+# Features whose exception messages can carry customer data (for prompt
+# optimization: dataset rows, prompt text, rubric text; for hyperparameter
+# optimization: S3 URIs, ARNs, account IDs). Their failure events send a fixed
+# rule id -- the exception's ``telemetry_rule`` when the raising code set one,
+# else the exception class name -- never ``str(exception)``.
+_REDACTED_FAILURE_FEATURES = frozenset(
+    {str(Feature.PROMPT_OPTIMIZATION), str(Feature.HYPERPARAMETER_OPTIMIZATION)}
+)
+
+
+def _failure_reason(feature, e: Exception) -> str:
+    """The ``x-failureReason`` sent for ``e``: its message, or a rule id when redacted."""
+    if str(feature) in _REDACTED_FAILURE_FEATURES:
+        return str(getattr(e, "telemetry_rule", None) or e.__class__.__name__)
+    return str(e)
+
 
 STATUS_TO_CODE = {
     str(Status.SUCCESS): 1,
     str(Status.FAILURE): 0,
 }
+
+# Set while an SDK component calls another decorated SDK call only to build
+# something (for example prompt optimization rendering an eval step's request
+# under a PipelineSession). The outer call already sends its own event; the inner
+# one would be counted as a real use of a different feature.
+_SUPPRESSED = contextvars.ContextVar("sagemaker_telemetry_suppressed", default=False)
+
+
+@contextlib.contextmanager
+def _suppress_telemetry():
+    """Send no telemetry event for decorated calls made inside this block."""
+    token = _SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESSED.reset(token)
 
 
 # Exception type to error category mapping
@@ -286,6 +357,8 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
+            if _SUPPRESSED.get():
+                return func(*args, **kwargs)
             sagemaker_session = None
             if len(args) > 0 and hasattr(args[0], "sagemaker_session"):
                 # Get the sagemaker_session from the instance method args
@@ -302,9 +375,11 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
             # Fallback: check kwargs for sagemaker_session (e.g., classmethods where
             # args[0] is the class and the session is passed as a keyword argument)
             if not sagemaker_session:
-                sagemaker_session = kwargs.get("sagemaker_session") or (
-                    _get_default_sagemaker_session()
+                sagemaker_session = kwargs.get("sagemaker_session") or _session_from_boto_session(
+                    kwargs.get("session")
                 )
+            if not sagemaker_session:
+                sagemaker_session = _get_default_sagemaker_session()
 
             if sagemaker_session:
                 global _telemetry_msg_shown
@@ -416,7 +491,7 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
                             STATUS_TO_CODE[str(Status.FAILURE)],
                             feature_list,
                             sagemaker_session,
-                            str(e),
+                            _failure_reason(feature, e),
                             e.__class__.__name__,
                             extra,
                         )
@@ -467,10 +542,66 @@ def _send_telemetry_request(
             # _send_telemetry_request_sync can fail once the interpreter starts
             # tearing down. Telemetry is best-effort, so drop the event silently.
             pass
+        finally:
+            with _pending_sends_lock:
+                _pending_sends.discard(threading.current_thread())
 
     thread = threading.Thread(target=_run, name="sagemaker-telemetry", daemon=True)
-    thread.start()
+    with _pending_sends_lock:
+        _pending_sends.add(thread)
+    try:
+        thread.start()
+    except Exception:
+        with _pending_sends_lock:
+            _pending_sends.discard(thread)
+        raise
     return thread
+
+
+def _exit_timeout() -> float:
+    """Return the total seconds to wait for pending sends at exit."""
+    value = os.environ.get(TELEMETRY_EXIT_TIMEOUT_ENV_VAR)
+    if value is None:
+        return TELEMETRY_EXIT_TIMEOUT
+    try:
+        timeout = float(value)
+    except ValueError:
+        return TELEMETRY_EXIT_TIMEOUT
+    if timeout != timeout or timeout < 0:  # NaN or negative
+        return TELEMETRY_EXIT_TIMEOUT
+    return timeout
+
+
+def _flush_pending_telemetry(timeout: float = None) -> None:
+    """Wait for pending telemetry sends, bounded in total by ``timeout`` seconds.
+
+    Registered with ``atexit`` so events from short-lived processes are not lost
+    when the interpreter kills daemon threads. Never raises.
+    """
+    try:
+        if timeout is None:
+            timeout = _exit_timeout()
+        if timeout <= 0:
+            return
+        deadline = perf_counter() + timeout
+        lock = _pending_sends_lock
+        if not lock.acquire(timeout=timeout):
+            return
+        try:
+            pending = list(_pending_sends)
+        finally:
+            lock.release()
+        for thread in pending:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                break
+            thread.join(remaining)
+    except (Exception, KeyboardInterrupt):  # pylint: disable=W0703
+        # At exit an interrupt should just end the wait, not print a traceback.
+        pass
+
+
+atexit.register(_flush_pending_telemetry)
 
 
 def _emit_failure_telemetry(
@@ -524,7 +655,7 @@ def _emit_failure_telemetry(
             STATUS_TO_CODE[str(Status.FAILURE)],
             [FEATURE_TO_CODE[str(feature)]],
             session,
-            str(exc),
+            _failure_reason(feature, exc),
             exc.__class__.__name__,
             extra,
         )
@@ -614,13 +745,21 @@ def _requests_helper(url, timeout):
 
 
 def _get_accountId(session):
-    """Return the account ID from the boto session"""
+    """Return the account ID from the boto session, or None if it is not a 12-digit ID.
+
+    A mocked session (as in a unit test) returns a mock object here, not an account ID.
+    Each mock has its own repr, so sending it would count every test run as a new
+    account; it is reported as unknown (None) instead.
+    """
 
     try:
         sts = session.boto_session.client("sts")
-        return sts.get_caller_identity()["Account"]
+        account_id = sts.get_caller_identity()["Account"]
     except Exception:  # pylint: disable=W0703
         return None
+    if isinstance(account_id, str) and _ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        return account_id
+    return None
 
 
 def _get_region_or_default(session):
@@ -654,3 +793,20 @@ def _get_default_sagemaker_session():
     sagemaker_session = Session(boto_session=boto_session)
 
     return sagemaker_session
+
+
+def _session_from_boto_session(boto_session) -> Optional[Session]:
+    """Return a ``Session`` on the caller's ``boto3.Session``, or ``None`` without one.
+
+    The resource classmethods (``HubContent.get_all``, ``HubContent.search``, ...) take a
+    ``session`` keyword that is a ``boto3.Session``, not a ``sagemaker_session``. The
+    telemetry of such a call is attributed to the account and region of that session
+    instead of the default credentials of the process. Anything else in the keyword (a
+    SageMaker ``Session``, a mock, a patched ``boto3.Session`` class, a session with no
+    region) keeps the default session, as before.
+    """
+    if not isinstance(boto3.Session, type) or not isinstance(boto_session, boto3.Session):
+        return None
+    if not boto_session.region_name:
+        return None
+    return Session(boto_session=boto_session)

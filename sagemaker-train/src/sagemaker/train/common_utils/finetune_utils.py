@@ -1,5 +1,6 @@
 """Common utilities for fine-tuning trainers."""
 
+import ast
 import os
 import re
 import time
@@ -7,8 +8,10 @@ import logging
 import json
 from typing import Any, Dict, Optional, Union
 import boto3
+import botocore.config
 from botocore.exceptions import ClientError
 from sagemaker.core.resources import ModelPackage, ModelPackageGroup
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.s3.utils import resolve_s3_uri_placeholders
 from sagemaker.train.common_utils.recipe_utils import _get_hub_content_metadata
@@ -22,6 +25,7 @@ from sagemaker.core.shapes import (
     ServerlessJobConfig,
     Channel,
     DataSource,
+    DatasetSource,
     ModelPackageConfig,
     MlflowConfig,
 )
@@ -82,6 +86,97 @@ def _select_recipe_by_training_type(recipes: list, training_type, with_fallback:
         recipe = None
 
     return recipe
+
+
+def _recipe_family(recipe: dict) -> Optional[str]:
+    """Return ``"verl"`` or ``"llmft"`` for a Hub recipe entry, or None when unknown.
+
+    The family is read from the recipe ``Name`` prefix, falling back to the SMTJ image URI.
+    """
+    name = str(recipe.get("Name", "")).lower()
+    image = str(recipe.get("SmtjImageUri", "")).lower()
+    for family in ("verl", "llmft"):
+        if name.startswith(family):
+            return family
+    for family in ("verl", "llmft"):
+        if family in image:
+            return family
+    return None
+
+
+def _recipe_supported_instance_types(recipe: dict) -> Optional[list]:
+    """Return the recipe's ``SupportedInstanceTypes`` list, or None when it has none.
+
+    The Hub document stores the field either as a list or as the string form of a list.
+    """
+    value = recipe.get("SupportedInstanceTypes")
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return None
+    if isinstance(value, (list, tuple)) and value:
+        return [str(v) for v in value]
+    return None
+
+
+def _recipe_sequence_length_tokens(recipe: dict) -> Optional[int]:
+    """Return the recipe's ``SequenceLength`` ("4K" is 4096) in tokens, or None when unreadable."""
+    value = recipe.get("SequenceLength")
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip().upper()
+    try:
+        return int(text[:-1]) * 1024 if text.endswith("K") else int(text)
+    except ValueError:
+        return None
+
+
+def _recipe_instance_count(recipe: dict) -> int:
+    """Return the node count the recipe was tested with (1 when the Hub entry has none)."""
+    count = recipe.get("InstanceCount")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
+
+
+def _recipe_supports_instance(recipe: dict, instance_type: str) -> bool:
+    """Whether the customer's named ``instance_type`` fits the recipe.
+
+    The recipe guides the instance: an LLMFT recipe that lists ``SupportedInstanceTypes``
+    limits the job to them. A verl recipe's list is the set Hub tested, not a limit, so a
+    named instance outside it is accepted.
+    """
+    if _recipe_family(recipe) == "verl":
+        return True
+    supported = _recipe_supported_instance_types(recipe)
+    return supported is None or instance_type in supported
+
+
+def _select_smtj_recipe(
+    recipes: list,
+    training_type,
+    recipe_name: Optional[str] = None,
+    with_fallback: bool = True,
+):
+    """Select the SMTJ recipe for a model and technique.
+
+    The recipe comes from the model, the technique and the training type only, never from the
+    instance. ``recipe_name`` picks a recipe by its Hub ``Name``; without it the default
+    selection (:func:`_select_recipe_by_training_type`) applies.
+
+    Raises:
+        ValueError: ``recipe_name`` is not among the recipes.
+    """
+    if recipe_name:
+        chosen = next((r for r in recipes if r.get("Name") == recipe_name), None)
+        if chosen is None:
+            raise ValueError(
+                f"Recipe '{recipe_name}' is not available for this model and technique. "
+                f"Available recipes: {sorted(str(r.get('Name')) for r in recipes)}."
+            )
+        return chosen
+    return _select_recipe_by_training_type(recipes, training_type, with_fallback)
 
 
 def validate_eval_platform_compatibility(model_path: Optional[str], compute) -> None:
@@ -282,7 +377,8 @@ def _get_current_domain_id(sagemaker_session) -> Optional[str]:
 def _get_prod_sm_client(sagemaker_session) -> "boto3.client":
     """Create a boto3 SageMaker client that always hits prod (no custom endpoint_url)."""
     region = sagemaker_session.boto_session.region_name
-    return boto3.client("sagemaker", region_name=region)
+    config = botocore.config.Config(ignore_configured_endpoint_urls=True)
+    return boto3.client("sagemaker", region_name=region, config=config)
 
 
 def _resolve_mlflow_resource_arn(
@@ -676,7 +772,21 @@ def _get_default_s3_output_path(sagemaker_session) -> str:
 
 
 def _extract_dataset_source(dataset, param_name: str = "dataset"):
-    """Extract and validate dataset source from string, S3 URI, or DataSet object."""
+    """Extract and validate a dataset source.
+
+    Accepts a string (S3 URI or DataSet ARN), a DataSet, a PipelineVariable, or a
+    ``DatasetSource``. A ``PipelineVariable`` is returned unchanged and becomes an S3
+    channel: its value only exists at pipeline execution time, so it cannot be
+    validated here. A ``DatasetSource`` marks its ARN as a DataSet ARN: one whose ARN
+    is a ``PipelineVariable`` is returned unchanged and becomes a dataset channel, and
+    one with a literal ARN is validated and handled like the ARN string.
+    """
+    if isinstance(dataset, DatasetSource):
+        if isinstance(dataset.dataset_arn, PipelineVariable):
+            return dataset
+        dataset = dataset.dataset_arn
+    if isinstance(dataset, PipelineVariable):
+        return dataset
     if isinstance(dataset, str):
         # Validate ARN format if it's not an S3 URI
         if not dataset.startswith("s3://"):
@@ -868,8 +978,14 @@ def _get_fine_tuning_options_and_model_arn(
     sequence_length=None,
     hub_name: Optional[str] = None,
     compute: Optional[Union[HyperPodCompute, TrainingJobCompute]] = None,
+    recipe_name: Optional[str] = None,
 ) -> tuple:
     """Get fine-tuning options and model ARN for given customization technique.
+
+    ``recipe_name`` reads the options of that Hub recipe (a serverful recipe pinned by name)
+    instead of the first recipe for the model, technique and training type. The options then
+    carry that recipe's defaults, limits and sequence-length ceiling, which are the ones the
+    launched job uses.
 
     Returns:
         tuple: (FineTuningOptions, model_arn, is_gated_model)
@@ -929,11 +1045,20 @@ def _get_fine_tuning_options_and_model_arn(
                 f"No recipes found with {platform_label} for technique: {customization_technique}"
             )
 
+        # A pinned recipe is used as named: the sequence-length filter and the training-type
+        # pick below choose among recipes, and the name already chose one.
+        pinned_recipe = None
+        if recipe_name and not is_hyperpod:
+            pinned_recipe = _select_smtj_recipe(
+                recipes_with_template, training_type, recipe_name=recipe_name
+            )
+            recipes_with_template = [pinned_recipe]
+
         # Filter by SequenceLength before recipe selection if sequence_length is requested.
         # Multiple recipes may share the same SequenceLength (e.g. LORA and FULL
         # variants); keep every exact match so _select_recipe_by_training_type can
         # pick the right one for the requested training type.
-        if sequence_length:
+        if sequence_length and not pinned_recipe:
             requested = _parse_sequence_length(sequence_length)
             candidates_with_sequence = [r for r in recipes_with_template if r.get("SequenceLength")]
             if candidates_with_sequence:
@@ -960,7 +1085,9 @@ def _get_fine_tuning_options_and_model_arn(
                 )
 
         # Select recipe based on training type
-        recipe = _select_recipe_by_training_type(recipes_with_template, training_type)
+        recipe = pinned_recipe or _select_recipe_by_training_type(
+            recipes_with_template, training_type
+        )
 
         if not recipe:
             raise ValueError(
@@ -1442,12 +1569,20 @@ def _convert_input_data_to_channels(input_data_config, s3_data_type="S3Prefix"):
             Defaults to "S3Prefix".
 
     Returns:
-        List of Channel objects
+        List of Channel objects. A ``PipelineVariable`` data source becomes an S3
+        channel: it cannot be inspected before execution, and S3 is how
+        ``ModelTrainer`` treats one too. A ``DatasetSource`` data source becomes a
+        dataset channel as given, which is how a DataSet ARN known only at
+        execution time is passed.
     """
 
     channels = []
     for input_data in input_data_config:
-        if input_data.data_source.startswith("s3://"):
+        if isinstance(input_data.data_source, DatasetSource):
+            data_source = DataSource(dataset_source=input_data.data_source)
+        elif isinstance(input_data.data_source, PipelineVariable) or (
+            input_data.data_source.startswith("s3://")
+        ):
             # S3 URI - create S3DataSource
             data_source = DataSource(
                 s3_data_source={
@@ -1606,6 +1741,7 @@ def get_recipe_s3_uri(
     training_type,
     sagemaker_session,
     hub_name: Optional[str] = None,
+    recipe_name: Optional[str] = None,
 ) -> str:
     """Resolve the SmtjRecipeTemplateS3Uri for a model + technique + training_type.
 
@@ -1618,6 +1754,7 @@ def get_recipe_s3_uri(
         training_type: TrainingType enum or string ("LORA", "FULL")
         sagemaker_session: SageMaker session for API calls
         hub_name: Optional hub name override
+        recipe_name: Optional Hub recipe name that overrides automatic selection
 
     Returns:
         str: S3 URI of the recipe template YAML
@@ -1660,8 +1797,11 @@ def get_recipe_s3_uri(
         )
 
     # Select recipe based on training type
-    recipe = _select_recipe_by_training_type(
-        recipes_with_template, training_type, with_fallback=True
+    recipe = _select_smtj_recipe(
+        recipes_with_template,
+        training_type,
+        recipe_name=recipe_name,
+        with_fallback=True,
     )
 
     if not recipe:
@@ -1672,6 +1812,135 @@ def get_recipe_s3_uri(
     return resolve_s3_uri_placeholders(recipe["SmtjRecipeTemplateS3Uri"], sagemaker_session)
 
 
+def _get_smtj_recipes(
+    model_name: str,
+    customization_technique: str,
+    training_type,
+    sagemaker_session,
+    hub_name: Optional[str] = None,
+) -> list:
+    """Return the Hub recipe entries with an SMTJ template for a model, technique and type.
+
+    Only the entries matching ``training_type`` (LoRA or full) are returned, in Hub order.
+    """
+    model_name = _normalize_model_name(model_name)
+    if hub_name is None:
+        hub_name = get_sagemaker_hub_name()
+    hub_content = _get_hub_content_metadata(
+        hub_name=hub_name,
+        hub_content_type="Model",
+        hub_content_name=model_name,
+        session=sagemaker_session.boto_session,
+        region=sagemaker_session.boto_session.region_name,
+    )
+    recipe_collection = hub_content.get("hub_content_document").get("RecipeCollection", [])
+    recipes = [
+        r
+        for r in recipe_collection
+        if r.get("CustomizationTechnique") == customization_technique
+        and r.get("SmtjRecipeTemplateS3Uri")
+    ]
+    is_lora = (
+        isinstance(training_type, TrainingType) and training_type == TrainingType.LORA
+    ) or training_type == "LORA"
+    is_full = (
+        isinstance(training_type, TrainingType) and training_type == TrainingType.FULL
+    ) or training_type == "FULL"
+    if is_lora:
+        return [r for r in recipes if r.get("Peft")]
+    if is_full:
+        return [r for r in recipes if not r.get("Peft")]
+    return []
+
+
+def list_serverful_recipes(
+    model_name: str,
+    customization_technique: str,
+    training_type,
+    sagemaker_session,
+    hub_name: Optional[str] = None,
+) -> list:
+    """List the serverful (SMTJ) recipes for a model, technique and training type.
+
+    Returns:
+        list of dicts, in Hub order, with:
+
+        * ``name``: the Hub recipe name (what ``recipe_name`` takes).
+        * ``family``: ``"verl"``, ``"llmft"`` or None.
+        * ``technique``: the customization technique (``"SFT"``, ``"DPO"``, ...).
+        * ``training_type``: ``"LORA"`` for a recipe with a PEFT setting, else ``"FFT"``.
+        * ``sequence_length_tokens``: the recipe's ``SequenceLength`` in tokens
+          (``"4K"`` is 4096), or None when the Hub entry has none.
+        * ``supported_instance_types``: the Hub list, or None when the entry has none.
+        * ``instance_count``: the node count the recipe was tested with (1 when the Hub entry
+          has no ``InstanceCount``).
+    """
+    return [
+        {
+            "name": r.get("Name"),
+            "family": _recipe_family(r),
+            "technique": customization_technique,
+            "training_type": "LORA" if str(r.get("Peft") or "").upper() == "LORA" else "FFT",
+            "sequence_length_tokens": _recipe_sequence_length_tokens(r),
+            "supported_instance_types": _recipe_supported_instance_types(r),
+            "instance_count": _recipe_instance_count(r),
+        }
+        for r in _get_smtj_recipes(
+            model_name, customization_technique, training_type, sagemaker_session, hub_name
+        )
+    ]
+
+
+def resolve_serverful_recipe(
+    model_name: str,
+    customization_technique: str,
+    training_type,
+    sagemaker_session,
+    instance_types: Optional[list] = None,
+    recipe_name: Optional[str] = None,
+    hub_name: Optional[str] = None,
+) -> tuple:
+    """Pick the recipe for a model and technique, then check the named instances against it.
+
+    The recipe is chosen from the model, technique and training type (or ``recipe_name``),
+    never from the instance: the recipe guides the instance. ``instance_types`` are the
+    customer's named instances (one for ``instance_type``, several for
+    ``instance_preferences``); each must fit the recipe, so the service cannot place the job
+    on an instance the recipe does not support.
+
+    Returns:
+        tuple: ``(recipe_entry, family)``
+
+    Raises:
+        ValueError: no recipe matches, ``recipe_name`` is unknown, or a named instance does
+            not fit the chosen recipe (the message lists the recipe's supported instance
+            types and how to pick another recipe).
+    """
+    recipes = _get_smtj_recipes(
+        model_name, customization_technique, training_type, sagemaker_session, hub_name
+    )
+    if not recipes:
+        raise ValueError(
+            f"No SMTJ recipe found for model '{model_name}', technique: "
+            f"{customization_technique}, training_type: {training_type}"
+        )
+    chosen = _select_smtj_recipe(recipes, training_type, recipe_name=recipe_name)
+    if chosen is None:
+        raise ValueError(
+            f"No SMTJ recipe found for technique: {customization_technique}, "
+            f"training_type: {training_type}"
+        )
+    unsupported = [t for t in (instance_types or []) if not _recipe_supports_instance(chosen, t)]
+    if unsupported:
+        raise ValueError(
+            f"Recipe '{chosen.get('Name')}' does not support instance types {unsupported}. "
+            f"Supported instance types: {_recipe_supported_instance_types(chosen)}. "
+            "Choose an instance from that list, or pick another recipe with recipe_name "
+            "(see list_serverful_recipes)."
+        )
+    return chosen, _recipe_family(chosen)
+
+
 def _get_recipe_entry_and_override_spec(
     model_name: str,
     customization_technique: str,
@@ -1680,6 +1949,7 @@ def _get_recipe_entry_and_override_spec(
     platform: str = "smtj",
     hub_name: Optional[str] = None,
     display_name_filter: Optional[str] = None,
+    recipe_name: Optional[str] = None,
 ) -> tuple:
     """Resolve the matching recipe entry and its override spec from SageMaker Hub.
 
@@ -1766,8 +2036,12 @@ def _get_recipe_entry_and_override_spec(
         if filtered:
             platform_recipes = filtered
 
-    # Select by training type
-    recipe = _select_recipe_by_training_type(platform_recipes, training_type)
+    # Select by training type. ``recipe_name`` only steers the SMTJ choice; HyperPod recipes
+    # keep the default selection.
+    if platform == "smtj" and recipe_name:
+        recipe = _select_smtj_recipe(platform_recipes, training_type, recipe_name=recipe_name)
+    else:
+        recipe = _select_recipe_by_training_type(platform_recipes, training_type)
 
     if not recipe:
         raise ValueError(
@@ -1805,6 +2079,7 @@ def _get_recipe_entry_and_override_spec(
         "mlflow_tracking_uri",
         "mlflow_experiment_name",
         "mlflow_run_name",
+        "mlflow_run_id",
     ):
         if infra_key not in override_spec:
             override_spec[infra_key] = {"default": "", "type": "string"}
@@ -1818,6 +2093,7 @@ def _get_smtj_override_spec(
     training_type,
     sagemaker_session,
     hub_name: Optional[str] = None,
+    recipe_name: Optional[str] = None,
 ) -> dict:
     """Fetch the SMTJ override params spec JSON for a model recipe.
 
@@ -1841,6 +2117,7 @@ def _get_smtj_override_spec(
         sagemaker_session=sagemaker_session,
         platform="smtj",
         hub_name=hub_name,
+        recipe_name=recipe_name,
     )
     return override_spec
 
@@ -2155,6 +2432,7 @@ def get_training_image(
     training_type,
     sagemaker_session,
     hub_name: Optional[str] = None,
+    recipe_name: Optional[str] = None,
 ) -> Optional[str]:
     """Resolve the training image URI for SMTJ from hub model metadata.
 
@@ -2191,8 +2469,11 @@ def get_training_image(
         matching_recipes = [r for r in recipe_collection if r.get("Type") == "Evaluation"]
     recipes_with_template = [r for r in matching_recipes if r.get("SmtjRecipeTemplateS3Uri")]
 
-    recipe = _select_recipe_by_training_type(
-        recipes_with_template, training_type, with_fallback=True
+    recipe = _select_smtj_recipe(
+        recipes_with_template,
+        training_type,
+        recipe_name=recipe_name,
+        with_fallback=True,
     )
 
     if recipe:

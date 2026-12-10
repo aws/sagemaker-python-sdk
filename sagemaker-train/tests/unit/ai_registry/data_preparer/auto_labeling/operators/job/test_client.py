@@ -17,6 +17,7 @@ boto3 and the SDK's DataPreparer / LabelingSummary are stubbed; no network.
 
 from __future__ import absolute_import
 
+import io
 import json
 import os
 
@@ -54,7 +55,7 @@ ARTIFACTS = {
 class _FakeS3:
     def __init__(self, objects=None):
         self.objects = dict(objects or {})
-        self.puts, self.downloads = [], []
+        self.puts, self.downloads, self.gets = [], [], []
 
     def download_file(self, Bucket, Key, local):  # noqa: N803
         uri = f"s3://{Bucket}/{Key}"
@@ -71,6 +72,38 @@ class _FakeS3:
     def upload_file(self, local, Bucket, Key):  # noqa: N803
         with open(local, "rb") as f:
             self.objects[f"s3://{Bucket}/{Key}"] = f.read()
+
+    def get_object(self, Bucket, Key):  # noqa: N803
+        uri = f"s3://{Bucket}/{Key}"
+        if uri not in self.objects:
+            raise OSError(f"NoSuchKey {uri}")
+        self.gets.append(uri)
+        return {"Body": io.BytesIO(self.objects[uri])}
+
+
+# The job's token_usage_report.json, at the job output root (beside report.json, one level
+# above labeling/index.json), shaped as a real labeling job writes it.
+TOKEN_USAGE_URI = FOLDER + "token_usage_report.json"
+TOKEN_USAGE = {
+    "aggregate": {
+        "input_tokens": 4710693,
+        "output_tokens": 153083,
+        "cache_read_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "total_tokens": 4863776,
+        "input_tpm": None,
+    },
+    "per_model": [
+        {
+            "region": "us-west-2",
+            "model_id": "us.anthropic.claude-sonnet-4-6",
+            "input_tokens": 4710693,
+            "output_tokens": 153083,
+            "cache_read_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+        }
+    ],
+}
 
 
 def _s3_with_job():
@@ -478,6 +511,47 @@ class TestReadResults:
         )
         assert set(res["files"]) == {"Labels"} and res["review_dataset_arn"] == "arn:job-review"
 
+    def _read(self, tmp_path, monkeypatch, s3):
+        s = self._summary()
+        monkeypatch.setattr(
+            LabelingSummary, "from_dataset", classmethod(lambda cls, arn, sagemaker_session=None: s)
+        )
+        monkeypatch.setattr(J, "_region_bound_session", lambda region: None)
+        monkeypatch.setattr(_s3, "s3_client", lambda region: s3)
+        return J.read_job_results(region="us-west-2", dataset_arn=LABELED, dest_dir=str(tmp_path))
+
+    def test_reads_the_token_report_at_the_job_output_root(self, tmp_path, monkeypatch):
+        s3 = _s3_with_job()
+        s3.objects[TOKEN_USAGE_URI] = json.dumps(TOKEN_USAGE).encode()
+        res = self._read(tmp_path, monkeypatch, s3)
+        assert res["index_uri"] == FOLDER + "labeling/index.json"
+        assert res["token_usage"] == TOKEN_USAGE and res["token_usage_uri"] == TOKEN_USAGE_URI
+        # read in place, never downloaded beside the job's artifacts
+        assert s3.gets == [TOKEN_USAGE_URI] and TOKEN_USAGE_URI not in s3.downloads
+        assert sorted(os.listdir(tmp_path)) == sorted(R.INDEX_ARTIFACTS[k] for k in ARTIFACTS)
+
+    @pytest.mark.parametrize(
+        "body",
+        [None, b"not json", b"[]", json.dumps({"per_model": []}).encode()],
+        ids=["missing", "not-json", "not-an-object", "no-aggregate"],
+    )
+    def test_a_missing_or_unreadable_token_report_is_none(self, tmp_path, monkeypatch, body):
+        s3 = _s3_with_job()
+        if body is not None:
+            s3.objects[TOKEN_USAGE_URI] = body
+        res = self._read(tmp_path, monkeypatch, s3)
+        assert res["token_usage"] is None and res["token_usage_uri"] is None
+        assert set(res["files"]) == set(ARTIFACTS)  # the rest of the read is unchanged
+
+    def test_token_report_uri_is_derived_from_the_index(self):
+        assert (
+            J._token_usage_uri_for("s3://b/o/job-1/2026-11-26T015702.740Z/labeling/index.json")
+            == "s3://b/o/job-1/2026-11-26T015702.740Z/token_usage_report.json"
+        )
+        for bad in (None, "", "s3://b/o/index.json"):
+            assert J._token_usage_uri_for(bad) is None
+        assert J._read_token_usage(None, "us-west-2") is None
+
     def test_errors(self, tmp_path, monkeypatch):
         with pytest.raises(FileNotFoundError, match="no labeled DataSet ARN"):
             J.read_job_results(region="us-west-2", dataset_arn=None, dest_dir=str(tmp_path))
@@ -599,10 +673,21 @@ class TestErrors:
             assert cls.__bases__ == (DataPreparerError, RuntimeError)
 
 
-def test_one_telemetry_attribution_definition():
-    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _bedrock as bedrock
+def test_clients_do_not_set_process_telemetry_attribution(monkeypatch):
+    """Library code must not tag the whole process as the agent plugin.
 
-    assert J._set_telemetry_attribution is bedrock._set_telemetry_attribution
+    The attribution env var is process-global: set here, it would tag every later
+    SDK call in the process (and every later test in a pytest worker).
+    """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _bedrock as bedrock
+    from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
+
+    monkeypatch.delenv(_CREATED_BY_ENV_VAR, raising=False)
+    bedrock.make_client("us-west-2")
+    J._region_bound_session("us-west-2")
+    assert _CREATED_BY_ENV_VAR not in os.environ
+    assert not hasattr(J, "_set_telemetry_attribution")
+    assert not hasattr(bedrock, "_set_telemetry_attribution")
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ from __future__ import absolute_import
 
 from unittest.mock import patch
 
-from sagemaker.core.tools.resources_extractor import ResourcesExtractor
+from sagemaker.core.tools.resources_extractor import ResourcesExtractor, read_operation_name
 
 
 class TestResourcesExtractorInit:
@@ -202,3 +202,126 @@ class TestGetResourceMethods:
 
         assert isinstance(result, dict)
         assert "Cluster" in result
+
+
+GET_READ_SHAPES = {
+    "CreateWidgetRequest": {
+        "members": {"WidgetName": {"shape": "String"}},
+        "required": ["WidgetName"],
+    },
+    "CreateWidgetResponse": {"members": {"WidgetArn": {"shape": "String"}}},
+    "GetWidgetRequest": {
+        "members": {"WidgetNameOrArn": {"shape": "String"}},
+        "required": ["WidgetNameOrArn"],
+    },
+    "GetWidgetResponse": {
+        "members": {
+            "WidgetArn": {"shape": "String"},
+            "WidgetName": {"shape": "String"},
+            "Status": {"shape": "WidgetStatus"},
+            "StatusReason": {"shape": "String"},
+        }
+    },
+    "WidgetStatus": {
+        "type": "string",
+        "enum": ["Creating", "Active", "Deleting", "Failed", "DeleteFailed"],
+    },
+    "UpdateWidgetRequest": {
+        "members": {"WidgetNameOrArn": {"shape": "String"}, "Enabled": {"shape": "Boolean"}},
+        "required": ["WidgetNameOrArn"],
+    },
+    "UpdateWidgetResponse": {"members": {"WidgetArn": {"shape": "String"}}},
+    "DeleteWidgetRequest": {
+        "members": {"WidgetNameOrArn": {"shape": "String"}},
+        "required": ["WidgetNameOrArn"],
+    },
+    "DeleteWidgetResponse": {"members": {}},
+    "ListWidgetsRequest": {"members": {"NextToken": {"shape": "String"}}},
+    "ListWidgetsResponse": {"members": {"WidgetSummaries": {"shape": "WidgetSummaries"}}},
+    "WidgetSummaries": {"type": "list", "member": {"shape": "WidgetSummary"}},
+    "WidgetSummary": {"members": {"WidgetArn": {"shape": "String"}}},
+    "String": {"type": "string"},
+    "Boolean": {"type": "boolean"},
+}
+
+GET_READ_OPERATIONS = {
+    "CreateWidget": {
+        "input": {"shape": "CreateWidgetRequest"},
+        "output": {"shape": "CreateWidgetResponse"},
+    },
+    "GetWidget": {
+        "input": {"shape": "GetWidgetRequest"},
+        "output": {"shape": "GetWidgetResponse"},
+    },
+    "UpdateWidget": {
+        "input": {"shape": "UpdateWidgetRequest"},
+        "output": {"shape": "UpdateWidgetResponse"},
+    },
+    "DeleteWidget": {
+        "input": {"shape": "DeleteWidgetRequest"},
+        "output": {"shape": "DeleteWidgetResponse"},
+    },
+    "ListWidgets": {
+        "input": {"shape": "ListWidgetsRequest"},
+        "output": {"shape": "ListWidgetsResponse"},
+    },
+}
+
+
+class TestReadOperationName:
+    """Test read_operation_name: Describe<Resource> first, Get<Resource> as the fallback."""
+
+    def test_describe_is_preferred(self):
+        """Describe<Resource> wins when both exist."""
+        operations = {"DescribeWidget": {}, "GetWidget": {}}
+        assert read_operation_name(operations, "Widget") == "DescribeWidget"
+
+    def test_get_is_the_fallback(self):
+        """Get<Resource> is used when there is no Describe<Resource>."""
+        assert read_operation_name({"GetWidget": {}}, "Widget") == "GetWidget"
+
+    def test_exact_name_only(self):
+        """Operations that merely start with Get and contain the resource name do not count."""
+        operations = {"GetWidgetPolicy": {}, "GetOtherWidget": {}}
+        assert read_operation_name(operations, "Widget") is None
+
+
+class TestGetReadResource:
+    """A resource whose read operation is Get<Resource> gets the Describe-style methods."""
+
+    @patch("pandas.DataFrame.to_csv")
+    @patch("sagemaker.core.tools.resources_extractor.load_additional_operations_data")
+    def test_plan_row(self, mock_additional, _to_csv):
+        """The plan carries get/refresh/waiters and the status chain of the Get response."""
+        mock_additional.return_value = {}
+
+        extractor = ResourcesExtractor(
+            combined_shapes=GET_READ_SHAPES, combined_operations=GET_READ_OPERATIONS
+        )
+        row = extractor.get_resource_plan().set_index("resource_name").loc["Widget"]
+
+        assert row["class_methods"] == ["create", "get", "get_all"]
+        assert row["object_methods"] == [
+            "delete",
+            "refresh",
+            "update",
+            "wait_for_delete",
+            "wait_for_status",
+        ]
+        assert row["resource_status_chain"] == [{"name": "Status", "shape_name": "WidgetStatus"}]
+        assert "DeleteFailed" in row["resource_states"]
+        assert extractor.actions == set()
+
+    @patch("pandas.DataFrame.to_csv")
+    @patch("sagemaker.core.tools.resources_extractor.load_additional_operations_data")
+    def test_status_chain_reads_the_get_response(self, mock_additional, _to_csv):
+        """get_status_chain_and_states resolves the Get operation."""
+        mock_additional.return_value = {}
+
+        extractor = ResourcesExtractor(
+            combined_shapes=GET_READ_SHAPES, combined_operations=GET_READ_OPERATIONS
+        )
+        status_chain, states = extractor.get_status_chain_and_states("Widget")
+
+        assert status_chain == [{"name": "Status", "shape_name": "WidgetStatus"}]
+        assert states == ["Creating", "Active", "Deleting", "Failed", "DeleteFailed"]

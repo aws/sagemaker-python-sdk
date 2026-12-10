@@ -63,8 +63,12 @@ EVALUATOR_HUB_CONTENT_TYPE = "JsonDoc"
 EVALUATOR_HUB_CONTENT_SUBTYPE = "AWS/Evaluator"
 EVALUATOR_SPEC_HUB_CONTENT_SUBTYPE = "AWS/Specification"
 EVALUATOR_DOCUMENT_SCHEMA_VERSION = "2.0.0"
+# The AWS/Evaluator JsonContent schema that declares judge models and output metrics.
+# Hub selects it from the JsonContent's SchemaVersion; the HubContentDocument envelope
+# keeps EVALUATOR_DOCUMENT_SCHEMA_VERSION. A JsonContent without SchemaVersion is v2.0.0.
+EVALUATOR_SCHEMA_VERSION_V2_1 = "2.1.0"
 EVALUATOR_DEFAULT_METHOD = "lambda"
-EVALUATOR_DEFAULT_RUNTIME = "python3.9"
+EVALUATOR_DEFAULT_RUNTIME = "python3.12"
 # Lambda's own default is 3 seconds, shorter than one model-judge call. A timed-out
 # scorer does not fail the evaluation job: it falls back to built-in text metrics.
 EVALUATOR_DEFAULT_TIMEOUT_SECONDS = 120
@@ -112,6 +116,12 @@ RESPONSE_KEY_NEXT_TOKEN = "next_token"
 DOC_KEY_SUB_TYPE = "EvaluatorType"
 DOC_KEY_JSON_CONTENT = "JsonContent"
 DOC_KEY_REFERENCE = "Reference"
+DOC_KEY_SCHEMA_VERSION = "SchemaVersion"
+DOC_KEY_JUDGE_MODELS = "JudgeModels"
+DOC_KEY_OUTPUT_METRICS = "OutputMetrics"
+DOC_KEY_TIMEOUT_SECONDS = "TimeoutSeconds"
+DOC_KEY_BATCH_SIZE = "BatchSize"
+DOC_KEY_REQUIRES_GROUND_TRUTH = "RequiresGroundTruth"
 DOC_KEY_DATASET_S3_BUCKET = "DatasetS3Bucket"
 DOC_KEY_DATASET_S3_PREFIX = "DatasetS3Prefix"
 DOC_KEY_DATASET_S3_URI = "DatasetS3Uri"

@@ -22,9 +22,10 @@ from sagemaker.core.helper.iam_role_resolver import (
     verify_evaluation_caller_permissions,
 )
 from sagemaker.core.resources import ModelPackageGroup, ModelPackage
-from sagemaker.core.shapes import VpcConfig
+from sagemaker.core.shapes import Tag, VpcConfig
 from sagemaker.core.training.configs import Compute, HyperPodCompute
-from sagemaker.core.utils.utils import Unassigned
+from sagemaker.core.utils.utils import Unassigned, serialize
+from sagemaker.core.workflow.pipeline_context import PipelineSession
 
 from sagemaker.train.base_trainer import BaseTrainer
 from sagemaker.train.agent_rft_job import AgentRFTJob
@@ -82,6 +83,8 @@ _DEFAULT_EVAL_FIELD_TYPES = {
     "top_p": "float",
     "temperature": "float",
 }
+
+_SOURCE_MODEL_PACKAGE_SENTINEL = "__SAGEMAKER_SOURCE_MODEL_PACKAGE_ARN__"
 
 
 class BaseEvaluator(BaseModel):
@@ -141,6 +144,8 @@ class BaseEvaluator(BaseModel):
             ARN/object (will be inferred automatically).
         tags (Optional[List[TagsDict]]): Tags applied to the evaluation pipeline when it is
             created, which cascade to the pipeline's step jobs.
+        source_model_package_arn (Optional[Any]): Under a ``PipelineSession``, the model package
+            to evaluate as an upstream step property or ARN; ``model`` is then the base model.
     """
 
     region: Optional[str] = None
@@ -161,6 +166,7 @@ class BaseEvaluator(BaseModel):
     training_image: Optional[str] = None
     recipe: Optional[str] = None
     overrides: Optional[Dict[str, Any]] = None
+    source_model_package_arn: Optional[Any] = None
 
     _latest_execution: Any = PrivateAttr(default=None)
 
@@ -887,6 +893,12 @@ class BaseEvaluator(BaseModel):
         # Determine artifact source URI - prefer model package, fallback to base model ARN
         artifact_source_uri = self._source_model_package_arn or self._base_model_arn or self.model
 
+        if self._is_pipeline_capture:
+            return {
+                "artifact_source_uri": artifact_source_uri,
+                "resolved_model_artifact_arn": None,
+            }
+
         # Get or create artifact ARN from the source URI
         _logger.info(f"Getting or creating artifact for source: {artifact_source_uri}")
         resolved_model_artifact_arn = self._get_or_create_artifact_arn(
@@ -936,7 +948,7 @@ class BaseEvaluator(BaseModel):
             "mlflow_experiment_name": mlflow_experiment_name,
             "mlflow_run_name": self.mlflow_run_name,
             "model_package_group_arn": model_package_group_arn,
-            "source_model_package_arn": self._source_model_package_arn,
+            "source_model_package_arn": self._template_source_model_package_arn(),
             "base_model_arn": self._base_model_arn or self.model,
             "s3_output_path": self.s3_output_path,
             "dataset_artifact_arn": resolved_model_artifact_arn,
@@ -955,12 +967,89 @@ class BaseEvaluator(BaseModel):
         Returns:
             str: Selected template string
         """
-        if self._source_model_package_arn is None:
+        if (
+            self._source_model_package_arn is None
+            and self._pipeline_source_model_package_arn() is None
+        ):
             _logger.info("Using base-only template for JumpStart model")
             return base_only_template
         else:
             _logger.info("Using full template for ModelPackage")
             return full_template
+
+    @property
+    def _is_pipeline_capture(self) -> bool:
+        return isinstance(self.sagemaker_session, PipelineSession)
+
+    def _pipeline_source_model_package_arn(self) -> Optional[Any]:
+        return self.source_model_package_arn if self._is_pipeline_capture else None
+
+    def _template_source_model_package_arn(self) -> Optional[Any]:
+        override = self._pipeline_source_model_package_arn()
+        if override is None:
+            return self._source_model_package_arn
+        if isinstance(override, str):
+            return override
+        return _SOURCE_MODEL_PACKAGE_SENTINEL
+
+    def _capture_evaluation_step(self, template_str: str, context: Dict[str, Any]) -> None:
+        """Capture the evaluation's ``CreateTrainingJob`` request for ``TrainingStep``.
+
+        The template's Lineage steps and pipeline-level ``MlflowConfig`` are not captured.
+
+        Args:
+            template_str (str): The Jinja2 pipeline template ``evaluate()`` selected.
+            context (Dict[str, Any]): The rendered context ``evaluate()`` built.
+
+        Raises:
+            ValueError: If the evaluation runs more than one job, which cannot compose
+                as one ``TrainingStep``.
+        """
+        import json
+
+        definition = json.loads(self._render_pipeline_definition(template_str, context))
+        training_steps = [step for step in definition["Steps"] if step["Type"] == "Training"]
+        if len(training_steps) != 1:
+            raise ValueError(
+                f"{type(self).__name__} runs {len(training_steps)} training jobs "
+                f"({', '.join(step['Name'] for step in training_steps)}); only an evaluation that "
+                "runs exactly one job composes as a TrainingStep."
+            )
+        request = training_steps[0]["Arguments"]
+
+        override = self._pipeline_source_model_package_arn()
+        if override is not None and not isinstance(override, str):
+            request = self._substitute(request, _SOURCE_MODEL_PACKAGE_SENTINEL, override.expr)
+
+        tags: List[TagsDict] = []
+        if self._is_jumpstart_model:
+            from sagemaker.core.jumpstart.utils import add_jumpstart_model_info_tags
+
+            tags = add_jumpstart_model_info_tags(tags, self.model, "*")
+        tags.extend(self.tags or [])
+        if tags:
+            request["Tags"] = [self._as_tag(tag) for tag in tags]
+
+        self.sagemaker_session._intercept_create_request(serialize(request), None, "train")
+
+    @staticmethod
+    def _as_tag(tag: Any) -> Tag:
+        if isinstance(tag, Tag):
+            return tag
+        return Tag(
+            key=str(tag.get("key") or tag.get("Key")),
+            value=str(tag.get("value") or tag.get("Value")),
+        )
+
+    @classmethod
+    def _substitute(cls, value: Any, sentinel: str, replacement: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: cls._substitute(v, sentinel, replacement) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cls._substitute(v, sentinel, replacement) for v in value]
+        if value == sentinel:
+            return replacement
+        return value
 
     def _add_vpc_and_kms_to_context(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Add VPC and KMS configuration to template context if provided.
@@ -1908,7 +1997,8 @@ class BaseEvaluator(BaseModel):
             input_data_config: Optional list of InputData for additional input channels.
 
         Returns:
-            The latest training job object from ModelTrainer.
+            The latest training job object from ModelTrainer, or its step arguments
+            under a ``PipelineSession``.
         """
         import yaml
         from sagemaker.train.model_trainer import ModelTrainer
@@ -1938,6 +2028,12 @@ class BaseEvaluator(BaseModel):
             output_data_config=self._build_output_data_config(),
             input_data_config=input_data_config,
         )
+
+        # In a PipelineSession, ModelTrainer.train returns its step arguments. Hand them
+        # back so the pipeline replays the inner call and captures its CreateTrainingJob
+        # request.
+        if isinstance(sagemaker_session, PipelineSession):
+            return model_trainer.train(wait=False, logs=False)
 
         model_trainer.train(wait=False, logs=False)
 

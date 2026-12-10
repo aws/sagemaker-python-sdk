@@ -30,6 +30,7 @@ from unittest import mock
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _fields
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._rowrule import NO_PROMISE_TASKS
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.seed.labels import overlay_code
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._rows import CLIENT_READ_MAX_BYTES
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (
     MAX_LABELING_ROWS,
@@ -799,6 +800,10 @@ def test_overlay_writes_the_rows_and_the_handoff(overlay_files):
         handoff = json.load(fh)
     assert handoff["Inputs"]["LabeledDatasetArn"] == "arn:aws:sagemaker:x:1:dataset/d"
     assert handoff["Inputs"]["OverlayRowCount"] == 1
+    # the job's code is written beside the rows, for the BYOC job to run as it is
+    assert rep["transformer"] == handoff["TransformerCode"] == str(d / "overlay.transformer.py")
+    with open(rep["transformer"], encoding="utf-8") as fh:
+        assert fh.read() == overlay_code()
 
 
 def test_overlay_takes_one_seed_path(overlay_files):

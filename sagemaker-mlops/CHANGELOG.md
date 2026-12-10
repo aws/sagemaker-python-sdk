@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.32.0 (2026-12-09)
+
+### Changes
+
+- Version bump for dependency alignment with the 3.32.0 release (no functional changes).
+
+
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat(prompt-opt): BedrockAdvancedPromptOptimizationStep and PromptOptimizer on a per-step APO pipeline (#2384)
+- feat(evaluate): GenAIEvaluator SAGEMAKER candidates and pipeline-variable evaluation candidates in pipelines (#2268, #2282)
+- feature: register a fine-tuned model package with a base model (#2419)
+
+### Bug Fixes
+
+- fix(train): accept pipeline variables as fine-tune dataset and hyperparameters (#2403)
+
+### Dependencies
+
+- Raise the sagemaker-core, sagemaker-train and sagemaker-serve minimum versions to 2.31.0, 1.31.0 and 1.31.0
+
+
 ## v1.30.0 (2026-11-16)
 
 ### New Features

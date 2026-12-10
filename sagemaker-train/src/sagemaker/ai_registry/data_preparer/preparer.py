@@ -12,7 +12,8 @@
 # language governing permissions and limitations under the License.
 """DataPreparer: submit and track SageMaker data preparation jobs.
 
-Covers SyntheticDataGeneration, DataQualityEvaluation, and DataTransformation.
+Covers SyntheticDataGeneration, DataQualityEvaluation, DataTransformation, and
+GapAnalysis.
 
 The bound-vs-unbound dispatch uses a descriptor class so both
 `DataPreparer.generate(dataset, ...)` (classmethod-style) and
@@ -45,6 +46,7 @@ from sagemaker.ai_registry.data_preparer.exceptions import (
     DataPreparerJobStoppedError,
     DataPreparerJobTimeoutError,
 )
+from sagemaker.core.experimental import experimental
 from sagemaker.core.jumpstart.hub.utils import (
     get_info_from_hub_resource_arn,
 )
@@ -117,6 +119,22 @@ def _get_job_resource():
     from sagemaker.ai_registry.data_preparer._job_resource import Job
 
     return Job
+
+
+def _public_qualname(qualname: str):
+    """Give an ``_{name}_impl`` method the qualified name users call it by.
+
+    ``@experimental`` names the API in its warning and in ``list_experimental()``
+    from ``__qualname__``. The public methods are ``_DualCallable`` descriptors
+    over private ``_{name}_impl`` functions, so without this the warning would
+    name ``DataPreparer._analyze_impl`` instead of ``DataPreparer.analyze``.
+    """
+
+    def rename(func):
+        func.__qualname__ = qualname
+        return func
+
+    return rename
 
 
 class _DualCallable:
@@ -292,7 +310,8 @@ class DataPreparer(BaseModel):
             - If ``wait=False``: the ``Job`` handle (call ``.wait()`` or
               ``.refresh()`` to poll).
             - If ``wait=True`` and the job completed: a ``DataSet`` (for SDG,
-              DQ) or ``List[DataSet]`` (for DataTransformation).
+              DQ) or ``List[DataSet]`` (for DataTransformation) or ``Job``
+              (for GapAnalysis).
             - If the job already completed before attach: returns the result
               immediately.
 
@@ -362,6 +381,8 @@ class DataPreparer(BaseModel):
         status = job.job_status
         if status == "Completed":
             category_enum = JobCategory(job_category)
+            if category_enum == JobCategory.GAP_ANALYSIS:
+                return job
             # Rehydrate datasets from completed job
             preparer = cls(sagemaker_session=session)
             datasets = preparer._rehydrate_datasets(job, category_enum)
@@ -766,8 +787,117 @@ class DataPreparer(BaseModel):
             timeout=timeout,
         )
 
+    @experimental(
+        since="3.32.0",
+        note="The GapAnalysis request fields and its output files may still change.",
+    )
+    @_public_qualname("DataPreparer.analyze")
+    @_telemetry_emitter(feature=Feature.DATA_PREPARATION, func_name="DataPreparer.analyze")
+    def _analyze_impl(
+        self,
+        dataset: DatasetJobConfig,
+        *,
+        job_name: Optional[str] = None,
+        base_job_name: Optional[str] = None,
+        wait: bool = True,
+        logs: bool = False,
+        tags: Optional[List[Tag]] = None,
+        timeout: Optional[int] = None,
+    ):
+        """Submit a GapAnalysis job.
+
+        Analyzes the results of a completed model-evaluation job to identify
+        where the model underperforms. Two equivalent call shapes, as for
+        :attr:`generate`::
+
+            # instance
+            preparer.analyze(config, wait=..., logs=...)
+
+            # class — also accepts role / sagemaker_session / base_job_name
+            DataPreparer.analyze(config, role=..., sagemaker_session=...)
+
+        Both resolve intelligent defaults (``SageMakerConfig`` → well-known
+        fallbacks → schema defaults) through the same ``_run`` pipeline.
+
+        GapAnalysis takes no dataset input. Despite the shared parameter name,
+        ``dataset`` here carries references to prior jobs, not a dataset ARN.
+        Use ``DatasetJobConfig.print_schema(JobCategory.GAP_ANALYSIS)`` to
+        inspect the fields the service currently accepts.
+
+        Args:
+            dataset (DatasetJobConfig): Job configuration. For GapAnalysis this
+                carries:
+
+                * ``model_evaluation_job_arns`` (required): a list holding the
+                  ARNs of 1 or 2 completed ``GenAIEvaluation`` jobs of the
+                  model being analyzed. Send 2 only when that model's
+                  questions are split across two evaluation datasets.
+                * ``key_metrics`` (required): a list holding exactly one
+                  metric, as ``{"MetricName": ..., "RunToRunVariation": ...}``.
+                  ``RunToRunVariation`` (optional, a number >= 0) is how much
+                  the metric's mean dev score moves between repeated
+                  evaluations of the same model; a later job usually passes
+                  the value an earlier job reported.
+                * ``evaluation_criteria_arn`` (required): the version-qualified
+                  ARN of the EvaluationCriteria whose thresholds the job
+                  applies.
+                * ``output_data_config`` (required): ``{"S3OutputPath": ...}``.
+                * ``contextual_evaluation_job_arns`` (optional): up to 6 other
+                  completed ``GenAIEvaluation`` jobs that give the analysis
+                  context, such as evaluations of other models to compare
+                  with or repeat scorings of the analyzed model. The service
+                  reads each job and reports how it was used.
+                * ``health_check_reference_evaluation_job_arn`` (optional):
+                  one of the contextual ARNs, an evaluation of a model known
+                  to be healthy (usually the base model). The service compares
+                  the analyzed model's answers with that model's.
+                * ``prior_gap_analysis_job_arns`` (optional): a list holding the
+                  ARN of at most one prior ``GapAnalysis`` job, used as a
+                  baseline for incremental analysis.
+                * ``mlflow_config`` (optional).
+            job_name (Optional[str]): Exact name for the job. Must be unique
+                within the account and region; jobs are immutable, so a failed
+                job cannot be retried under the same name. Mutually exclusive
+                with ``base_job_name``.
+            base_job_name (Optional[str]): Prefix to which a timestamp is
+                appended to derive the job name.
+            wait (bool): Whether to block until the job reaches a terminal
+                state. Defaults to ``True``.
+            logs (bool): Whether to stream job logs while waiting. Requires
+                ``wait=True``. Defaults to ``False``.
+            tags (Optional[List[Tag]]): Tags to apply to the job.
+            timeout (Optional[int]): Maximum seconds to wait before raising
+                ``DataPreparerJobTimeoutError``. Defaults to ``None`` (no
+                limit). Only applies when ``wait=True``.
+
+        Returns:
+            Job: The job handle. GapAnalysis produces a report rather than a
+                dataset, so no ``DataSet`` is returned. With ``wait=True`` the
+                handle is returned once the job has completed.
+
+        Raises:
+            DataPreparerConfigurationError: If ``dataset.job_category`` is set to
+                a category other than ``GAP_ANALYSIS``.
+            DataPreparerJobFailedError: If the job terminates as ``Failed``
+                while ``wait=True``.
+            DataPreparerJobStoppedError: If the job terminates as ``Stopped``
+                while ``wait=True``.
+            DataPreparerJobTimeoutError: If the job does not reach a terminal
+                state before the waiter expires.
+        """
+        return self._run(
+            dataset,
+            JobCategory.GAP_ANALYSIS,
+            job_name=job_name,
+            base_job_name=base_job_name,
+            wait=wait,
+            logs=logs,
+            tags=tags,
+            timeout=timeout,
+        )
+
     # Public dual-callable methods. Accept the same kwargs as
-    # _{generate,evaluate,transform}_impl when called on an instance.
+    # _{generate,evaluate,transform,analyze}_impl when called on an instance.
     # When called on the class, also accept ``sagemaker_session=`` / ``role=`` /
     # ``base_job_name=`` for constructing the transient instance.
     generate = _DualCallable(_generate_impl)
@@ -784,6 +914,9 @@ class DataPreparer(BaseModel):
     # functools.wraps-decorated function at class level, so autodoc documents
     # this as a method and reads __doc__ (the impl's) rather than this
     # attribute docstring.
+
+    analyze = _DualCallable(_analyze_impl)
+    # Docstring lives on _analyze_impl — same pattern as transform above.
 
     @runnable_by_pipeline
     def _run(
@@ -806,8 +939,8 @@ class DataPreparer(BaseModel):
             raise DataPreparerConfigurationError(
                 f"dataset.job_category={dataset.job_category.value} does not match "
                 f"the method-implied category={category.value}. "
-                f"Use DataPreparer.generate() for SDG, DataPreparer.evaluate() for DQ "
-                f"and DataPreparer.transform() for DT."
+                f"Use DataPreparer.generate() for SDG, DataPreparer.evaluate() for DQ, "
+                f"DataPreparer.transform() for DT and DataPreparer.analyze() for GapAnalysis."
             )
 
         # Resolve session
@@ -881,6 +1014,8 @@ class DataPreparer(BaseModel):
             # Dispatch on terminal status
             status = getattr(job, "job_status", None)
             if status == "Completed":
+                if category == JobCategory.GAP_ANALYSIS:
+                    return job
                 datasets = self._rehydrate_datasets(job, category)
                 job_arn = getattr(job, "job_arn", None)
                 for ds in datasets:
@@ -963,7 +1098,7 @@ class DataPreparer(BaseModel):
         logger.info("Submitting %s job: %s", category.value, resolved_name)
 
         # SDG progress-tracking plumbing: extract the expected sample count and
-        # the configured S3OutputPath from the resolved payload. These are used
+        # the configured output location from the resolved payload. These are used
         # by Job.wait() to render a "Samples: X/Y" progress line in the Rich
         # status panel by polling S3 Select on the service-written JSONL.
         # DQ jobs track records evaluated via evaluated_data.jsonl.
@@ -975,6 +1110,7 @@ class DataPreparer(BaseModel):
             if isinstance(gen_cfg.get("NumSamples"), int):
                 expected_samples = gen_cfg["NumSamples"]
             output_cfg = validated.get("OutputDataConfig") or {}
+            # S3OutputPath on the 2.0.0 schema; OutputS3Uri on a v1 pin.
             output_location = output_cfg.get("S3OutputPath") or output_cfg.get("OutputS3Uri")
             if isinstance(output_location, str):
                 progress_output_s3_uri = output_location

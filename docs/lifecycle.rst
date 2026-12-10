@@ -94,6 +94,43 @@ phases and timelines.
      - 2027-07-06
      - N/A
 
+.. _experimental-apis:
+
+Experimental APIs
+-----------------
+
+Within a major version, minor releases add features and patch releases fix bugs;
+neither is intended to break existing code. The exception is an API marked
+**experimental**. An experimental API ships in a regular release so you can try it
+and give feedback, but it may change or be removed in a later minor release without
+a deprecation cycle. You can recognize one in two ways:
+
+- Its API reference page, ``help()`` output and notebook help (``?`` or Shift+Tab in
+  Jupyter) show an "Experimental" warning box that names the release it was added in.
+- Using it (constructing the class or calling the function) emits a
+  ``sagemaker.core.SageMakerExperimentalWarning``, a ``FutureWarning`` subclass,
+  on every use by default.
+
+The warning is controlled by the standard ``warnings`` filters, and any filter you
+set takes precedence over the SDK default:
+
+.. code-block:: python
+
+   import warnings
+   from sagemaker.core import SageMakerExperimentalWarning
+
+   warnings.simplefilter("ignore", SageMakerExperimentalWarning)  # silence it
+   warnings.simplefilter("once", SageMakerExperimentalWarning)  # once per process per API
+   warnings.simplefilter("error", SageMakerExperimentalWarning)  # fail fast, e.g. in CI
+
+The same works from the command line with
+``python -W ignore::sagemaker.core.experimental.SageMakerExperimentalWarning``, or
+through the ``PYTHONWARNINGS`` environment variable with the same value.
+
+Changes to experimental APIs are listed in the release notes. When an API becomes
+stable, the warning and the docstring box are removed; its name and import path do
+not change, so your code does not need to.
+
 Managing Your Version
 ---------------------
 
