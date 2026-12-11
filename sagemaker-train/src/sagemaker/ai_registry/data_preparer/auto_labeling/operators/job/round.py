@@ -86,6 +86,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._round_part
     build_job_manifest,
     check_gold_labels,
     check_ids,
+    check_label_set_readable,
     check_run_id,
     corpus_ids_are_ints,
     float_ids_to_join,
@@ -1335,6 +1336,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         spec_text = Path(spec).read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         raise DataPreparerOperatorError(f"cannot read --spec {spec!r}: {e}") from None
+    # classification and ner: the job refuses a spec with no readable Label Set at load.
+    check_label_set_readable(spec_text, task)
     label_names = json.loads(label_set) if label_set else []
     labels_missing = labels_missing_from_spec(spec_text, label_names) if label_names else []
     if labels_missing:

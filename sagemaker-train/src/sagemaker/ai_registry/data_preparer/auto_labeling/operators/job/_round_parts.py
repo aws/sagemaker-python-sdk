@@ -365,6 +365,48 @@ def fold_label(v):
     return "".join(ch for ch in str(v).casefold() if ch.isalnum())
 
 
+def check_label_set_readable(spec_text, task):
+    """Refuse a spec the labeling job cannot read a Label Set from, before anything is uploaded.
+
+    The job reads the classes (``classification``) or entity types (``ner``) from the
+    spec with :func:`~..inspect.taxonomy.parse_label_set` and, with none, stops at load
+    with the generic ``ClientError: The job failed due to invalid input or
+    configuration``; the cause is only in the job's log. Every other task reads no Label
+    Set, so this is a no-op for it. The tasks that need one are those of
+    :func:`~..inspect.taxonomy.check_spec_label_set`.
+
+    Args:
+        spec_text: The labeling spec's Markdown, as ``prepare_round`` will upload it.
+        task: The resolved labeling task.
+
+    Raises:
+        DataPreparerOperatorError: The task needs a Label Set and the parser finds none.
+            The message names the expected format and quotes the headings found.
+    """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import taxonomy
+
+    if taxonomy.check_spec_label_set(spec_text, task)["ok"]:
+        return
+    text = spec_text or ""
+    headings = [ln.strip()[:60] for ln in text.splitlines() if re.match(r"\s*#{1,6}\s+\S", ln)]
+    found = ", ".join(repr(h) for h in headings[:8]) + (" ..." if len(headings) > 8 else "")
+    block = [ln.strip()[:60] for ln in taxonomy._label_set_block(text).splitlines() if ln.strip()]
+    if block:
+        under = "; the Label Set section holds " + " / ".join(repr(ln) for ln in block[:3])
+    elif any(re.match(r"(?i)#+\s*label\s*set\b", h) for h in headings):
+        under = "; the Label Set section is empty"
+    else:
+        under = ""
+    what = "entity types" if task == "ner" else "classes"
+    raise DataPreparerOperatorError(
+        f"labeling.{task} reads its {what} from the spec's Label Set, and this spec has "
+        "none the labeling job can read: the job would fail at load with 'spec.md has no "
+        "Label Set'. Add a '### Label Set' section with a '| Label | Definition "
+        "|' table or '- **label:** definition' / '- label: definition' bullets. "
+        f"Headings found: {found or 'none'}{under}. Nothing was uploaded."
+    )
+
+
 def check_gold_labels(gold_rows, label_field, label_set, spec_text, eref):
     """Classification gold labels against the label set.
 
