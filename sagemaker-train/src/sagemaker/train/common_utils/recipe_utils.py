@@ -13,6 +13,7 @@ import boto3
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 
 from sagemaker.core.resources import HubContent
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.train.constants import get_sagemaker_hub_name
 from sagemaker.train.recipe_resolver import RecipeResolver
 
@@ -579,7 +580,7 @@ def _list_hub_models_by_recipe(
         client = session.sagemaker_client
     else:
         boto_session = getattr(session, "boto_session", session) or boto3.Session()
-        client = boto_session.client("sagemaker", region_name=region)
+        client = SageMakerClient(session=boto_session, region_name=region).sagemaker_client
     matched_models: list[str] = []
     next_token = None
 

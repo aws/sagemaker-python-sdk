@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sagemaker.core.common_utils import TagsDict
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.resources import Pipeline, PipelineExecution
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.resources import Tag as ResourceTag  # For Tag.get_all()
 from sagemaker.core.shapes import Tag  # For Pipeline.create() tags parameter
 from sagemaker.core.telemetry.constants import Feature
@@ -303,15 +304,13 @@ def _start_pipeline_execution(
         ClientError: If AWS service call fails
     """
 
-    import boto3
-
     execution_display_name = f"{name}-{int(time.time())}"
 
     # Get boto3 client
     if session:
-        sm_client = session.client("sagemaker", region_name=region)
+        sm_client = SageMakerClient(session=session, region_name=region).sagemaker_client
     else:
-        sm_client = boto3.client("sagemaker", region_name=region)
+        sm_client = SageMakerClient(region_name=region).sagemaker_client
 
     # Start pipeline execution
     logger.info(f"Starting pipeline execution: {execution_display_name}")
@@ -387,13 +386,11 @@ def _extract_output_s3_location_from_steps(
     """
     try:
 
-        import boto3
-
         # Get SageMaker client
         if session:
-            sm_client = session.client("sagemaker", region_name=region)
+            sm_client = SageMakerClient(session=session, region_name=region).sagemaker_client
         else:
-            sm_client = boto3.client("sagemaker", region_name=region)
+            sm_client = SageMakerClient(region_name=region).sagemaker_client
 
         for step in raw_steps:
             step_name = getattr(step, "step_name", "")
@@ -895,17 +892,15 @@ class EvaluationPipelineExecution(BaseModel):
             # TODO: Move to sagemaker_core PipelineExecution.stop() when session handling is fixed
             # For now, use boto3 directly to stop the pipeline execution
 
-            import boto3
-
             # Get boto3 client - extract from pipeline execution if available
             if self._pipeline_execution and hasattr(self._pipeline_execution, "_session"):
                 session = self._pipeline_execution._session
                 if hasattr(session, "boto_session"):
-                    sm_client = session.boto_session.client("sagemaker")
+                    sm_client = SageMakerClient(session=session.boto_session).sagemaker_client
                 else:
-                    sm_client = session.client("sagemaker")
+                    sm_client = SageMakerClient(session=session).sagemaker_client
             else:
-                sm_client = boto3.client("sagemaker")
+                sm_client = SageMakerClient().sagemaker_client
 
             # Stop the pipeline execution using boto3
             sm_client.stop_pipeline_execution(PipelineExecutionArn=self.arn)

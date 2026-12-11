@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from typing import Optional, Tuple, TYPE_CHECKING
 
 from sagemaker.core.resources import Job
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.utils.exceptions import FailedStatusError, TimeoutExceededError
 
 if TYPE_CHECKING:
@@ -382,10 +383,8 @@ def _get_mlflow_presigned_url(
 ) -> Optional[str]:
     """Get presigned MLflow URL. Handles both mlflow-app and mlflow-tracking-server ARNs."""
     try:
-        import boto3
-
         # MLflow tracking servers are in prod, use default endpoint
-        sm_client = boto3.Session().client("sagemaker")
+        sm_client = SageMakerClient().sagemaker_client
 
         if ":mlflow-tracking-server/" in mlflow_arn:
             server_name = mlflow_arn.rsplit("/", 1)[-1]

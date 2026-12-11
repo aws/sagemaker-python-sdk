@@ -18,7 +18,7 @@ import datetime
 import json
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 from sagemaker.core.workflow.execution_variables import ExecutionVariable
 from sagemaker.core.workflow.functions import Join
@@ -1117,6 +1117,15 @@ class TestSubmission:
             evaluator.evaluate()
 
 
+def _sagemaker_calls(client_mock):
+    """The ``sagemaker`` client builds on a boto session mock.
+
+    The SDK builds SageMaker clients through ``SageMakerClient``, which also builds the
+    runtime/feature store/metrics clients and adds its user-agent ``config``.
+    """
+    return [c for c in client_mock.call_args_list if c.args and c.args[0] == "sagemaker"]
+
+
 class TestEndpointOverride:
     """The endpoint is parameterizable without costing the session's identity."""
 
@@ -1144,11 +1153,14 @@ class TestEndpointOverride:
             client = evaluator._resolve_client(REGION)
 
         mock_global_client.assert_not_called()
-        session.boto_session.client.assert_called_once_with(
-            "sagemaker",
-            region_name=REGION,
-            endpoint_url=GENAI_EVALUATION_BETA_ENDPOINT_URL,
-        )
+        assert _sagemaker_calls(session.boto_session.client) == [
+            call(
+                "sagemaker",
+                region_name=REGION,
+                config=ANY,
+                endpoint_url=GENAI_EVALUATION_BETA_ENDPOINT_URL,
+            )
+        ]
         assert client is session.boto_session.client.return_value
 
     def test_endpoint_override_passes_the_constant_it_was_given(self):
@@ -1159,10 +1171,8 @@ class TestEndpointOverride:
         )
         evaluator._resolve_client(REGION)
 
-        assert (
-            session.boto_session.client.call_args.kwargs["endpoint_url"]
-            is GENAI_EVALUATION_BETA_ENDPOINT_URL
-        )
+        (sagemaker_call,) = _sagemaker_calls(session.boto_session.client)
+        assert sagemaker_call.kwargs["endpoint_url"] is GENAI_EVALUATION_BETA_ENDPOINT_URL
 
     def test_submitted_job_uses_the_session_derived_override_client(self):
         """End to end: create_job lands on the session's client, not a global one."""
@@ -1253,7 +1263,7 @@ class TestEndpointOverride:
     def test_region_comes_from_default_session_when_field_is_omitted(self):
         assert _make_evaluator(region=None)._resolve_region() == "us-west-2"
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.genai_evaluator.SageMakerClient")
     def test_execution_builds_its_own_client_when_none_was_injected(self, mock_boto3_client):
         execution = GenAIEvaluationExecution(
             job_name=JOB_NAME_BASE,
@@ -1262,9 +1272,9 @@ class TestEndpointOverride:
         )
         client = execution._sm_client
 
-        assert client is mock_boto3_client.return_value
+        assert client is mock_boto3_client.return_value.sagemaker_client
         mock_boto3_client.assert_called_once_with(
-            "sagemaker",
+            session=None,
             region_name=REGION,
             endpoint_url=GENAI_EVALUATION_BETA_ENDPOINT_URL,
         )

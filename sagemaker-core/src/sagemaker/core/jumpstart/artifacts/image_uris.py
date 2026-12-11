@@ -29,6 +29,41 @@ from sagemaker.core.jumpstart.utils import (
 from sagemaker.core.helper.session_helper import Session
 
 
+def _no_image_error(
+    scope_name: str,
+    model_id: str,
+    instance_type: Optional[str],
+    region: str,
+    config_name: Optional[str],
+    instance_type_variants,
+    supported_instance_types: Optional[list],
+) -> ValueError:
+    """Builds the error for an instance type with no image in this scope.
+
+    It names the config, when set, and the supported instance types that have an image.
+    """
+    config_detail = f" (config '{config_name}')" if config_name else ""
+    instance_types_with_image = [
+        supported_instance_type
+        for supported_instance_type in supported_instance_types or []
+        if instance_type_variants
+        and instance_type_variants.get_image_uri(
+            instance_type=supported_instance_type, region=region
+        )
+    ]
+    instance_types_detail = (
+        f" {scope_name.capitalize()} instance types with an image: {instance_types_with_image}."
+        if instance_types_with_image
+        else ""
+    )
+    return ValueError(
+        f"No {scope_name} ECR configuration found for JumpStart model ID '{model_id}' "
+        f"with {instance_type} instance type in {region}{config_detail}."
+        f"{instance_types_detail} "
+        "Please try another instance type or region."
+    )
+
+
 def _retrieve_image_uri(
     model_id: str,
     model_version: str,
@@ -112,12 +147,17 @@ def _retrieve_image_uri(
                 return image_uri
         if hub_arn:
             ecr_uri = model_specs.hosting_ecr_uri
-            return ecr_uri
+            if ecr_uri:
+                return ecr_uri
 
-        raise ValueError(
-            f"No inference ECR configuration found for JumpStart model ID '{model_id}' "
-            f"with {instance_type} instance type in {region}. "
-            "Please try another instance type or region."
+        raise _no_image_error(
+            "inference",
+            model_id,
+            instance_type,
+            region,
+            config_name,
+            hosting_instance_type_variants,
+            model_specs.supported_inference_instance_types,
         )
     if image_scope == JumpStartScriptScope.TRAINING:
         training_instance_type_variants = model_specs.training_instance_type_variants
@@ -129,12 +169,17 @@ def _retrieve_image_uri(
                 return image_uri
         if hub_arn:
             ecr_uri = model_specs.training_ecr_uri
-            return ecr_uri
+            if ecr_uri:
+                return ecr_uri
 
-        raise ValueError(
-            f"No training ECR configuration found for JumpStart model ID '{model_id}' "
-            f"with {instance_type} instance type in {region}. "
-            "Please try another instance type or region."
+        raise _no_image_error(
+            "training",
+            model_id,
+            instance_type,
+            region,
+            config_name,
+            training_instance_type_variants,
+            model_specs.supported_training_instance_types,
         )
 
     raise ValueError(f"Invalid scope: {image_scope}")

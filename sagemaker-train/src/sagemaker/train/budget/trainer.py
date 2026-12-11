@@ -172,9 +172,9 @@ def estimate_trainer_cost(
         sess = getattr(trainer, "sagemaker_session", None)
         client = sagemaker_client or getattr(sess, "sagemaker_client", None)
         if client is None:
-            import boto3
+            from sagemaker.core.utils.utils import SageMakerClient
 
-            client = boto3.client("sagemaker", region_name=region)
+            client = SageMakerClient(region_name=region).sagemaker_client
         cfg = RunConfig(
             base_model=base_model,
             method="rl",

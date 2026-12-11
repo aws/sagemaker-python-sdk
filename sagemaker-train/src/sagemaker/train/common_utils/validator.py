@@ -4,6 +4,7 @@ from typing import Optional
 
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.training.configs import HyperPodCompute
+from sagemaker.core.utils.utils import SageMakerClient
 
 
 def validate_hyperpod_compute(
@@ -42,7 +43,9 @@ def validate_hyperpod_compute(
         raise ValueError("HyperPod cluster name is required in compute configuration.")
 
     region_name = sagemaker_session.boto_session.region_name
-    sagemaker_client = sagemaker_session.boto_session.client("sagemaker", region_name=region_name)
+    sagemaker_client = SageMakerClient(
+        session=sagemaker_session.boto_session, region_name=region_name
+    ).sagemaker_client
 
     try:
         response = sagemaker_client.describe_cluster(ClusterName=cluster_name)

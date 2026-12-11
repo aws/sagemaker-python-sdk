@@ -16,6 +16,7 @@ from __future__ import absolute_import
 
 import json
 import os
+from string import ascii_letters, digits
 
 import importlib_metadata
 
@@ -25,6 +26,28 @@ NOTEBOOK_PREFIX = "AWS-SageMaker-Notebook-Instance"
 
 NOTEBOOK_METADATA_FILE = "/etc/opt/ml/sagemaker-notebook-instance-version.txt"
 STUDIO_METADATA_FILE = "/opt/ml/metadata/resource-metadata.json"
+
+# Lets a hosting environment (e.g. a managed sandbox image) name itself for telemetry.
+PLATFORM_ENV_VAR = "SAGEMAKER_PYSDK_PLATFORM"
+NOTEBOOK_INSTANCE_PLATFORM = "NotebookInstance"
+
+_USERAGENT_ALLOWED_CHARACTERS = ascii_letters + digits + "!$%&'*+-.^_`|~,"
+
+
+def sanitize_user_agent_string_component(raw_str, allow_hash=False):
+    """Sanitize a User-Agent string component by replacing disallowed characters with '-'.
+
+    Args:
+        raw_str (str): The input string to sanitize.
+        allow_hash (bool): Whether '#' is considered an allowed character.
+
+    Returns:
+        str: The sanitized string.
+    """
+    return "".join(
+        c if c in _USERAGENT_ALLOWED_CHARACTERS or (allow_hash and c == "#") else "-"
+        for c in raw_str
+    )
 
 
 def _resolve_sdk_version():
@@ -73,6 +96,31 @@ def process_studio_metadata_file():
     return None
 
 
+def get_platform():
+    """Return the platform the SDK is running on, for telemetry.
+
+    Resolution order:
+        1. The ``SAGEMAKER_PYSDK_PLATFORM`` environment variable, if set and non-empty.
+        2. The SageMaker Studio ``AppType`` from the Studio metadata file.
+        3. ``"NotebookInstance"`` if the SageMaker Notebook Instance metadata file exists.
+
+    Returns:
+        str: The platform name, or None if none of the above applies.
+    """
+    platform = os.environ.get(PLATFORM_ENV_VAR)
+    if platform:
+        return platform
+
+    studio_app_type = process_studio_metadata_file()
+    if studio_app_type:
+        return studio_app_type
+
+    if process_notebook_metadata_file():
+        return NOTEBOOK_INSTANCE_PLATFORM
+
+    return None
+
+
 def get_user_agent_extra_suffix():
     """Get the user agent extra suffix string specific to SageMaker Python SDK
 
@@ -93,7 +141,81 @@ def get_user_agent_extra_suffix():
     if studio_app_type:
         suffix = "{} md/{}#{}".format(suffix, STUDIO_PREFIX, studio_app_type)
 
+    created_by_component = get_created_by_user_agent_component()
+    if created_by_component:
+        suffix = "{} {}".format(suffix, created_by_component)
+
     return suffix
+
+
+_CREATED_BY_UA_PREFIX = "md/createdBy#"
+_CREATED_BY_HANDLER_ID = "sagemaker-created-by-user-agent"
+
+
+def get_created_by_user_agent_component():
+    """Return the ``md/createdBy#<source>`` User-Agent component, or None if unset.
+
+    Reads the attribution environment variable on every call, so the result follows
+    ``set_attribution()`` whenever it runs.
+    """
+    # Imported here: sagemaker.core.telemetry imports this module at load time.
+    from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
+
+    created_by = os.environ.get(_CREATED_BY_ENV_VAR)
+    if not created_by:
+        return None
+    return "{}{}".format(_CREATED_BY_UA_PREFIX, sanitize_user_agent_string_component(created_by))
+
+
+def _add_created_by_to_user_agent(request, **kwargs):
+    """botocore ``before-send`` handler that adds the current attribution to User-Agent.
+
+    A client's ``user_agent_extra`` is fixed when the client is built, so a cached
+    client would keep whatever attribution existed then. This handler runs on every
+    request attempt and appends the component only when attribution is set and the
+    header has none yet, so retries of the same request do not add it twice.
+    ``User-Agent`` is not part of the SigV4 signature, so changing it after signing
+    is safe. It never raises: User-Agent metadata must not break an API call.
+    """
+    try:
+        component = get_created_by_user_agent_component()
+        if not component:
+            return None
+        user_agent = request.headers.get("User-Agent")
+        if isinstance(user_agent, bytes):
+            user_agent = user_agent.decode("utf-8", "replace")
+        if not user_agent:
+            request.headers["User-Agent"] = component
+        elif _CREATED_BY_UA_PREFIX not in user_agent:
+            request.headers["User-Agent"] = "{} {}".format(user_agent, component)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return None
+
+
+def register_created_by_user_agent(client):
+    """Make ``client`` send the attribution current at request time in its User-Agent.
+
+    Safe to call more than once: the handler has a fixed unique id, so botocore keeps
+    one copy. Objects without a botocore event system (e.g. test doubles) are
+    returned unchanged.
+
+    Args:
+        client: A botocore/boto3 client.
+
+    Returns:
+        The same client.
+    """
+    events = getattr(getattr(client, "meta", None), "events", None)
+    if events is None or not hasattr(events, "register"):
+        return client
+    try:
+        events.register(
+            "before-send", _add_created_by_to_user_agent, unique_id=_CREATED_BY_HANDLER_ID
+        )
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return client
 
 
 # Trigger PR check: run full integ test suite.

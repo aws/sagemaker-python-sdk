@@ -139,8 +139,14 @@ def parse_label_set(spec_text):
 
     Primary: the markdown table under a ``### Label Set`` heading
     (``| Label | Definition |``). Fallbacks, in order, so a terse or lightly
-    formatted spec still yields class names: the first pipe-table anywhere in the
-    spec, then the ``### Labelling Rules`` bullets (``- **name:** ...``).
+    formatted spec still yields class names: the ``- **name:**`` bullets under the
+    Label Set heading, then its plain list items (``- name: definition``, see
+    :func:`_parse_plain_bullets`), then the ``### Labelling Rules`` bullets
+    (``- **name:** ...``), then the first pipe-table anywhere in the spec. Plain items
+    come after any table under the heading, so a note bullet beside a table is never read
+    as the labels, and before the Labelling Rules bullets, which may cover only some
+    labels. The service job reads plain items with the same rule and in the same place
+    relative to the table under the heading; its table rules (a label header) differ.
 
     Example::
 
@@ -155,6 +161,7 @@ def parse_label_set(spec_text):
     rows = (
         _parse_pipe_table(block)
         or _parse_rule_bullets(block)
+        or _parse_plain_bullets(block)
         or _parse_rule_bullets(_rules_block(s))
         or _parse_pipe_table(s)
     )
@@ -235,6 +242,90 @@ def _parse_rule_bullets(text):
         name, defn = m.group(1).strip(), m.group(2).strip()
         if " vs " not in name.lower():
             rows.append((name, defn))
+    return rows
+
+
+# A plain list item: "-", "*" or "+", or "1." or "1)", then a space, then its text.
+_PLAIN_ITEM_RE = re.compile(r"(?m)^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+(\S.*?)[ \t]*$")
+# Where a plain item's name ends: the first colon, or a spaced hyphen, en dash or em dash.
+_PLAIN_NAME_END_RE = re.compile(r":|\s[-\u2013\u2014]\s")
+# A plain name with more words than this, or ending in ".", "!" or "?", is a sentence.
+_PLAIN_NAME_MAX_WORDS = 5
+# A plain name that is one of these (case folded) is a note or a list heading, not a
+# label: "- Note: pick one", "- Labels: a, b". Matches the service job's stop list.
+_PLAIN_NAME_STOP_WORDS = frozenset(
+    (
+        "note", "notes", "nb", "tip", "tips", "example", "examples", "eg", "see",
+        "see also", "reminder", "caveat",
+        # the label-column words of the job's table-header rule
+        "label", "labels", "class", "classes", "category", "categories", "type",
+        "types", "entity", "entities", "tag", "tags",
+    )
+)  # fmt: skip
+
+
+def _plain_items(text):
+    """``[indent, name, definition, has_separator]`` per plain item, lead-ins dropped.
+
+    A lead-in ends in a colon with nothing after it and has deeper items under it
+    (``- Labels:``), or sits among items that are not lead-ins (``- Notes:``). A bold
+    item is left to :func:`_parse_rule_bullets`.
+    """
+    items = []
+    for m in _PLAIN_ITEM_RE.finditer(text or ""):
+        content = m.group(2)
+        if content.startswith("**"):
+            continue
+        indent = len(m.group(1).expandtabs(4))
+        end = _PLAIN_NAME_END_RE.search(content)
+        if end is None:
+            items.append([indent, content, "", False, False])
+        else:
+            defn = content[end.end() :].strip()
+            lead_in = end.group(0) == ":" and not defn
+            items.append([indent, content[: end.start()], defn, True, lead_in])
+    kept = []
+    for i, item in enumerate(items):
+        nxt = items[i + 1] if i + 1 < len(items) else None
+        if item[4] and nxt is not None and nxt[0] > item[0]:
+            continue
+        # A note or list heading is never a label and does not count toward the rules.
+        if _strip_md(item[1]).lower() in _PLAIN_NAME_STOP_WORDS:
+            continue
+        kept.append(item)
+    if kept:
+        # A "name:" with nothing after it heads what follows ("- Notes:") when any other
+        # item at the top depth is not one; a list of only "name:" items keeps them.
+        top = min(item[0] for item in kept)
+        if any(item[0] == top and not item[4] for item in kept):
+            kept = [item for item in kept if not item[4]]
+    return [item[:4] for item in kept]
+
+
+def _parse_plain_bullets(text):
+    """Fallback: plain ``- name: definition`` / ``* name - definition`` / ``1. name`` items.
+
+    Mirrors the service job's ``parse_plain_bullets``. The name ends at the first colon
+    or spaced dash, else at the end of the line. Skipped: items nested deeper than the
+    shallowest (examples under a label), an item with no separator when another item
+    has one (a note), an ``a vs b`` name, a name that reads as a sentence, and a note or
+    list-heading name such as ``Note`` or ``Labels`` (``_PLAIN_NAME_STOP_WORDS``).
+    """
+    items = _plain_items(text)
+    if not items:
+        return []
+    top = min(item[0] for item in items)
+    separated = any(item[3] for item in items if item[0] == top)
+    rows = []
+    for indent, name, defn, has_sep in items:
+        clean = _strip_md(name)
+        if indent != top or (separated and not has_sep) or not clean:
+            continue
+        if " vs " in clean.lower() or clean[-1] in ".!?":
+            continue
+        if len(clean.split()) > _PLAIN_NAME_MAX_WORDS:
+            continue
+        rows.append((clean, defn))
     return rows
 
 
@@ -386,7 +477,7 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
                 "severity": "review",
                 "classes": [],
                 "detail": "could not parse a Label Set from the spec (no '### Label Set' "
-                "table and no rule bullets)",
+                "table, no '- name: definition' bullets and no rule bullets)",
                 "suggestion": "add a '### Label Set' section with a | Label | Definition | "
                 "table so the gate can check the taxonomy",
             }

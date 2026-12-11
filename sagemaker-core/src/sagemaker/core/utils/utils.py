@@ -31,7 +31,10 @@ from rich.traceback import install
 from typing import Any, Dict, List, Optional, TypeVar, Generic, Type
 from sagemaker.core.utils.code_injection.codec import transform
 from sagemaker.core.utils.code_injection.constants import Color
-from sagemaker.core.utils.user_agent import get_user_agent_extra_suffix
+from sagemaker.core.utils.user_agent import (
+    get_user_agent_extra_suffix,
+    register_created_by_user_agent,
+)
 
 
 def add_indent(text, num_spaces=4):
@@ -422,14 +425,20 @@ class _ClientCacheMeta(type):
 class SageMakerClient(metaclass=_ClientCacheMeta):
     """Cached factory for SageMaker boto3 clients.
 
-    Clients are cached per (session, region_name, config). Passing an explicit boto3
-    ``session`` always yields clients signed with that session's credentials, even if
-    a client for a different session was created earlier in the process. Calling
-    ``SageMakerClient()`` with no arguments returns the process default.
+    Clients are cached per (session, region_name, config, endpoint_url). Passing an
+    explicit boto3 ``session`` always yields clients signed with that session's
+    credentials, even if a client for a different session was created earlier in the
+    process. Calling ``SageMakerClient()`` with no arguments returns the process default.
     """
 
     @classmethod
-    def _cache_key(cls, session: Session = None, region_name: str = None, config: Config = None):
+    def _cache_key(
+        cls,
+        session: Session = None,
+        region_name: str = None,
+        config: Config = None,
+        endpoint_url: str = None,
+    ):
         """Build the cache key for a constructor call.
 
         Sessions and configs are keyed by identity: two distinct boto3 sessions must
@@ -437,12 +446,13 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         session object. The cached instance keeps references to both, so the ids
         cannot be recycled while the entry is alive.
         """
-        if session is None and region_name is None and config is None:
+        if session is None and region_name is None and config is None and endpoint_url is None:
             return cls._DEFAULT_KEY
         return (
             id(session) if session is not None else None,
             region_name,
             id(config) if config is not None else None,
+            endpoint_url,
         )
 
     @classmethod
@@ -456,17 +466,20 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         session: Session = None,
         region_name: str = None,
         config: Config = None,
+        endpoint_url: str = None,
     ):
         """Initialize the SageMakerClient with a boto3 session, region, and service name.
 
         Creates a boto3 client using the provided session, region, and service.
+        ``endpoint_url``, when set, applies to the ``sagemaker`` client only; the
+        runtime, feature store and metrics clients keep their default endpoints.
         """
         if session is None:
             logger.debug("No boto3 session provided. Creating a new session.")
             session = Session(region_name=region_name)
 
         if region_name is None:
-            logger.warning("No region provided. Using default region.")
+            logger.debug("No region provided. Using the session's region.")
             region_name = session.region_name
 
         if config is None:
@@ -488,15 +501,24 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         self.session = session
         self.region_name = region_name
 
-        self.sagemaker_client = session.client("sagemaker", region_name, config=self.config)
-        self.sagemaker_runtime_client = session.client(
-            "sagemaker-runtime", region_name, config=self.config
+        self.endpoint_url = endpoint_url
+
+        sagemaker_kwargs = {"endpoint_url": endpoint_url} if endpoint_url else {}
+        self.sagemaker_client = register_created_by_user_agent(
+            session.client(
+                "sagemaker", region_name=region_name, config=self.config, **sagemaker_kwargs
+            )
         )
-        self.sagemaker_featurestore_runtime_client = session.client(
-            "sagemaker-featurestore-runtime", region_name, config=self.config
+        self.sagemaker_runtime_client = register_created_by_user_agent(
+            session.client("sagemaker-runtime", region_name=region_name, config=self.config)
         )
-        self.sagemaker_metrics_client = session.client(
-            "sagemaker-metrics", region_name, config=self.config
+        self.sagemaker_featurestore_runtime_client = register_created_by_user_agent(
+            session.client(
+                "sagemaker-featurestore-runtime", region_name=region_name, config=self.config
+            )
+        )
+        self.sagemaker_metrics_client = register_created_by_user_agent(
+            session.client("sagemaker-metrics", region_name=region_name, config=self.config)
         )
         self._other_clients: Dict[str, Any] = {}
         self._other_clients_lock = threading.Lock()
@@ -523,7 +545,11 @@ class SageMakerClient(metaclass=_ClientCacheMeta):
         with self._other_clients_lock:
             client = self._other_clients.get(service_name)
             if client is None:
-                client = self.session.client(service_name, self.region_name, config=self.config)
+                client = register_created_by_user_agent(
+                    self.session.client(
+                        service_name, region_name=self.region_name, config=self.config
+                    )
+                )
                 self._other_clients[service_name] = client
             return client
 
@@ -544,6 +570,8 @@ def _retries_configured_outside_code(session: Session) -> bool:
         scoped = session._session.get_scoped_config()
     except Exception:  # pylint: disable=broad-except
         # e.g. ProfileNotFound; botocore will surface that on first call anyway.
+        return False
+    if not isinstance(scoped, dict):
         return False
     return any(key in scoped for key in _RETRY_CONFIG_KEYS)
 

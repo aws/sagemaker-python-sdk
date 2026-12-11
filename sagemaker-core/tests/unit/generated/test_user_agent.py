@@ -8,14 +8,19 @@ import pytest
 
 from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
 from sagemaker.core.utils.user_agent import (
-    SagemakerCore_PREFIX,
-    SagemakerCore_VERSION,
+    SDK_PREFIX,
+    SDK_VERSION,
     NOTEBOOK_PREFIX,
     STUDIO_PREFIX,
     process_notebook_metadata_file,
     process_studio_metadata_file,
     get_user_agent_extra_suffix,
     sanitize_user_agent_string_component,
+)
+from sagemaker.core.user_agent import (
+    NOTEBOOK_INSTANCE_PLATFORM,
+    PLATFORM_ENV_VAR,
+    get_platform,
 )
 
 
@@ -56,6 +61,49 @@ def test_process_studio_metadata_file_not_exists(tmp_path):
         assert process_studio_metadata_file() is None
 
 
+# Test get_platform function
+@pytest.fixture
+def no_platform_env(monkeypatch):
+    monkeypatch.delenv(PLATFORM_ENV_VAR, raising=False)
+
+
+def test_get_platform_env_var_takes_precedence(monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV_VAR, "ai-optimizer")
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == "ai-optimizer"
+
+
+def test_get_platform_empty_env_var_is_ignored(monkeypatch):
+    monkeypatch.setenv(PLATFORM_ENV_VAR, "")
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
+    ):
+        assert get_platform() == "JupyterLab"
+
+
+def test_get_platform_studio(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="CodeEditor"
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == "CodeEditor"
+
+
+def test_get_platform_notebook_instance(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+        assert get_platform() == NOTEBOOK_INSTANCE_PLATFORM
+
+
+def test_get_platform_none(no_platform_env):
+    with patch(
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
+    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value=None):
+        assert get_platform() is None
+
+
 # Test sanitize_user_agent_string_component function
 def test_sanitize_replaces_slash_with_dash():
     assert (
@@ -82,23 +130,23 @@ def test_sanitize_replaces_space_with_dash():
 
 # Test get_user_agent_extra_suffix function
 def test_get_user_agent_extra_suffix():
-    assert get_user_agent_extra_suffix() == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION}"
+    assert get_user_agent_extra_suffix() == f"lib/{SDK_PREFIX}#{SDK_VERSION}"
 
     with patch(
-        "sagemaker.core.utils.user_agent.process_notebook_metadata_file",
+        "sagemaker.core.user_agent.process_notebook_metadata_file",
         return_value="instance_type",
     ):
         assert (
             get_user_agent_extra_suffix()
-            == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION} md/{NOTEBOOK_PREFIX}#instance_type"
+            == f"lib/{SDK_PREFIX}#{SDK_VERSION} md/{NOTEBOOK_PREFIX}#instance_type"
         )
 
     with patch(
-        "sagemaker.core.utils.user_agent.process_studio_metadata_file", return_value="studio_type"
+        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="studio_type"
     ):
         assert (
             get_user_agent_extra_suffix()
-            == f"lib/{SagemakerCore_PREFIX}#{SagemakerCore_VERSION} md/{STUDIO_PREFIX}#studio_type"
+            == f"lib/{SDK_PREFIX}#{SDK_VERSION} md/{STUDIO_PREFIX}#studio_type"
         )
 
 

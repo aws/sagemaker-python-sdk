@@ -14,7 +14,7 @@
 """Unit tests for sagemaker.core.local.local_session module"""
 
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 from botocore.exceptions import ClientError
 
 from sagemaker.core.local.local_session import (
@@ -464,7 +464,8 @@ class TestLocalSagemakerRuntimeClient:
         client = LocalSagemakerClient(sagemaker_session=mock_session)
         result = client.describe_user_profile(DomainId="d-123", UserProfileName="user-a")
 
-        mock_session.boto_session.client.assert_called_once_with("sagemaker")
+        # Built through SageMakerClient, which also builds the runtime/metrics clients.
+        mock_session.boto_session.client.assert_any_call("sagemaker", region_name=ANY, config=ANY)
         mock_boto_client.describe_user_profile.assert_called_once_with(
             DomainId="d-123", UserProfileName="user-a"
         )
