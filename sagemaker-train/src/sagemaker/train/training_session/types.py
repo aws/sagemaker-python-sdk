@@ -623,6 +623,8 @@ _LOSS_FN_INPUT_DTYPES = {
     "old_logprobs": TensorDtype.FLOAT32,
     "ref_log_prob": TensorDtype.FLOAT32,
     "temperature": TensorDtype.FLOAT32,
+    # An index into the packed datum, not a per-token value.
+    "dpo_boundary_offset": TensorDtype.INT64,
 }
 
 
@@ -1004,9 +1006,14 @@ class Datum(_AllowExtraBase):
             :class:`ModelInput` internally.
         loss_fn_inputs: Per-datum loss function inputs, keyed by name:
             ``target_tokens``, ``weights``, ``advantages``, ``logprobs``,
-            ``ref_log_prob``, ``temperature``. Which are required depends on the
-            loss function. Values can be :class:`TensorData` objects, tensors, or
-            raw lists. Per-token entries must be as long as the token sequence.
+            ``ref_log_prob``, ``temperature``, ``dpo_boundary_offset``. Which
+            are required depends on the loss function. Values can be
+            :class:`TensorData` objects, tensors, or raw lists. Per-token
+            entries must be as long as the token sequence.
+            ``dpo_boundary_offset`` is the exception: for ``dpo_sigmoid`` a
+            datum packs one preference pair, the chosen sequence followed by
+            the rejected one, and this entry holds the single index where the
+            rejected sequence starts.
     """
 
     # Merges with the base config; clears the pydantic "model_" prefix guard
@@ -1166,13 +1173,19 @@ class Datum(_AllowExtraBase):
 class LossFunction(str, Enum):
     """Built-in loss functions for training operations.
 
-    Supported values: cross_entropy, importance_sampling, ppo, cispo.
+    Supported values: cross_entropy, importance_sampling, ppo, cispo,
+    dpo_sigmoid.
+
+    ``dpo_sigmoid`` is Direct Preference Optimization with the sigmoid loss,
+    computed by the service: each datum packs one chosen and one rejected
+    response to the same prompt.
     """
 
     CROSS_ENTROPY = "cross_entropy"
     IMPORTANCE_SAMPLING = "importance_sampling"
     PPO = "ppo"
     CISPO = "cispo"
+    DPO_SIGMOID = "dpo_sigmoid"
 
 
 class AdamParams(_ForbidExtraBase):
@@ -1394,6 +1407,12 @@ class ForwardBackwardOutput(_OperationResult):
         mirrors of the loss diagnostics (``actor/pg_loss``,
         ``actor/grad_norm``, ...); the tensor-form diagnostics are in
         :attr:`loss_fn_outputs`.
+
+        For ``dpo_sigmoid`` the loss diagnostics are ``dpo/*`` keys:
+        ``dpo/loss``, ``dpo/accuracy``, ``dpo/chosen_reward``,
+        ``dpo/rejected_reward`` and ``dpo/reward_margin`` are means over the
+        pairs, ``dpo/num_pairs`` counts them, and ``dpo/sft_loss`` is present
+        when ``sft_weight`` is above zero.
         """
         return self._sub_result("forward", "forwardBackward").get("metrics", {})
 
