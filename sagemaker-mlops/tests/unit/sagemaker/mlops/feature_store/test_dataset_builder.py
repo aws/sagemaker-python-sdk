@@ -601,3 +601,63 @@ class TestDatasetBuilderRegisterAsDataset:
             builder._to_csv_from_feature_group()
 
         mock_register.assert_not_called()
+
+
+class TestConstructDeletedQuery:
+    @pytest.fixture
+    def feature_group(self):
+        cols = ["id", "event_time"]
+        return FeatureGroupToBeMerged(
+            features=cols,
+            included_feature_names=cols,
+            projected_feature_names=cols,
+            catalog="AwsDataCatalog",
+            database="my_db",
+            table_name="my_fg",
+            record_identifier_feature_name="id",
+            event_time_identifier_feature=FeatureDefinition(
+                feature_name="event_time", feature_type="Fractional"
+            ),
+            table_type=TableType.FEATURE_GROUP,
+        )
+
+    @pytest.fixture
+    def builder(self):
+        builder = DatasetBuilder(
+            _sagemaker_session=Mock(),
+            _base=Mock(),
+            _output_path="s3://bucket/output",
+        )
+        builder.with_event_time_range(
+            datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc),
+        )
+        return builder
+
+    @staticmethod
+    def _where_clause(query):
+        # Compare on single spaces so the test checks tokens, not line breaks.
+        flat = " ".join(query.split())
+        return flat[flat.index("WHERE is_deleted") : flat.index(") WHERE deleted_row_base")].strip()
+
+    def test_event_time_range_without_as_of(self, builder, feature_group):
+        query = builder._construct_deleted_query(feature_group, "base")
+
+        assert "is_deletedAND" not in query
+        assert self._where_clause(query) == (
+            'WHERE is_deleted AND from_unixtime(origin_base."event_time") >= '
+            'from_unixtime(1704067200.0) AND from_unixtime(origin_base."event_time") <= '
+            "from_unixtime(1717200000.0)"
+        )
+
+    def test_event_time_range_with_as_of(self, builder, feature_group):
+        builder.as_of(datetime.datetime(2024, 7, 1, 12, 0, 0))
+
+        query = builder._construct_deleted_query(feature_group, "base")
+
+        assert self._where_clause(query) == (
+            'WHERE is_deleted AND origin_base."write_time" <= '
+            "to_timestamp('2024-07-01 12:00:00', 'yyyy-mm-dd hh24:mi:ss') "
+            'AND from_unixtime(origin_base."event_time") >= from_unixtime(1704067200.0) '
+            'AND from_unixtime(origin_base."event_time") <= from_unixtime(1717200000.0)'
+        )
