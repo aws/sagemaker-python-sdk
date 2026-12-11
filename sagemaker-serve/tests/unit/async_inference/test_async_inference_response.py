@@ -1,3 +1,4 @@
+import io
 import unittest
 from unittest.mock import Mock
 from botocore.exceptions import ClientError
@@ -56,10 +57,22 @@ class TestAsyncInferenceResponse(unittest.TestCase):
     def test_get_result_with_failure_path(self):
         response = AsyncInferenceResponse(self.mock_predictor, self.output_path, self.failure_path)
         output_error = ClientError({"Error": {"Code": "NoSuchKey"}}, "get_object")
-        failure_response = {"Body": Mock()}
+        failure_response = {"Body": io.BytesIO(b"error message")}
 
         self.mock_predictor.s3_client.get_object.side_effect = [output_error, failure_response]
-        self.mock_predictor.predictor._handle_response.return_value = "error message"
+
+        with self.assertRaises(AsyncInferenceModelError) as ctx:
+            response.get_result()
+        self.assertIn("error message", str(ctx.exception))
+        self.mock_predictor.predictor._handle_response.assert_not_called()
+
+    def test_failure_file_is_not_passed_to_the_output_deserializer(self):
+        response = AsyncInferenceResponse(self.mock_predictor, self.output_path, self.failure_path)
+        output_error = ClientError({"Error": {"Code": "NoSuchKey"}}, "get_object")
+        # A body the output deserializer would reject (not JSON, not valid UTF-8).
+        failure_response = {"Body": io.BytesIO(b"\x93NUMPY not json \xff")}
+        self.mock_predictor.s3_client.get_object.side_effect = [output_error, failure_response]
+        self.mock_predictor.predictor._handle_response.side_effect = AssertionError("deserialized")
 
         with self.assertRaises(AsyncInferenceModelError):
             response.get_result()
