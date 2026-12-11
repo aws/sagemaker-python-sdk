@@ -21,6 +21,7 @@ import os
 import yaml
 import logging
 import pytest
+from botocore.exceptions import ConnectTimeoutError
 from pydantic import ValidationError
 from unittest.mock import patch, MagicMock, ANY, mock_open
 from tempfile import NamedTemporaryFile
@@ -2430,6 +2431,43 @@ def test_resolve_staging_bucket_falls_back_when_denied(modules_session):
 
     assert bucket == "fallback-bucket"
     assert prefix == "my/prefix"
+
+
+def test_resolve_staging_bucket_checks_iam_once_per_trainer(model_trainer):
+    """Repeated uploads reuse the first IAM answer instead of calling IAM again."""
+    mock_iam = MagicMock()
+    mock_iam.simulate_principal_policy.return_value = {
+        "EvaluationResults": [{"EvalDecision": "allowed"}]
+    }
+    with patch.object(
+        model_trainer.sagemaker_session, "default_bucket", return_value=DEFAULT_BUCKET
+    ):
+        with patch.object(model_trainer.sagemaker_session, "boto_session") as mock_boto:
+            mock_boto.client.return_value = mock_iam
+            first = model_trainer._resolve_staging_bucket()
+            second = model_trainer._resolve_staging_bucket()
+
+    assert first == second == (DEFAULT_BUCKET, None)
+    assert mock_iam.simulate_principal_policy.call_count == 1
+
+
+def test_resolve_staging_bucket_unreachable_iam_fails_fast_and_is_cached(model_trainer):
+    """An unreachable IAM gets a short connect timeout and is tried once per trainer (#6618)."""
+    mock_iam = MagicMock()
+    mock_iam.simulate_principal_policy.side_effect = ConnectTimeoutError(
+        endpoint_url="https://iam.amazonaws.com/"
+    )
+    with patch.object(
+        model_trainer.sagemaker_session, "default_bucket", return_value=DEFAULT_BUCKET
+    ):
+        with patch.object(model_trainer.sagemaker_session, "boto_session") as mock_boto:
+            mock_boto.client.return_value = mock_iam
+            for _ in range(3):
+                assert model_trainer._resolve_staging_bucket() == (DEFAULT_BUCKET, None)
+
+    assert mock_iam.simulate_principal_policy.call_count == 1
+    mock_boto.client.assert_called_once()
+    assert mock_boto.client.call_args.kwargs["config"].connect_timeout == 5
 
 
 def test_resolve_staging_bucket_returns_default_on_iam_error(model_trainer):

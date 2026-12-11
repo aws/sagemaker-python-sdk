@@ -24,6 +24,7 @@ from tempfile import TemporaryDirectory
 from typing import Optional, List, Union, Dict, Any, Callable, ClassVar
 import yaml
 
+from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError
 from graphene.utils.str_converters import to_camel_case, to_snake_case
 from sagemaker.core.config.config_manager import SageMakerConfig
@@ -342,6 +343,9 @@ class ModelTrainer(BaseModel):
 
     # Private Attributes for AWS_Batch
     _temp_code_dir: Optional[TemporaryDirectory] = PrivateAttr(default=None)
+
+    # Cached answers of the staging-bucket IAM check, keyed by (role, bucket)
+    _bucket_write_access: Dict[tuple, bool] = PrivateAttr(default_factory=dict)
 
     CONFIGURABLE_ATTRIBUTES: ClassVar[List[str]] = [
         "role",
@@ -1131,14 +1135,7 @@ class ModelTrainer(BaseModel):
             return default_bucket, None
 
         try:
-            iam_client = self.sagemaker_session.boto_session.client("iam")
-            result = iam_client.simulate_principal_policy(
-                PolicySourceArn=self.role,
-                ActionNames=["s3:PutObject"],
-                ResourceArns=[f"arn:aws:s3:::{default_bucket}/*"],
-            )
-            decisions = result.get("EvaluationResults", [])
-            if decisions and decisions[0].get("EvalDecision") != "allowed":
+            if not self._role_can_write_bucket(default_bucket):
                 # Training role can't access default bucket — fall back to output path
                 if self.output_data_config and hasattr(self.output_data_config, "s3_output_path"):
                     output_path = self.output_data_config.s3_output_path
@@ -1158,6 +1155,34 @@ class ModelTrainer(BaseModel):
             logger.debug(f"Could not verify role access to default bucket: {e}")
 
         return default_bucket, None
+
+    def _role_can_write_bucket(self, bucket: str) -> bool:
+        """Return False only when IAM reports the training role cannot write to ``bucket``.
+
+        The answer is cached per (role, bucket) on this trainer, so repeated uploads
+        and pipeline definition builds make one IAM call instead of one per upload.
+        A failed or unreachable IAM call counts as writable and is cached as well.
+        """
+        key = (self.role, bucket)
+        if key not in self._bucket_write_access:
+            try:
+                # Best-effort check: don't wait the default 60s per attempt when
+                # IAM has no network route (e.g. a VpcOnly Studio domain).
+                iam_client = self.sagemaker_session.boto_session.client(
+                    "iam", config=Config(connect_timeout=5)
+                )
+                result = iam_client.simulate_principal_policy(
+                    PolicySourceArn=self.role,
+                    ActionNames=["s3:PutObject"],
+                    ResourceArns=[f"arn:aws:s3:::{bucket}/*"],
+                )
+                decisions = result.get("EvaluationResults", [])
+                allowed = not (decisions and decisions[0].get("EvalDecision") != "allowed")
+            except Exception as e:
+                logger.debug(f"Could not verify role access to bucket '{bucket}': {e}")
+                allowed = True
+            self._bucket_write_access[key] = allowed
+        return self._bucket_write_access[key]
 
     def _resolve_managed_channel_instance_groups(
         self, input_data_config: List[Union[Channel, InputData]]
