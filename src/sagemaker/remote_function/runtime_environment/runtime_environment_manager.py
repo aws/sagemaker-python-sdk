@@ -17,6 +17,7 @@ from __future__ import absolute_import
 
 import logging
 import sys
+import re
 import shlex
 import os
 import subprocess
@@ -308,10 +309,14 @@ class RuntimeEnvironmentManager:
 
     def _python_version_in_conda_env(self, env_name):
         """Returns python version inside a conda environment"""
-        cmd = f"{self._get_conda_exe()} run -n {env_name} python --version"
+        _validate_env_name(env_name)
+        conda_exe = self._get_conda_exe()
         try:
             output = (
-                subprocess.check_output(shlex.split(cmd), stderr=subprocess.STDOUT)
+                subprocess.check_output(
+                    [conda_exe, "run", "-n", env_name, "python", "--version"],
+                    stderr=subprocess.STDOUT,
+                )
                 .decode("utf-8")
                 .strip()
             )
@@ -372,6 +377,16 @@ class RuntimeEnvironmentManager:
                 job_sagemaker_pysdk_version,
                 client_sagemaker_pysdk_version,
             )
+
+
+def _validate_env_name(env_name: str):
+    """Reject a conda environment name that is not a plain identifier.
+
+    The name can reach us from a pipeline parameter value, so disallow anything
+    that would turn into extra arguments to `conda run`.
+    """
+    if not env_name or not re.match(r"^[a-zA-Z0-9_-]+$", env_name):
+        raise ValueError(f"Invalid conda environment name: {env_name}")
 
 
 def _run_and_get_output_shell_cmd(cmd: str) -> str:
