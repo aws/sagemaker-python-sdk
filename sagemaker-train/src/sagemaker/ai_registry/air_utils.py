@@ -15,7 +15,6 @@
 
 from typing import Dict, List
 
-import boto3
 
 from sagemaker.ai_registry.air_hub import AIRHub
 from sagemaker.ai_registry.air_constants import (
@@ -66,8 +65,10 @@ def _determine_new_version(hub_content_type: str, hub_content_name: str, session
 
 
 def _get_default_bucket() -> str:
-    """Get default S3 bucket name in format sagemaker-{region}-{account_id}."""
-    sts_client = boto3.client("sts")
-    account_id = sts_client.get_caller_identity()["Account"]
-    region = boto3.session.Session().region_name
-    return f"sagemaker-{region}-{account_id}"
+    """Return the SDK default bucket for the ambient credentials and region.
+
+    Resolved through ``Session.default_bucket()`` (via :meth:`AIRHub.default_bucket`), the
+    single place in the SDK that derives the default bucket name, verifies the caller owns
+    it and creates it when absent. Do not rebuild the name here.
+    """
+    return AIRHub.default_bucket()

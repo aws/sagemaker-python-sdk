@@ -13,6 +13,7 @@ from botocore.exceptions import ClientError
 from sagemaker.core.resources import ModelPackage, ModelPackageGroup
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
+from sagemaker.core.exceptions import DefaultBucketOwnershipError
 from sagemaker.core.s3.utils import resolve_s3_uri_placeholders
 from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.train.common_utils.recipe_utils import _get_hub_content_metadata
@@ -569,52 +570,12 @@ def _wait_for_mlflow_app_ready_boto(sm_client, arn: str, timeout: int = 600) -> 
     return None
 
 
-def _default_bucket_name(region: str, account_id: str) -> str:
-    """Return the SDK-derived default bucket name ``sagemaker-{region}-{account_id}``."""
-    return f"sagemaker-{region}-{account_id}"
-
-
-def _verify_default_bucket_ownership(
-    s3_client, bucket_name: str, account_id: str, region: str
-) -> None:
-    """Refuse to use the SDK-derived default bucket if another account owns it.
-
-    The default bucket name ``sagemaker-{region}-{account_id}`` is predictable, so a
-    third party could pre-create it in a region the account has not used yet and grant
-    the account access; the SDK would then silently read/write a foreign-owned bucket
-    (and, via the MLflow artifact store, expose a pickle-deserialization vector).
-
-    This check is applied ONLY when ``bucket_name`` matches the derived default, so
-    explicitly-provided (possibly cross-account) buckets are left untouched. A missing
-    bucket is allowed because the caller creates it in-account. A 403/AccessDenied from
-    the ownership-scoped ``head_bucket`` means the bucket exists under a different owner
-    and MUST NOT be used, so a clear error is raised instead of proceeding.
-    """
-    if bucket_name != _default_bucket_name(region, account_id):
-        return
-    try:
-        s3_client.head_bucket(Bucket=bucket_name, ExpectedBucketOwner=account_id)
-    except ClientError as e:
-        error_code = str(e.response.get("Error", {}).get("Code", ""))
-        if error_code in ("404", "NoSuchBucket", "NotFound"):
-            return  # Bucket does not exist yet; the caller creates it in-account.
-        if error_code in ("403", "AccessDenied"):
-            raise ValueError(
-                f"Refusing to use default bucket '{bucket_name}': it exists but is not "
-                f"owned by account {account_id}. Another account may have pre-created "
-                f"this predictable bucket name. Provide an explicit bucket you own."
-            ) from e
-        raise
-
-
 def _create_mlflow_app_as_upgrade(
     sagemaker_session, old_app: dict, domain_id: Optional[str]
 ) -> Optional[str]:
     """Unset default from old app and create a new MLflow app as the default. Returns ARN or None."""
     try:
         sm_client = _get_prod_sm_client(sagemaker_session)
-        region = sagemaker_session.boto_session.region_name
-        account_id = sagemaker_session.boto_session.client("sts").get_caller_identity()["Account"]
         old_arn = old_app["Arn"]
 
         # Unset default from old app
@@ -625,20 +586,13 @@ def _create_mlflow_app_as_upgrade(
             logger.info("Unsetting account default from old MLflow app: %s", old_arn)
             sm_client.update_mlflow_app(Arn=old_arn, AccountDefaultStatus="DISABLED")
 
+        # Fall back to the SDK default bucket. ``Session.default_bucket()`` refuses the
+        # predictable name when another account owns it, so a sniped bucket can never be
+        # registered as the MLflow ArtifactStoreUri.
         artifact_store_uri = (
             old_app.get("ArtifactStoreUri")
-            or f"s3://sagemaker-{region}-{account_id}/mlflow-artifacts"
+            or f"s3://{sagemaker_session.default_bucket()}/mlflow-artifacts"
         )
-        # If we fell back to the predictable default bucket, refuse it when another
-        # account owns it before registering it as the MLflow ArtifactStoreUri.
-        default_bucket = _default_bucket_name(region, account_id)
-        if artifact_store_uri == f"s3://{default_bucket}/mlflow-artifacts":
-            _verify_default_bucket_ownership(
-                sagemaker_session.boto_session.client("s3"),
-                default_bucket,
-                account_id,
-                region,
-            )
         role_arn = old_app.get("RoleArn") or TrainDefaults.get_role(
             role=None, sagemaker_session=sagemaker_session
         )
@@ -669,44 +623,21 @@ def _create_mlflow_app(sagemaker_session) -> Optional[str]:
     """Create a new MLflow app with minimal configuration. Returns ARN or None."""
     try:
         sm_client = _get_prod_sm_client(sagemaker_session)
-        region = sagemaker_session.boto_session.region_name
-        account_id = sagemaker_session.boto_session.client("sts").get_caller_identity()["Account"]
-        artifact_store_uri = f"s3://sagemaker-{region}-{account_id}/mlflow-artifacts"
+        # ``Session.default_bucket()`` derives the bucket name, refuses it if another
+        # account owns it and creates it in the caller's account when it is absent.
+        bucket_name = sagemaker_session.default_bucket()
+        artifact_store_uri = f"s3://{bucket_name}/mlflow-artifacts"
         role_arn = TrainDefaults.get_role(role=None, sagemaker_session=sagemaker_session)
         app_name = f"finetune-mlflow-{int(time.time())}"
 
-        # Ensure S3 bucket and prefix exist
+        # Ensure the artifact prefix exists.
         s3_client = sagemaker_session.boto_session.client("s3")
-        bucket_name = f"sagemaker-{region}-{account_id}"
-
-        # Refuse the predictable default bucket if it exists under another owner.
-        _verify_default_bucket_ownership(s3_client, bucket_name, account_id, region)
-
-        try:
-            response = s3_client.list_objects_v2(
-                Bucket=bucket_name,
-                Prefix="mlflow-artifacts/",
-                MaxKeys=1,
-                ExpectedBucketOwner=account_id,
-            )
-            if "Contents" not in response:
-                s3_client.put_object(
-                    Bucket=bucket_name,
-                    Key="mlflow-artifacts/",
-                    ExpectedBucketOwner=account_id,
-                )
-        except s3_client.exceptions.NoSuchBucket:
-            if region == "us-east-1":
-                s3_client.create_bucket(Bucket=bucket_name)
-            else:
-                s3_client.create_bucket(
-                    Bucket=bucket_name, CreateBucketConfiguration={"LocationConstraint": region}
-                )
-            s3_client.put_object(
-                Bucket=bucket_name,
-                Key="mlflow-artifacts/",
-                ExpectedBucketOwner=account_id,
-            )
+        owner_kwargs = sagemaker_session.s3_owner_kwargs(bucket_name)
+        response = s3_client.list_objects_v2(
+            Bucket=bucket_name, Prefix="mlflow-artifacts/", MaxKeys=1, **owner_kwargs
+        )
+        if "Contents" not in response:
+            s3_client.put_object(Bucket=bucket_name, Key="mlflow-artifacts/", **owner_kwargs)
 
         resp = sm_client.create_mlflow_app(
             Name=app_name,
@@ -769,10 +700,13 @@ def _resolve_model_package_group_arn(model_package_group_name_or_arn, sagemaker_
 
 
 def _get_default_s3_output_path(sagemaker_session) -> str:
-    """Generate default S3 output path: s3://sagemaker-<region>-<account-id>/output"""
-    account_id = sagemaker_session.boto_session.client("sts").get_caller_identity()["Account"]
-    region = sagemaker_session.boto_session.region_name
-    return f"s3://sagemaker-{region}-{account_id}/output"
+    """Return the default S3 output path, ``s3://<default bucket>/output``.
+
+    The bucket comes from ``Session.default_bucket()``, which derives the name, verifies
+    the caller owns it and creates it when absent, so a sniped default bucket is never
+    handed to a training job as ``OutputDataConfig``.
+    """
+    return f"s3://{sagemaker_session.default_bucket()}/output"
 
 
 def _extract_dataset_source(dataset, param_name: str = "dataset"):
@@ -1679,25 +1613,37 @@ def _validate_s3_path_exists(s3_path: str, sagemaker_session, kms_key_id: Option
 
     s3_client = sagemaker_session.boto_session.client("s3")
 
-    # Refuse the predictable default bucket if another account owns it, before we
-    # create it or pass it to the training job as OutputDataConfig. The training
-    # write itself is performed service-side under the execution role, so
-    # ExpectedBucketOwner cannot be attached to it; verifying ownership of the
-    # derived bucket up front is the applicable guard.
-    try:
-        account_id = sagemaker_session.boto_session.client("sts").get_caller_identity()["Account"]
-        region = sagemaker_session.boto_session.region_name
-    except Exception:  # pragma: no cover - identity resolution is best-effort
-        account_id = region = None
-    if account_id and region:
-        _verify_default_bucket_ownership(s3_client, bucket_name, account_id, region)
+    # When the path is in the SDK-derived default bucket, every probe below carries
+    # ExpectedBucketOwner so S3 refuses a bucket another account pre-created under the
+    # predictable name. This matters here because the training write itself happens
+    # service-side under the execution role, where ExpectedBucketOwner cannot travel;
+    # verifying ownership up front is the applicable guard. For any other bucket the
+    # kwargs are empty and cross-account paths keep working.
+    owner_kwargs = sagemaker_session.s3_owner_kwargs(bucket_name)
 
     try:
         # Check if bucket exists, create if it doesn't
         try:
-            s3_client.head_bucket(Bucket=bucket_name)
+            s3_client.head_bucket(Bucket=bucket_name, **owner_kwargs)
         except Exception as e:
-            if "NoSuchBucket" in str(e) or "Not Found" in str(e):
+            error_code = ""
+            if isinstance(e, ClientError):
+                error_code = str(e.response.get("Error", {}).get("Code", ""))
+            if owner_kwargs and error_code in ("403", "AccessDenied"):
+                # The derived default bucket exists under another owner: never use it.
+                raise DefaultBucketOwnershipError(
+                    bucket_name,
+                    owner_kwargs["ExpectedBucketOwner"],
+                    "S3 reports the bucket exists but is not owned by account {}.".format(
+                        owner_kwargs["ExpectedBucketOwner"]
+                    ),
+                    operation_name=e.operation_name,
+                ) from e
+            if (
+                error_code in ("404", "NoSuchBucket", "NotFound")
+                or "NoSuchBucket" in str(e)
+                or "Not Found" in str(e)
+            ):
                 # Create bucket
                 region = sagemaker_session.boto_region_name
                 if region == "us-east-1":
@@ -1711,17 +1657,22 @@ def _validate_s3_path_exists(s3_path: str, sagemaker_session, kms_key_id: Option
 
         # If prefix is provided, check if it exists, create if it doesn't
         if prefix:
-            response = s3_client.list_objects_v2(Bucket=bucket_name, Prefix=prefix, MaxKeys=1)
+            response = s3_client.list_objects_v2(
+                Bucket=bucket_name, Prefix=prefix, MaxKeys=1, **owner_kwargs
+            )
             if "Contents" not in response:
                 # Create the prefix by putting an empty object
                 if not prefix.endswith("/"):
                     prefix += "/"
                 put_object_kwargs = {"Bucket": bucket_name, "Key": prefix, "Body": b""}
+                put_object_kwargs.update(owner_kwargs)
                 if kms_key_id:
                     put_object_kwargs["ServerSideEncryption"] = "aws:kms"
                     put_object_kwargs["SSEKMSKeyId"] = kms_key_id
                 s3_client.put_object(**put_object_kwargs)
 
+    except DefaultBucketOwnershipError:
+        raise
     except Exception as e:
         raise ValueError(f"Failed to validate/create S3 path '{s3_path}': {str(e)}")
 
