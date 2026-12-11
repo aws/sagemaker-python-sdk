@@ -2447,6 +2447,25 @@ def test_resolve_staging_bucket_returns_default_on_iam_error(model_trainer):
     assert prefix is None
 
 
+@pytest.mark.parametrize("flag", ["false", "0", "no", "FALSE"])
+def test_resolve_staging_bucket_skips_iam_check_when_role_validation_disabled(
+    model_trainer, monkeypatch, flag
+):
+    """SAGEMAKER_VALIDATE_ROLE=false also skips the staging bucket IAM probe."""
+    monkeypatch.setenv("SAGEMAKER_VALIDATE_ROLE", flag)
+    mock_iam = MagicMock()
+    with patch.object(
+        model_trainer.sagemaker_session, "default_bucket", return_value=DEFAULT_BUCKET
+    ):
+        with patch.object(model_trainer.sagemaker_session, "boto_session") as mock_boto:
+            mock_boto.client.return_value = mock_iam
+            bucket, prefix = model_trainer._resolve_staging_bucket()
+
+    assert bucket == DEFAULT_BUCKET
+    assert prefix is None
+    mock_iam.simulate_principal_policy.assert_not_called()
+
+
 # Networking intelligent defaults from the Training Job config space. These guard the two
 # bugs fixed in _populate_intelligent_defaults_from_training_job_space: (1) the Networking
 # constructor must be given `enable_network_isolation` (not the non-existent

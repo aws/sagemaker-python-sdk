@@ -1113,7 +1113,9 @@ class ModelTrainer(BaseModel):
 
         Uses iam:SimulatePrincipalPolicy to check whether the training role
         can access the default SageMaker bucket. If not, falls back to the
-        s3_output_path bucket and prefix.
+        s3_output_path bucket and prefix. The check is skipped, and the
+        default bucket is used, when ``SAGEMAKER_VALIDATE_ROLE`` is set to
+        ``false``, ``0`` or ``no``.
 
         Returns:
             tuple: (bucket_name, prefix_override) where prefix_override is None
@@ -1125,6 +1127,14 @@ class ModelTrainer(BaseModel):
         if not self.role:
             logger.debug(
                 "No training role specified; skipping bucket access check. "
+                "Using default bucket '%s' for artifact staging.",
+                default_bucket,
+            )
+            return default_bucket, None
+
+        if os.getenv("SAGEMAKER_VALIDATE_ROLE", "true").lower() in ("false", "0", "no"):
+            logger.debug(
+                "SAGEMAKER_VALIDATE_ROLE is disabled; skipping bucket access check. "
                 "Using default bucket '%s' for artifact staging.",
                 default_bucket,
             )
