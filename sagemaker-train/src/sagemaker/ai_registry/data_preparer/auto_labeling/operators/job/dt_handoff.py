@@ -28,12 +28,22 @@ from __future__ import absolute_import
 import json
 import logging
 
+from sagemaker.ai_registry.data_preparer.constants import JobCategory
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
+from sagemaker.ai_registry.data_preparer.auto_labeling.summary import _review_dataset_arn
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import register
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.register import (
     DATASET_FILE_FORMAT,
     DOCUMENT_SCHEMA_VERSION,
+    _DESC_LABELS_FIELD,
+    _DESC_LABELS_RE,
+    _DESC_MAX_LENGTH,
+    _DESC_PREFIX,
+    _DESC_SOURCE_FIELD,
+    _DESC_SOURCE_RE,
+    _HUMAN_CORRECTED_MARKER,
+    _PROMOTED_DESC_PREFIX,
     _SERVICE_FIELDS,
     _not_found,
     _s3_from_document,
@@ -46,11 +56,145 @@ _log = logging.getLogger(__name__)
 
 DT_VIEW_SUFFIX = "-dt-input"
 DT_VIEW_KEYWORD = "auto-labeling-dt-input"
+# The HubContentSearchKeywords count limit of ImportHubContent.
+_KEYWORDS_MAX_COUNT = 50
+# The fields of a promoted version's description, after its marker.
+_DESC_PREVIOUS_VERSION_FIELD = "previous"
+_DESC_CORRECTIONS_FIELD = "corrections"
+_DESC_OVERLAY_JOB_FIELD = "overlay-job"
+_DESC_LABELING_JOB_FIELD = "labeling-job"
+_DESC_REVIEW_FIELD = "review"
+# The _DESC_CORRECTIONS_FIELD value when the corrections DataSet cannot be found.
+_CORRECTIONS_UNKNOWN = "unknown"
+# When a promoted version's description is longer than _DESC_MAX_LENGTH, these fields
+# are removed one at a time, in this order, until it fits. _DESC_PREVIOUS_VERSION_FIELD,
+# _DESC_SOURCE_FIELD and _DESC_LABELS_FIELD are never removed: register's append check
+# reads the last two.
+_DESC_FIELDS_REMOVED_TO_FIT = (
+    _DESC_REVIEW_FIELD,
+    _DESC_LABELING_JOB_FIELD,
+    _DESC_CORRECTIONS_FIELD,
+    _DESC_OVERLAY_JOB_FIELD,
+)
 
 
 def _view_name(name):
     """The dt-view name of a DataSet named ``name``: ``<name>-dt-input``, within 63."""
     return f"{name[:63 - len(DT_VIEW_SUFFIX)].rstrip('-')}{DT_VIEW_SUFFIX}"
+
+
+def _job_input_dataset_arns(sagemaker_client, transformation_job_arn):
+    """Every input DatasetArn of the transformation job, in ``InputDataConfig`` order.
+
+    Read with ``DescribeJob``. The input list is in ``JobConfigDocument`` (a dict or a
+    JSON string), or else at the top level of the response.
+    """
+    describe_job_response = sagemaker_client.describe_job(
+        JobName=transformation_job_arn.rsplit("/", 1)[-1],
+        JobCategory=JobCategory.DATA_TRANSFORMATION.value,
+    )
+    job_config = describe_job_response.get("JobConfigDocument") or {}
+    if isinstance(job_config, str):
+        job_config = json.loads(job_config or "{}")
+    input_configs = (
+        job_config.get("InputDataConfig") or describe_job_response.get("InputDataConfig") or []
+    )
+    return [(input_config or {}).get("DatasetArn") for input_config in input_configs]
+
+
+def _is_version_of(dataset_arn, dataset_name):
+    """Whether ``dataset_arn`` is a version of the DataSet named ``dataset_name``."""
+    try:
+        return parse_dataset_arn(dataset_arn)[1] == dataset_name
+    except DataPreparerOperatorError:
+        return False
+
+
+def _corrections_dataset_arn(sagemaker_client, overlay_job_arn, view_name):
+    """The ARN of the corrections DataSet the overlay job read, or ``None``.
+
+    The overlay job has two inputs: a version of the scratch view ``view_name`` and the
+    corrections DataSet. This returns the input that is not a version of the view. It
+    returns ``None``, and logs a warning, when ``overlay_job_arn`` is empty,
+    ``DescribeJob`` fails, or there is not exactly one such input.
+    """
+    if not overlay_job_arn:
+        _log.warning("the transform output names no TransformationJobArn: corrections=unknown")
+        return None
+    try:
+        input_arns = _job_input_dataset_arns(sagemaker_client, overlay_job_arn)
+    except Exception as e:  # noqa: BLE001 - the version is promoted without it
+        _log.warning(
+            "could not read the inputs of %s (%s: %s): corrections=unknown",
+            overlay_job_arn,
+            type(e).__name__,
+            e,
+        )
+        return None
+    other_inputs = [arn for arn in input_arns if arn and not _is_version_of(arn, view_name)]
+    if len(other_inputs) != 1:
+        _log.warning(
+            "%s has %d inputs besides '%s', expected 1: corrections=unknown",
+            overlay_job_arn,
+            len(other_inputs),
+            view_name,
+        )
+        return None
+    return other_inputs[0]
+
+
+def _lineage_description(
+    previous_version_arn,
+    corrections_dataset_arn,
+    overlay_job_arn,
+    labeling_job_arn,
+    review_dataset_arn,
+    source=None,
+    labels_sha256=None,
+    registered=False,
+):
+    """The ``HubContentDescription`` of a promoted, human-corrected version.
+
+    Example: ``human-corrected; previous=<ARN>; corrections=<ARN>; overlay-job=<ARN>;
+    labeling-job=<ARN>; review=<ARN>``. When ``registered`` (``register_labeled_output``
+    made the previous version), it starts ``human-corrected; auto-labeled`` and carries the
+    previous version's ``source`` and ``labels-sha256`` after ``previous``, so
+    ``register_labeled_output`` still accepts a later run and checks it against them.
+    A field with no value is left out, except ``corrections``, which reads ``unknown``.
+    When the text is longer than
+    ``_DESC_MAX_LENGTH``, whole fields are removed in ``_DESC_FIELDS_REMOVED_TO_FIT``
+    order until it fits; no ARN is cut, and ``previous``, ``source`` and ``labels-sha256``
+    are never removed.
+    """
+    fields = {
+        _DESC_PREVIOUS_VERSION_FIELD: previous_version_arn,
+        _DESC_SOURCE_FIELD: source,
+        _DESC_LABELS_FIELD: labels_sha256,
+        _DESC_CORRECTIONS_FIELD: corrections_dataset_arn or _CORRECTIONS_UNKNOWN,
+        _DESC_OVERLAY_JOB_FIELD: overlay_job_arn,
+        _DESC_LABELING_JOB_FIELD: labeling_job_arn,
+        _DESC_REVIEW_FIELD: review_dataset_arn,
+    }
+    fields = {field: value for field, value in fields.items() if value}
+
+    marker = _PROMOTED_DESC_PREFIX if registered else _HUMAN_CORRECTED_MARKER
+
+    def _description():
+        return "; ".join([marker] + [f"{field}={value}" for field, value in fields.items()])
+
+    removed = []
+    for field in _DESC_FIELDS_REMOVED_TO_FIT:
+        if len(_description()) <= _DESC_MAX_LENGTH:
+            break
+        if fields.pop(field, None):
+            removed.append(field)
+    if removed:
+        _log.warning(
+            "the description of the version after %s leaves out %s to fit",
+            previous_version_arn,
+            ", ".join(removed),
+        )
+    return _description()
 
 
 def _version_kwargs(version):
@@ -73,9 +217,23 @@ def _require_new_name(sm, hub, name, hint):
 def promote_transform_output(*, from_arn, to_arn, region=None):  # pylint: disable=too-many-locals
     """Add the overlay's output as the labeled DataSet's next version.
 
-    ``to_arn``'s document, description and keywords plus the output's ``Transformation*``
-    fields, ``DatasetS3Uri`` at the output's ``.jsonl``, at ``to_arn``'s
-    ``DocumentSchemaVersion``. Metadata only: nothing is read.
+    ``to_arn``'s document and keywords plus the output's ``Transformation*`` fields,
+    ``DatasetS3Uri`` at the output's ``.jsonl``, at ``to_arn``'s ``DocumentSchemaVersion``.
+    Metadata only: no row is read.
+
+    The new version's description records where it came from:
+    ``human-corrected; previous=<to_arn>; corrections=<the corrections DataSet>;
+    overlay-job=<TransformationJobArn>; labeling-job=<to_arn's DatasetJobArn>;
+    review=<to_arn's review-dataset keyword>``. The corrections
+    DataSet is the overlay job's input that is not on the view, read with ``DescribeJob``;
+    it is ``unknown``, with a warning, when that fails, and the version is still added. A
+    field with no value is left out. When the description is longer than 1,023 characters,
+    whole fields are removed in the order ``review``, ``labeling-job``, ``corrections``,
+    ``overlay-job`` until it fits; ``previous``, ``source`` and ``labels-sha256`` are never
+    removed. When ``register_labeled_output`` made ``to_arn``, the description starts
+    ``human-corrected; auto-labeled`` and carries ``to_arn``'s ``source`` and
+    ``labels-sha256`` after ``previous``: that is what ``register_labeled_output`` checks
+    before it adds a later run as the next version. The keywords gain ``human-corrected``.
 
     Args:
         from_arn: The overlay job's ``OutputDatasetArns`` entry, a version of ``to_arn``'s
@@ -148,17 +306,40 @@ def promote_transform_output(*, from_arn, to_arn, region=None):  # pylint: disab
         DocumentSchemaVersion=dst.get("DocumentSchemaVersion") or DOCUMENT_SCHEMA_VERSION,
         HubContentDocument=json.dumps(document),
     )
-    if dst.get("HubContentDescription"):
-        new["HubContentDescription"] = dst["HubContentDescription"][:1023]
     # The Hub adds its own sagemaker: keywords at import and refuses them in a request.
     keywords = [
-        k for k in dst.get("HubContentSearchKeywords") or [] if not k.startswith("sagemaker:")
+        keyword
+        for keyword in dst.get("HubContentSearchKeywords") or []
+        if not keyword.startswith("sagemaker:")
     ]
-    if keywords:
-        new["HubContentSearchKeywords"] = keywords[:50]
-    new_arn = sm.import_hub_content(**new)["HubContentArn"]  # the service increments
+    overlay_job_arn = src_doc.get("TransformationJobArn")
+    # register_labeled_output's append check reads the marker, source= and labels-sha256=
+    # of the latest version, so a later run can still be added to a DataSet it made.
+    previous_description = dst.get("HubContentDescription") or ""
+    registered = previous_description.startswith((_DESC_PREFIX, _PROMOTED_DESC_PREFIX))
+    previous_source = registered and _DESC_SOURCE_RE.search(previous_description)
+    previous_labels = registered and _DESC_LABELS_RE.search(previous_description)
+    new["HubContentDescription"] = _lineage_description(
+        previous_version_arn=dst.get("HubContentArn") or to_arn,
+        corrections_dataset_arn=_corrections_dataset_arn(sm, overlay_job_arn, f_name),
+        overlay_job_arn=overlay_job_arn,
+        # Read from the previous version, so a version promoted onto an already promoted
+        # version still names the labeling job and the review DataSet.
+        labeling_job_arn=dst_doc.get("DatasetJobArn"),
+        review_dataset_arn=_review_dataset_arn(dst),
+        source=previous_source.group(1).strip() if previous_source else None,
+        labels_sha256=previous_labels.group(1) if previous_labels else None,
+        registered=registered,
+    )
+    # Keep the previous version's keywords, minus any human-corrected, and at most 49 of
+    # them, so that human-corrected, added last, keeps the list within _KEYWORDS_MAX_COUNT.
+    keywords = [keyword for keyword in keywords if keyword != _HUMAN_CORRECTED_MARKER]
+    keywords = keywords[: _KEYWORDS_MAX_COUNT - 1] + [_HUMAN_CORRECTED_MARKER]
+    new["HubContentSearchKeywords"] = keywords
+    # ImportHubContent on an existing name adds the next version and returns its ARN.
+    promoted_version_arn = sm.import_hub_content(**new)["HubContentArn"]
     return {
-        "dataset_arn": new_arn,
+        "dataset_arn": promoted_version_arn,
         "source_arn": dst.get("HubContentArn") or to_arn,
         "transform_output_arn": src.get("HubContentArn") or from_arn,
         "dataset_s3_uri": obj,
