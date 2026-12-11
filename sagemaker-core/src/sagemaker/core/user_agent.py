@@ -27,6 +27,10 @@ NOTEBOOK_PREFIX = "AWS-SageMaker-Notebook-Instance"
 NOTEBOOK_METADATA_FILE = "/etc/opt/ml/sagemaker-notebook-instance-version.txt"
 STUDIO_METADATA_FILE = "/opt/ml/metadata/resource-metadata.json"
 
+# Lets a hosting environment (e.g. a managed sandbox image) name itself for telemetry.
+PLATFORM_ENV_VAR = "SAGEMAKER_PYSDK_PLATFORM"
+NOTEBOOK_INSTANCE_PLATFORM = "NotebookInstance"
+
 _USERAGENT_ALLOWED_CHARACTERS = ascii_letters + digits + "!$%&'*+-.^_`|~,"
 
 
@@ -88,6 +92,31 @@ def process_studio_metadata_file():
         with open(STUDIO_METADATA_FILE, "r") as sagemaker_studio_file:
             metadata = json.load(sagemaker_studio_file)
             return metadata.get("AppType")
+
+    return None
+
+
+def get_platform():
+    """Return the platform the SDK is running on, for telemetry.
+
+    Resolution order:
+        1. The ``SAGEMAKER_PYSDK_PLATFORM`` environment variable, if set and non-empty.
+        2. The SageMaker Studio ``AppType`` from the Studio metadata file.
+        3. ``"NotebookInstance"`` if the SageMaker Notebook Instance metadata file exists.
+
+    Returns:
+        str: The platform name, or None if none of the above applies.
+    """
+    platform = os.environ.get(PLATFORM_ENV_VAR)
+    if platform:
+        return platform
+
+    studio_app_type = process_studio_metadata_file()
+    if studio_app_type:
+        return studio_app_type
+
+    if process_notebook_metadata_file():
+        return NOTEBOOK_INSTANCE_PLATFORM
 
     return None
 

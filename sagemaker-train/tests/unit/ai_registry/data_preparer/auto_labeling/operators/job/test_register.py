@@ -38,6 +38,10 @@ ARN_NOVER = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/MYHUB/DataSet/suppo
 LABELED = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/tickets/1.0.0"
 DT_OUT = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/tickets-dt-input/0.0.2"
 JOB = f"arn:aws:sagemaker:us-west-2:{ACCT}:job/DataTransformation/"
+VIEW_IN = DT_OUT.replace("/0.0.2", "/0.0.1")
+CORRECTIONS = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/tickets-fixes/0.0.1"
+REVIEW = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/tickets-review/0.0.1"
+LABELING_JOB = f"arn:aws:sagemaker:us-west-2:{ACCT}:job/SyntheticDataGeneration/j"
 LABELED_DOC = {
     "DatasetFileFormat": "Custom",
     "DatasetS3Uri": "s3://b/job/output/",
@@ -148,10 +152,28 @@ class _DtSm:
         existing=("tickets", "tickets-dt-input"),
         view_keywords=None,
         labeled_doc=None,
+        description="Auto-labeled dataset from SDG job j",
+        keywords=("auto-labeled", "sagemaker:hubContent-validationManifest-jobStatus:SKIPPED"),
+        job_inputs=(VIEW_IN, CORRECTIONS),
+        job_error=None,
     ):
         self.latest, self.existing, self.view_keywords = latest, set(existing), view_keywords
         self.labeled_doc = labeled_doc or LABELED_DOC
+        self.description, self.keywords = description, list(keywords)
+        self.job_inputs, self.job_error = list(job_inputs), job_error
         self.calls = []
+
+    def describe_job(self, **kw):
+        """The overlay job: its inputs are the view and the corrections DataSet."""
+        self.calls.append(("describe_job", kw))
+        assert kw["JobCategory"] == "DataTransformation"
+        if self.job_error:
+            raise self.job_error
+        return {
+            "JobConfigDocument": json.dumps(
+                {"InputDataConfig": [{"DatasetArn": a} for a in self.job_inputs]}
+            )
+        }
 
     def describe_hub_content(self, **kw):
         self.calls.append(("describe_hub_content", kw))
@@ -170,11 +192,8 @@ class _DtSm:
             "HubContentArn": LABELED.replace("/1.0.0", f"/{version}"),
             "HubContentVersion": version,
             "DocumentSchemaVersion": "5.0.0",
-            "HubContentDescription": "Auto-labeled dataset from SDG job j",
-            "HubContentSearchKeywords": [
-                "auto-labeled",
-                "sagemaker:hubContent-validationManifest-jobStatus:SKIPPED",
-            ],
+            "HubContentDescription": self.description,
+            "HubContentSearchKeywords": list(self.keywords),
             "HubContentDocument": json.dumps(self.labeled_doc),
         }
 
@@ -692,15 +711,271 @@ def test_promote_keeps_the_jobs_document_and_takes_the_transformation_fields(dt)
     assert "ValidationManifest" not in doc
     # the job's own; a customer import carrying SyntheticDataGeneration is refused
     assert "DatasetType" not in doc
-    assert imp["HubContentSearchKeywords"] == ["auto-labeled"]
-    assert imp["HubContentDescription"] == "Auto-labeled dataset from SDG job j"
+    assert imp["HubContentSearchKeywords"] == ["auto-labeled", "human-corrected"]
+    assert imp["HubContentDescription"] == (
+        f"human-corrected; previous={LABELED}; corrections={CORRECTIONS}; overlay-job=arn:dt"
+    )
     assert out == {
         "dataset_arn": f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/tickets/0.0.9",
         "source_arn": LABELED,
         "transform_output_arn": DT_OUT,
         "dataset_s3_uri": "s3://b/dt/out/dataset.jsonl",
     }
-    assert {c for c, _ in sm.calls} == {"describe_hub_content", "import_hub_content"}
+    assert {c for c, _ in sm.calls} == {
+        "describe_hub_content",
+        "describe_job",
+        "import_hub_content",
+    }
+    (job,) = [kw for c, kw in sm.calls if c == "describe_job"]
+    assert job == {"JobName": "arn:dt", "JobCategory": "DataTransformation"}
+
+
+def test_promote_names_where_the_version_came_from(dt):
+    sm = dt(
+        _DtSm(
+            labeled_doc=dict(LABELED_DOC, DatasetJobArn=LABELING_JOB),
+            keywords=("auto-labeled", f"review-dataset:{REVIEW}"),
+        )
+    )
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    (imp,) = sm.imports()
+    assert imp["HubContentDescription"] == (
+        f"human-corrected; previous={LABELED}; corrections={CORRECTIONS}; "
+        f"overlay-job=arn:dt; labeling-job={LABELING_JOB}; review={REVIEW}"
+    )
+    assert imp["HubContentSearchKeywords"] == [
+        "auto-labeled",
+        f"review-dataset:{REVIEW}",
+        "human-corrected",
+    ]
+    # the document is what it was before: the lineage rides the description only
+    assert json.loads(imp["HubContentDocument"])["DatasetJobArn"] == LABELING_JOB
+
+
+def test_promote_names_the_labeling_job_only_from_the_field(dt):
+    # The service's labeling-job keyword carries the job name, not its ARN: without
+    # DatasetJobArn the field is left out rather than filled with a name.
+    sm = dt(_DtSm(keywords=("auto-labeled", "labeling-job:j")))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    description = sm.imports()[0]["HubContentDescription"]
+    assert "labeling-job=" not in description
+    assert description.endswith("overlay-job=arn:dt")
+
+
+@pytest.mark.parametrize(
+    "size, kept",
+    [
+        (300, ["previous", "corrections", "overlay-job"]),
+        (600, ["previous", "overlay-job"]),
+        (1100, ["previous"]),
+    ],
+)
+def test_lineage_description_drops_whole_parts_in_order_to_fit(size, kept):
+    long = {k: f"arn:{k}/" + "x" * size for k in ("c", "o", "l", "r")}
+    desc = dt_handoff._lineage_description(
+        previous_version_arn=LABELED,
+        corrections_dataset_arn=long["c"],
+        overlay_job_arn=long["o"],
+        labeling_job_arn=long["l"],
+        review_dataset_arn=long["r"],
+    )
+    assert len(desc) <= 1023
+    parts = desc.split("; ")
+    assert parts[0] == "human-corrected"
+    assert [p.split("=", 1)[0] for p in parts[1:]] == kept
+    # whole values only: nothing is cut mid-ARN
+    values = {"previous": LABELED, "corrections": long["c"], "overlay-job": long["o"]}
+    assert all(p.split("=", 1)[1] == values[p.split("=", 1)[0]] for p in parts[1:])
+
+
+def test_promote_fits_the_description_limit_with_long_arns(dt):
+    long_review = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/" + "r" * 900
+    sm = dt(
+        _DtSm(
+            labeled_doc=dict(LABELED_DOC, DatasetJobArn=LABELING_JOB),
+            keywords=("auto-labeled", f"review-dataset:{long_review}"),
+        )
+    )
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    desc = sm.imports()[0]["HubContentDescription"]
+    assert len(desc) <= 1023
+    assert desc == (
+        f"human-corrected; previous={LABELED}; corrections={CORRECTIONS}; "
+        f"overlay-job=arn:dt; labeling-job={LABELING_JOB}"
+    )
+
+
+def test_promote_writes_corrections_unknown_when_describe_job_fails(dt, caplog):
+    sm = dt(_DtSm(job_error=ClientError({"Error": {"Code": "AccessDenied"}}, "DescribeJob")))
+    with caplog.at_level(logging.WARNING):
+        out = dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    (imp,) = sm.imports()
+    assert imp["HubContentDescription"] == (
+        f"human-corrected; previous={LABELED}; corrections=unknown; overlay-job=arn:dt"
+    )
+    assert out["dataset_arn"].endswith("/tickets/0.0.9")
+    assert "corrections=unknown" in caplog.text and "AccessDenied" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "inputs", [(VIEW_IN,), (VIEW_IN, CORRECTIONS, REVIEW), ()], ids=["none", "two", "empty"]
+)
+def test_promote_writes_corrections_unknown_without_one_other_input(dt, inputs, caplog):
+    sm = dt(_DtSm(job_inputs=inputs))
+    with caplog.at_level(logging.WARNING):
+        dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    assert "; corrections=unknown; " in sm.imports()[0]["HubContentDescription"]
+    assert "expected 1" in caplog.text
+
+
+def test_a_later_export_promotes_onto_a_promoted_version(dt):
+    promoted = LABELED.replace("/1.0.0", "/1.0.1")
+    sm = dt(
+        _DtSm(
+            latest="1.0.1",
+            labeled_doc=dict(LABELED_DOC, DatasetJobArn=LABELING_JOB, TransformationJobArn="x"),
+            description=(
+                f"human-corrected; previous={LABELED}; corrections=arn:old; "
+                f"overlay-job=arn:old-job; labeling-job={LABELING_JOB}; review={REVIEW}"
+            ),
+            keywords=("auto-labeled", f"review-dataset:{REVIEW}", "human-corrected"),
+        )
+    )
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=promoted)
+    (imp,) = sm.imports()
+    assert imp["HubContentDescription"] == (
+        f"human-corrected; previous={promoted}; corrections={CORRECTIONS}; "
+        f"overlay-job=arn:dt; labeling-job={LABELING_JOB}; review={REVIEW}"
+    )
+    assert imp["HubContentSearchKeywords"] == [
+        "auto-labeled",
+        f"review-dataset:{REVIEW}",
+        "human-corrected",
+    ]
+
+
+def test_promote_keeps_the_source_and_labels_of_a_registered_version(dt):
+    sm = dt(_DtSm(description=_desc()))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    digest = register._label_set_digest(["billing", "refund"])
+    assert sm.imports()[0]["HubContentDescription"] == (
+        f"human-corrected; auto-labeled; previous={LABELED}; source={ARN}; "
+        f"labels-sha256={digest}; corrections={CORRECTIONS}; overlay-job=arn:dt"
+    )
+
+
+def test_promote_never_removes_the_source_and_labels_to_fit(dt):
+    long_review = f"arn:aws:sagemaker:us-west-2:{ACCT}:hub-content/HUB/DataSet/" + "r" * 900
+    sm = dt(_DtSm(description=_desc(), keywords=("auto-labeled", f"review-dataset:{long_review}")))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    desc = sm.imports()[0]["HubContentDescription"]
+    assert len(desc) <= 1023
+    assert f"; source={ARN}; labels-sha256=" in desc and "review=" not in desc
+
+
+@pytest.mark.parametrize(
+    "source, label_set, match",
+    [
+        (ARN, ["refund", "billing"], None),
+        (ARN.replace("support-tickets", "other-corpus"), ["refund", "billing"], "different source"),
+        (ARN, ["cats", "dogs"], "different label set"),
+    ],
+    ids=["same-run", "other-source", "other-labels"],
+)
+def test_register_after_a_promote_checks_the_carried_source_and_labels(
+    dt, stub, labels, source, label_set, match
+):
+    # register made version 1; a review promoted version 2; a later run adds version 3
+    promote_sm = dt(_DtSm(description=_desc()))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    promoted = promote_sm.imports()[0]["HubContentDescription"]
+    assert promoted.startswith("human-corrected; auto-labeled; previous=")
+    sm, s3 = stub(_FakeSm(description=promoted))
+    kwargs = dict(
+        labels_path=labels,
+        name="support-tickets",
+        s3_prefix="s3://b/p",
+        region="us-west-2",
+        allow_append=True,
+        provenance={"source_arn": source},
+        label_set=label_set,
+        run_id="RUN3",
+    )
+    if match is None:
+        assert register.register_labeled_output(**kwargs)["hub_registered"]
+        assert len(sm.imports()) == 1
+    else:
+        with pytest.raises(DataPreparerOperatorError, match=match):
+            register.register_labeled_output(**kwargs)
+        assert s3.uploads == [] and not sm.imports()
+
+
+def test_register_still_refuses_a_promoted_version_without_append_consent(dt, stub, labels):
+    promote_sm = dt(_DtSm(description=_desc()))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    promoted = promote_sm.imports()[0]["HubContentDescription"]
+    sm, s3 = stub(_FakeSm(description=promoted))
+    with pytest.raises(DataPreparerOperatorError, match="--append"):
+        register.register_labeled_output(
+            labels_path=labels,
+            name="support-tickets",
+            s3_prefix="s3://b/p",
+            region="us-west-2",
+            provenance={"source_arn": ARN},
+            label_set=["refund", "billing"],
+            run_id="RUN3",
+        )
+    assert s3.uploads == [] and not sm.imports()
+
+
+def test_register_still_refuses_a_promoted_version_of_a_labeling_job_dataset(dt, stub, labels):
+    # the labeling job made version 1, so register refused it before any promote, and still does
+    promote_sm = dt(_DtSm(description="Auto-labeled dataset from SDG job j; source=arn:x"))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    promoted = promote_sm.imports()[0]["HubContentDescription"]
+    assert promoted.startswith(f"human-corrected; previous={LABELED}; corrections=")
+    assert "source=" not in promoted
+    sm, s3 = stub(_FakeSm(description=promoted))
+    with pytest.raises(DataPreparerOperatorError, match="not registered by this skill"):
+        register.register_labeled_output(
+            labels_path=labels,
+            name="support-tickets",
+            s3_prefix="s3://b/p",
+            region="us-west-2",
+            allow_append=True,
+            provenance={"source_arn": ARN},
+            label_set=["refund", "billing"],
+            run_id="RUN3",
+        )
+    assert s3.uploads == [] and not sm.imports()
+
+
+def test_a_later_export_keeps_the_registered_marker_and_lineage(dt):
+    digest = register._label_set_digest(["billing", "refund"])
+    promoted = LABELED.replace("/1.0.0", "/1.0.1")
+    sm = dt(
+        _DtSm(
+            latest="1.0.1",
+            description=(
+                f"human-corrected; auto-labeled; previous={LABELED}; source={ARN}; "
+                f"labels-sha256={digest}; corrections=arn:old; overlay-job=arn:old-job"
+            ),
+        )
+    )
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=promoted)
+    assert sm.imports()[0]["HubContentDescription"] == (
+        f"human-corrected; auto-labeled; previous={promoted}; source={ARN}; "
+        f"labels-sha256={digest}; corrections={CORRECTIONS}; overlay-job=arn:dt"
+    )
+
+
+def test_promote_adds_the_human_corrected_keyword_once_within_the_cap(dt):
+    many = tuple(f"k{i}" for i in range(60))
+    sm = dt(_DtSm(keywords=("human-corrected",) + many))
+    dt_handoff.promote_transform_output(from_arn=DT_OUT, to_arn=LABELED)
+    keywords = sm.imports()[0]["HubContentSearchKeywords"]
+    assert len(keywords) == 50 and keywords.count("human-corrected") == 1
+    assert keywords == list(many[:49]) + ["human-corrected"]
 
 
 def test_a_later_promote_replaces_the_transformation_fields(dt):
