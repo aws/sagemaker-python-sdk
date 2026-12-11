@@ -37,6 +37,27 @@ def _session(url=DEFAULT):
     return session
 
 
+# SageMakerClient builds the SageMaker client family (sagemaker, -runtime,
+# -featurestore-runtime, -metrics) together, with the SDK user-agent config.
+_SAGEMAKER_SIBLINGS = {"sagemaker-runtime", "sagemaker-featurestore-runtime", "sagemaker-metrics"}
+
+
+def _services(client_mock):
+    """Services requested from a boto session mock, minus SageMakerClient's siblings."""
+    return [
+        c.args[0]
+        for c in client_mock.call_args_list
+        if c.args and c.args[0] not in _SAGEMAKER_SIBLINGS
+    ]
+
+
+def _assert_sagemaker_client(client_mock, **kwargs):
+    """The one ``sagemaker`` client was built from this boto session with ``kwargs``."""
+    calls = [c for c in client_mock.call_args_list if c.args and c.args[0] == "sagemaker"]
+    assert len(calls) == 1, calls
+    assert calls[0] == mock.call("sagemaker", config=mock.ANY, **kwargs)
+
+
 def _env(**values):
     """Patch only aws_clients' view of the environment (no AWS_* var is set)."""
     return mock.patch.object(aws_clients, "os", SimpleNamespace(environ=dict(values)))
@@ -56,8 +77,8 @@ def test_client_reads_the_session_off_a_run_context():
     session = _session()
     ctx = RunContext(project_name="p", model="m", sagemaker_session=session)
     aws_clients.client(ctx, "sagemaker", "us-west-2", endpoint_url=PLANE)
-    session.boto_session.client.assert_called_once_with(
-        "sagemaker", region_name="us-west-2", endpoint_url=PLANE
+    _assert_sagemaker_client(
+        session.boto_session.client, region_name="us-west-2", endpoint_url=PLANE
     )
 
 
@@ -147,8 +168,8 @@ def test_pipeline_session_is_built_from_the_callers_boto_session():
     ):
         orch._pipeline_session("bucket", "us-west-2")
     default_cls.assert_not_called()
-    session.boto_session.client.assert_called_once_with(
-        "sagemaker", endpoint_url=PLANE, region_name="us-west-2"
+    _assert_sagemaker_client(
+        session.boto_session.client, endpoint_url=PLANE, region_name="us-west-2"
     )
     assert pipeline.call_args.kwargs["boto_session"] is session.boto_session
 
@@ -163,16 +184,21 @@ def test_sweep_lookup_and_run_state_use_the_callers_session():
     state = orch._run_state(RunContext(project_name="p", model="m", region="us-west-2"))
     assert state.sagemaker_session is session
     state.s3
-    services = [c.args[0] for c in session.boto_session.client.call_args_list]
-    assert services == ["sagemaker", "s3"]
+    assert _services(session.boto_session.client) == ["sagemaker", "s3"]
 
 
 def test_run_state_without_a_session_keeps_the_default_clients():
     state = PipelineRunState(EXEC)
-    with mock.patch("boto3.client") as default:
+    with (
+        mock.patch("boto3.client") as default,
+        mock.patch("sagemaker.core.utils.utils.SageMakerClient") as sm_factory,
+    ):
         state.s3
         state.sm
-    assert [c.args[0] for c in default.call_args_list] == ["s3", "sagemaker"]
+    assert [c.args[0] for c in default.call_args_list] == ["s3"]
+    # No caller session: SageMakerClient falls back to the default credential chain.
+    assert sm_factory.call_args.kwargs.get("session") is None
+    assert state.sm is sm_factory.return_value.sagemaker_client
 
 
 def test_from_arn_binds_the_session_and_the_same_plane_rule():
@@ -209,8 +235,8 @@ def test_target_deploy_clients_come_from_the_run_context():
         sagemaker_session=session,
     )
     target_deploy._ctx_client(ctx)
-    session.boto_session.client.assert_called_once_with(
-        "sagemaker", region_name="us-west-2", endpoint_url=PLANE
+    _assert_sagemaker_client(
+        session.boto_session.client, region_name="us-west-2", endpoint_url=PLANE
     )
     assert target_deploy._session_kwargs(ctx) == {"sagemaker_session": session}
     assert target_deploy._session_kwargs(RunContext(project_name="p", model="m")) == {}

@@ -28,6 +28,15 @@ from unittest.mock import patch
 import pytest
 
 from sagemaker.core.telemetry.attribution import _CREATED_BY_ENV_VAR
+from sagemaker.core.utils.utils import SageMakerClient
+
+
+@pytest.fixture(autouse=True)
+def _reset_sagemaker_client_cache():
+    """Keep SageMakerClient's process-wide cache from leaking clients between tests."""
+    SageMakerClient.reset()
+    yield
+    SageMakerClient.reset()
 
 
 @pytest.fixture(autouse=True)

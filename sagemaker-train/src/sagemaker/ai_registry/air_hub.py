@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from sagemaker.ai_registry.utils import base32_encode
 import boto3
 from sagemaker.core.helper.session_helper import Session
+from sagemaker.core.utils.utils import SageMakerClient
 
 from sagemaker.ai_registry.air_constants import (
     AIR_DEFAULT_PAGE_SIZE,
@@ -46,7 +47,7 @@ class AIRHub:
         """Return the shared SageMaker client, creating it on first use."""
         if cls._sagemaker_client is None:
             # Use production SageMaker endpoint (default)
-            cls._sagemaker_client = boto3.client("sagemaker")
+            cls._sagemaker_client = SageMakerClient().sagemaker_client
         return cls._sagemaker_client
 
     @classmethod

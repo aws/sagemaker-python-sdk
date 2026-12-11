@@ -51,7 +51,7 @@ from sagemaker.core.telemetry.constants import (
     Region,
     DEFAULT_AWS_REGION,
 )
-from sagemaker.core.user_agent import SDK_VERSION, process_studio_metadata_file
+from sagemaker.core.user_agent import SDK_VERSION, get_platform
 
 logger = logging.getLogger(__name__)
 
@@ -386,7 +386,7 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
                 logger.debug("sagemaker_session found, preparing to emit telemetry...")
                 response = None
                 caught_ex = None
-                studio_app_type = process_studio_metadata_file()
+                platform_param = quote(str(get_platform()), safe="")
 
                 # Check if telemetry is opted out
                 telemetry_opt_out_flag = resolve_value_from_config(
@@ -441,7 +441,7 @@ def _telemetry_emitter(feature: str, func_name: str, telemetry_params=None):
                     f"&x-sdkVersion={SDK_VERSION}"
                     f"&x-env={PYTHON_VERSION}"
                     f"&x-sys={OS_NAME_VERSION}"
-                    f"&x-platform={studio_app_type}"
+                    f"&x-platform={platform_param}"
                 )
 
                 # Add endpoint ARN to the extra info if available
@@ -648,7 +648,7 @@ def _emit_failure_telemetry(
             f"&x-sdkVersion={SDK_VERSION}"
             f"&x-env={PYTHON_VERSION}"
             f"&x-sys={OS_NAME_VERSION}"
-            f"&x-platform={process_studio_metadata_file()}"
+            f"&x-platform={quote(str(get_platform()), safe='')}"
             f"&x-errorCategory={_classify_error(exc)}"
         )
         _send_telemetry_request(

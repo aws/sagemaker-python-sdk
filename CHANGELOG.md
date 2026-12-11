@@ -1,5 +1,24 @@
 # Changelog
 
+## v3.32.0 (2026-12-09)
+
+### New Features
+
+- feat(data_preparer): add DataPreparer.analyze() for GapAnalysis jobs (#6629)
+- feat(train): add budget controls for training sessions and AgentRFT jobs (#6621)
+- feat: add Text Embeddings Inference (TEI) 1.9.3 and 1.9.4 image URI configs (#6624)
+
+### Bug Fixes
+
+- fix(serve): pin default TEI image version to 1.8.2 so ModelBuilder TEI auto-detection stays deployable (#6639)
+- fix(train): use budget wait defaults in AgentRFTJob.wait (#6626)
+- fix(auto-labeling): record and report the labeling job's Bedrock tokens (#6613)
+- fix(auto-labeling): row estimate, BYOC overlay check, resumable partial review (#6608)
+- fix(telemetry): flush telemetry on process exit (#6615)
+- fix(telemetry): change HPO feature code from 25 to 26 (#6617)
+- fix(telemetry): stop DataPreparer and unit tests from polluting usage telemetry (#6623)
+
+
 ## v3.31.0 (2026-11-29)
 
 ### New Features

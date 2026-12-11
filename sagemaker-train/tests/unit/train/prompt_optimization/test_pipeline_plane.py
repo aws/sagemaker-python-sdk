@@ -37,18 +37,18 @@ def test_target_deploy_has_no_prod_pin():
 
 
 def test_plane_client_uses_the_given_url_else_the_default_client():
-    with mock.patch("boto3.client") as make:
+    with mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make:
         target_deploy.plane_sagemaker_client("us-west-2", PLANE)
         target_deploy.plane_sagemaker_client("us-west-2")
     assert make.call_args_list[0] == mock.call(
-        "sagemaker", region_name="us-west-2", endpoint_url=PLANE
+        session=None, region_name="us-west-2", endpoint_url=PLANE
     )
-    assert make.call_args_list[1] == mock.call("sagemaker", region_name="us-west-2")
+    assert make.call_args_list[1] == mock.call(session=None, region_name="us-west-2")
 
 
 def test_plane_client_ignores_a_beta_env_and_does_not_pin_prod(monkeypatch):
     monkeypatch.setenv("AWS_ENDPOINT_URL_SAGEMAKER", "https://api.sagemaker.beta.example")
-    with mock.patch("boto3.client") as make:
+    with mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make:
         target_deploy.plane_sagemaker_client("us-west-2")
     assert "endpoint_url" not in make.call_args.kwargs
 
@@ -78,13 +78,14 @@ def test_pipeline_session_is_built_on_the_callers_plane():
     orch = PipelineOrchestrator(mode="pipeline", pipeline_endpoint_url=PLANE)
     with (
         mock.patch("boto3.session.Session") as session_cls,
+        mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make,
         mock.patch("sagemaker.core.workflow.pipeline_context.PipelineSession") as pipeline_session,
     ):
         orch._pipeline_session("bucket", "us-west-2")
     session_cls.assert_called_once_with(region_name="us-west-2")
-    session_cls.return_value.client.assert_called_once_with("sagemaker", endpoint_url=PLANE)
+    make.assert_called_once_with(session=session_cls.return_value, endpoint_url=PLANE)
     kwargs = pipeline_session.call_args.kwargs
-    assert kwargs["sagemaker_client"] is session_cls.return_value.client.return_value
+    assert kwargs["sagemaker_client"] is make.return_value.sagemaker_client
     assert kwargs["default_bucket"] == "bucket"
 
 
@@ -92,10 +93,11 @@ def test_pipeline_session_without_a_url_keeps_the_default_client():
     orch = PipelineOrchestrator(mode="pipeline")
     with (
         mock.patch("boto3.session.Session") as session_cls,
+        mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make,
         mock.patch("sagemaker.core.workflow.pipeline_context.PipelineSession"),
     ):
         orch._pipeline_session("bucket", "us-west-2")
-    session_cls.return_value.client.assert_called_once_with("sagemaker")
+    make.assert_called_once_with(session=session_cls.return_value)
 
 
 def test_step_environment_carries_the_plane():
