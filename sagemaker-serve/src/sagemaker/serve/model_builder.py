@@ -53,6 +53,7 @@ from sagemaker.core.shapes import (
     InferenceComponentStartupParameters,
     InstancePool,
     ProductionVariant,
+    ProductionVariantCapacityReservationConfig,
 )
 from sagemaker.core.shapes.shapes import BaseModel as CoreBaseModel
 from sagemaker.core.resources import (
@@ -125,6 +126,7 @@ from sagemaker.core.explainer.explainer_config import ExplainerConfig
 from sagemaker.core.enums import EndpointType
 from sagemaker.core.common_utils import (
     Tags,
+    _resolve_capacity_reservation_config,
     _resolve_routing_config,
     format_tags,
     resolve_value_from_config,
@@ -188,6 +190,58 @@ JOB_NAME_PARAM_NAME = "sagemaker_job_name"
 MODEL_SERVER_WORKERS_PARAM_NAME = "sagemaker_model_server_workers"
 SAGEMAKER_REGION_PARAM_NAME = "sagemaker_region"
 SAGEMAKER_OUTPUT_LOCATION = "sagemaker_s3_output"
+
+
+def _check_capacity_reservation_with_fallbacks(
+    capacity_reservation_config: Optional[
+        Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+    ],
+    fallback_instance_types: List[str],
+) -> None:
+    """Refuse reserved capacity that instance pools cannot use, before anything is created.
+
+    ``fallback_instance_types`` gives the variant instance pools of other instance types, and
+    ``CreateEndpointConfig`` rejects two combinations of those pools with a reservation: a
+    training plan (Capacity Blocks do not support mixed instance types), and the
+    ``capacity-reservations-only`` preference (each pool's type would need the reservation's
+    instance type, as no On-Demand fallback is allowed). An ML reservation without a preference
+    stays valid: its instance type launches into the reservation and the other pools On-Demand.
+
+    Raises:
+        ValueError: For either rejected combination.
+    """
+    resolved = _resolve_capacity_reservation_config(capacity_reservation_config)
+    if not resolved or not fallback_instance_types:
+        return
+    if ":training-plan/" in str(resolved.get("MlReservationArn", "")):
+        raise ValueError(
+            "capacity_reservation_config with a training plan cannot be combined with "
+            "fallback_instance_types: SageMaker does not support training plans with instance "
+            "pools of several instance types. Deploy on the training plan's instance type alone."
+        )
+    if resolved.get("CapacityReservationPreference") == "capacity-reservations-only":
+        raise ValueError(
+            'capacity_reservation_config with CapacityReservationPreference "capacity-'
+            'reservations-only" cannot be combined with fallback_instance_types: the fallback '
+            "instance types are not the reservation's instance type, and this preference allows "
+            "no On-Demand fallback. Remove the preference to fall back to On-Demand, or remove "
+            "fallback_instance_types."
+        )
+
+
+def _capacity_reservation_config_shape(
+    capacity_reservation_config: Optional[
+        Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+    ],
+) -> Optional[ProductionVariantCapacityReservationConfig]:
+    """Normalize a dict or shape capacity reservation config to the core shape."""
+    resolved = _resolve_capacity_reservation_config(capacity_reservation_config)
+    if not resolved:
+        return None
+    return ProductionVariantCapacityReservationConfig(
+        capacity_reservation_preference=resolved.get("CapacityReservationPreference"),
+        ml_reservation_arn=resolved.get("MlReservationArn"),
+    )
 
 
 def _normalize_tags(
@@ -2713,14 +2767,23 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         return None
 
-    def _find_reusable_endpoint(self, instance_type: Optional[str] = None) -> Optional[str]:
+    def _find_reusable_endpoint(
+        self,
+        instance_type: Optional[str] = None,
+        capacity_reservation_config: Optional[
+            Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+        ] = None,
+    ) -> Optional[str]:
         """Return the name of an existing endpoint that can be reused, if any.
 
         A candidate must carry the same model-source tag and match the requested
-        deployment configuration (env vars, image URI, instance type).
+        deployment configuration (env vars, image URI, instance type, capacity
+        reservation).
 
         Args:
             instance_type: The instance type requested for this deploy, if any.
+            capacity_reservation_config: The capacity reservation requested for this
+                deploy, if any.
 
         Returns:
             The reusable endpoint name, or None if there is no suitable match.
@@ -2738,7 +2801,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         existing_name = existing_arn.rsplit("/", 1)[-1]
         if self._reused_endpoint_matches_config(
-            existing_name, instance_type=instance_type or self.instance_type
+            existing_name,
+            instance_type=instance_type or self.instance_type,
+            capacity_reservation_config=capacity_reservation_config,
         ):
             return existing_name
 
@@ -2750,19 +2815,27 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         return None
 
     def _reused_endpoint_matches_config(
-        self, endpoint_name: str, instance_type: Optional[str] = None
+        self,
+        endpoint_name: str,
+        instance_type: Optional[str] = None,
+        capacity_reservation_config: Optional[
+            Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+        ] = None,
     ) -> bool:
         """Check that a reuse candidate endpoint matches the requested deploy config.
 
         A source-tag match only proves the endpoint was built from the same model
         artifacts. Before reusing it, confirm the runtime configuration the caller
-        requested (container environment variables, instance type, and image URI)
-        also matches, so a differently-configured request does not silently get an
-        endpoint that contradicts it.
+        requested (container environment variables, instance type, image URI, and
+        capacity reservation) also matches, so a differently-configured request does
+        not silently get an endpoint that contradicts it.
 
         Args:
             endpoint_name: Name of the candidate endpoint to inspect.
             instance_type: The instance type requested for this deploy, if any.
+            capacity_reservation_config: The capacity reservation requested for this
+                deploy, if any. A candidate matches when its variant has each value the
+                request sets; keys the request leaves unset are not compared.
 
         Returns:
             True if the candidate matches (or the config cannot be read and reuse
@@ -2786,6 +2859,21 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 and instance_type != variant["InstanceType"]
             ):
                 return False
+            # Like InstanceType, the reservation lives on the variant: check it before
+            # the IC early-return so an On-Demand endpoint is never reused for a
+            # reserved-capacity request.
+            requested_reservation = _resolve_capacity_reservation_config(
+                capacity_reservation_config
+            )
+            if requested_reservation:
+                existing_reservation = variant.get("CapacityReservationConfig") or {}
+                # Compare only the keys the request sets: an ARN-only request matches an
+                # endpoint on that reservation whatever its preference.
+                if any(
+                    existing_reservation.get(key) != value
+                    for key, value in requested_reservation.items()
+                ):
+                    return False
             model_name = variant.get("ModelName")
             if not model_name:
                 # IC-based endpoint: no ModelName to validate container config
@@ -4305,6 +4393,10 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         inference_ami_version = kwargs.get(
             "inference_ami_version", getattr(self, "inference_ami_version", None)
         )
+        # Resolve (and validate) before any resources are created.
+        capacity_reservation_config = _resolve_capacity_reservation_config(
+            kwargs.get("capacity_reservation_config", None)
+        )
 
         serializer = kwargs.get("serializer", None)
         deserializer = kwargs.get("deserializer", None)
@@ -4367,6 +4459,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         if is_serverless and not isinstance(serverless_inference_config, ServerlessInferenceConfig):
             raise ValueError(
                 "serverless_inference_config needs to be a ServerlessInferenceConfig object"
+            )
+
+        if is_serverless and capacity_reservation_config:
+            raise ValueError(
+                "capacity_reservation_config is not supported for serverless inference. "
+                "Deploy to an instance-based endpoint to use reserved capacity."
             )
 
         if self._is_sharded_model:
@@ -4480,7 +4578,15 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 else:
                     managed_instance_scaling_config["MinInstanceCount"] = initial_instance_count
 
-            if self.sagemaker_session.endpoint_in_service_or_not(self.endpoint_name):
+            endpoint_exists = self.sagemaker_session.endpoint_in_service_or_not(self.endpoint_name)
+            if endpoint_exists:
+                if capacity_reservation_config:
+                    logger.warning(
+                        "capacity_reservation_config is ignored because endpoint %s already "
+                        "exists; the inference component is added to the endpoint's existing "
+                        "capacity.",
+                        self.endpoint_name,
+                    )
                 if tracing_config is not None:
                     logger.warning(
                         "tracing_config applies only to a new endpoint's configuration; "
@@ -4499,6 +4605,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     managed_instance_scaling=managed_instance_scaling_config,
                     routing_config=routing_config,
                     inference_ami_version=inference_ami_version,
+                    capacity_reservation_config=capacity_reservation_config,
                 )
 
                 self.sagemaker_session.endpoint_from_production_variants(
@@ -4605,6 +4712,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 container_startup_health_check_timeout=container_startup_health_check_timeout,
                 routing_config=routing_config,
                 inference_ami_version=inference_ami_version,
+                capacity_reservation_config=capacity_reservation_config,
                 **pool_kwargs,
             )
             if endpoint_name:
@@ -4642,6 +4750,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 explainer_config_dict = explainer_config._to_request_dict()
 
             if update_endpoint:
+                # Reuse the variant built above so every variant setting (including
+                # capacity_reservation_config) carries over to the new endpoint config.
                 if tracing_config is not None:
                     logger.warning(
                         "tracing_config applies only to a new endpoint's configuration; "
@@ -4649,24 +4759,17 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                         self.endpoint_name,
                     )
                 endpoint_config_name = self.sagemaker_session.create_endpoint_config(
-                    name=self.model_name,
-                    model_name=self.model_name,
-                    initial_instance_count=initial_instance_count,
-                    instance_type=instance_type,
-                    accelerator_type=accelerator_type,
+                    name=name_from_base(base_from_name(self.model_name)),
+                    production_variants=[production_variant],
                     tags=tags,
                     kms_key=kms_key,
                     data_capture_config_dict=data_capture_config_dict,
-                    volume_size=volume_size,
-                    model_data_download_timeout=model_data_download_timeout,
-                    container_startup_health_check_timeout=container_startup_health_check_timeout,
                     explainer_config_dict=explainer_config_dict,
                     async_inference_config_dict=async_inference_config_dict,
-                    serverless_inference_config_dict=serverless_inference_config_dict,
-                    routing_config=routing_config,
-                    inference_ami_version=inference_ami_version,
                 )
-                self.sagemaker_session.update_endpoint(self.endpoint_name, endpoint_config_name)
+                self.sagemaker_session.update_endpoint(
+                    self.endpoint_name, endpoint_config_name, wait=wait
+                )
             else:
                 self.sagemaker_session.endpoint_from_production_variants(
                     name=self.endpoint_name,
@@ -4778,13 +4881,35 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             runtime_config=runtime_config,
         )
 
-    def _deploy_for_ic(self, ic_data: Dict[str, Any], endpoint_name: str, **kwargs) -> Endpoint:
-        """Deploy/update inference component and return V3 Endpoint."""
+    def _deploy_for_ic(
+        self,
+        ic_data: Dict[str, Any],
+        endpoint_name: str,
+        ic_exists: Optional[bool] = None,
+        **kwargs,
+    ) -> Endpoint:
+        """Deploy/update inference component and return V3 Endpoint.
+
+        ``ic_exists`` lets a caller that already described the component skip a second
+        DescribeInferenceComponent call; None means look it up here.
+        """
         ic_name = ic_data.get("Name")
         resource_requirements = ic_data.get("ResourceRequirements")
         built_model = ic_data.get("Model")
 
-        if self._does_ic_exist(ic_name):
+        if ic_exists is None:
+            ic_exists = self._does_ic_exist(ic_name)
+        if ic_exists:
+            if kwargs.get("capacity_reservation_config") is not None:
+                # The reservation is bound to the endpoint's production variant, not to the
+                # inference component, so an in-place IC update cannot apply or change it.
+                logger.warning(
+                    "capacity_reservation_config is ignored when updating existing inference "
+                    "component %s; capacity is reserved on the endpoint %s, which is not "
+                    "recreated.",
+                    ic_name,
+                    endpoint_name,
+                )
             # Update existing IC
             self._update_inference_component(ic_name, resource_requirements, **kwargs)
             # Return existing endpoint
@@ -6240,6 +6365,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         tags: Optional[List[Dict[str, str]]],
         wait: bool,
         auto_approve: bool = False,
+        capacity_reservation_config: Optional[
+            Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+        ] = None,
         tracing_config: Optional[Any] = None,
     ) -> Endpoint:
         """Deploy a row from ``self._recommendation_job`` to a live endpoint.
@@ -6458,6 +6586,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 tags=tags,
                 wait=wait,
                 session=boto_session,
+                capacity_reservation_config=_capacity_reservation_config_shape(
+                    capacity_reservation_config
+                ),
             )
 
         variant_kwargs: Dict[str, Any] = {
@@ -6477,6 +6608,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             variant_kwargs["routing_config"] = _ProductionVariantRoutingConfig(
                 routing_strategy="LEAST_OUTSTANDING_REQUESTS"
             )
+        capacity_reservation_shape = _capacity_reservation_config_shape(capacity_reservation_config)
+        if capacity_reservation_shape is not None:
+            variant_kwargs["capacity_reservation_config"] = capacity_reservation_shape
         production_variant = _ProductionVariant(**variant_kwargs)
 
         EndpointConfig.create(
@@ -6549,6 +6683,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         tags: Optional[List[Dict[str, str]]],
         wait: bool,
         session: Optional[Any],
+        capacity_reservation_config: Optional[ProductionVariantCapacityReservationConfig] = None,
     ) -> Endpoint:
         """Deploy a multi-adapter recommendation as inference components.
 
@@ -6563,6 +6698,11 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     instance_type=instance_type,
                     initial_instance_count=instance_count,
                     inference_ami_version=inference_ami_version,
+                    **(
+                        {"capacity_reservation_config": capacity_reservation_config}
+                        if capacity_reservation_config is not None
+                        else {}
+                    ),
                 )
             ],
             execution_role_arn=role,
@@ -6673,6 +6813,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         role: Optional[str] = None,
         model_name: Optional[str] = None,
         endpoint_config_name: Optional[str] = None,
+        capacity_reservation_config: Optional[
+            Union[Dict[str, Any], ProductionVariantCapacityReservationConfig]
+        ] = None,
         **kwargs,
     ) -> Union[Endpoint, LocalEndpoint, Transformer]:
         """Deploy the built model to an ``Endpoint``.
@@ -6748,6 +6891,19 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             endpoint_config_name (str, optional): Recommendation deploy only. Name for the created
                 EndpointConfig; auto-generated if omitted. Ignored when deploying a normally-built
                 model.
+            capacity_reservation_config (Union[dict,
+                sagemaker.core.shapes.ProductionVariantCapacityReservationConfig], optional):
+                Launches the endpoint's instances on reserved capacity instead of the
+                On-Demand pool. ``ml_reservation_arn`` is either the ARN of a SageMaker
+                training plan purchased with target resource ``endpoint`` (Flexible Training
+                Plans), or the ARN of an ML reservation backed by On-Demand Capacity
+                Reservations (ODCRs). With ``capacity_reservation_preference=
+                "capacity-reservations-only"``, instances launch only into the reservation
+                and the deployment fails if it has no free capacity; this setting is
+                required for training plans. A dict must use the API keys
+                ``CapacityReservationPreference`` and ``MlReservationArn``. The
+                ``instance_type`` must match the reservation's instance type. Not supported
+                with serverless inference. (Default: None).
             tracing_config (sagemaker.core.shapes.TracingConfig, optional): Trace capture
                 configuration for the endpoint, passed through ``**kwargs``. Applies to a
                 deployment that creates a new endpoint configuration: model customization
@@ -6835,7 +6991,23 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             >>> model = model_builder.build()  # Creates Model resource
             >>> endpoint = model_builder.deploy(endpoint_name="my-endpoint")  # Creates Endpoint resource
             >>> result = endpoint.invoke(data=input_data)  # Make predictions
+
+            Deploy onto a training plan reserved for endpoints:
+
+            >>> from sagemaker.core.shapes import ProductionVariantCapacityReservationConfig
+            >>> endpoint = model_builder.deploy(
+            ...     instance_type="ml.p5.48xlarge",
+            ...     capacity_reservation_config=ProductionVariantCapacityReservationConfig(
+            ...         capacity_reservation_preference="capacity-reservations-only",
+            ...         ml_reservation_arn=training_plan_arn,
+            ...     ),
+            ... )
         """
+        if capacity_reservation_config is not None:
+            # Validate up front, then carry it to every deploy path through kwargs.
+            _resolve_capacity_reservation_config(capacity_reservation_config)
+            kwargs["capacity_reservation_config"] = capacity_reservation_config
+
         if hasattr(self, "_deployed") and self._deployed:
             logger.warning(
                 "ModelBuilder.deploy() has already been called. "
@@ -6895,6 +7067,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 tracing_config=kwargs.get("tracing_config"),
                 wait=wait,
                 auto_approve=auto_approve,
+                capacity_reservation_config=capacity_reservation_config,
             )
 
         if not hasattr(self, "built_model") and not hasattr(self, "_deployables"):
@@ -6903,6 +7076,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # Popped here so that they reach only the deployments that support instance pools, which
         # read them from these attributes; other deployments ignore them.
         self._fallback_instance_types = list(kwargs.pop("fallback_instance_types", None) or [])
+        _check_capacity_reservation_with_fallbacks(
+            kwargs.get("capacity_reservation_config"), self._fallback_instance_types
+        )
         self._variant_provision_timeout = kwargs.pop(
             "variant_instance_provision_timeout_in_seconds", None
         )
@@ -6931,7 +7107,10 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # build() does not look for or cache an endpoint.
         if reuse_resources and not is_inference_component_deploy:
             requested_instance_type = instance_type or self.instance_type
-            reusable_endpoint = self._find_reusable_endpoint(instance_type=requested_instance_type)
+            reusable_endpoint = self._find_reusable_endpoint(
+                instance_type=requested_instance_type,
+                capacity_reservation_config=capacity_reservation_config,
+            )
             if reusable_endpoint:
                 if endpoint_name and endpoint_name != reusable_endpoint:
                     logger.warning(
@@ -7077,8 +7256,41 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         if hasattr(self, "_deployables") and self._deployables:
             endpoints = []
+            # The reservation belongs to the endpoint, which only a new component's deploy can
+            # create. Pass the config to the first component that doesn't exist yet; existing
+            # components are updated in place and later ones join that endpoint.
+            pending_capacity_kwargs = {}
+            if kwargs.get("capacity_reservation_config") is not None:
+                pending_capacity_kwargs["capacity_reservation_config"] = kwargs[
+                    "capacity_reservation_config"
+                ]
+            orchestrator_kwargs = {
+                k: v for k, v in kwargs.items() if k != "capacity_reservation_config"
+            }
             for ic in self._deployables.get("InferenceComponents", []):
-                endpoints.append(self._deploy_for_ic(ic_data=ic, endpoint_name=endpoint_name))
+                # Only look the component up here when a reservation is pending; the result is
+                # passed on so _deploy_for_ic doesn't describe it again.
+                ic_exists = self._does_ic_exist(ic.get("Name")) if pending_capacity_kwargs else None
+                creates_component = bool(pending_capacity_kwargs) and not ic_exists
+                endpoints.append(
+                    self._deploy_for_ic(
+                        ic_data=ic,
+                        endpoint_name=endpoint_name,
+                        ic_exists=ic_exists,
+                        **(pending_capacity_kwargs if creates_component else {}),
+                    )
+                )
+                if creates_component:
+                    pending_capacity_kwargs = {}
+            if pending_capacity_kwargs and not self._deployables.get("CustomOrchestrator"):
+                logger.warning(
+                    "capacity_reservation_config is ignored because every inference component "
+                    "already exists on endpoint %s; capacity is reserved when the endpoint is "
+                    "created.",
+                    endpoint_name,
+                )
+            # The orchestrator gets the config only if no component created the endpoint.
+            orchestrator_kwargs.update(pending_capacity_kwargs)
 
             # Handle custom orchestrator if present
             if self._deployables.get("CustomOrchestrator"):
@@ -7105,7 +7317,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                         "endpoint_type": EndpointType.INFERENCE_COMPONENT_BASED,
                     }
 
-                    deploy_kwargs.update(kwargs)
+                    deploy_kwargs.update(orchestrator_kwargs)
                     endpoints.append(self._deploy(**deploy_kwargs))
                 elif custom_orchestrator["Mode"] == "InferenceComponent":
                     logger.info(
@@ -7120,7 +7332,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                             initial_instance_count=custom_orchestrator_initial_instance_count
                             or initial_instance_count,
                             endpoint_name=endpoint_name,
-                            **kwargs,
+                            **orchestrator_kwargs,
                         )
                     )
 
@@ -7173,6 +7385,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         # component deployment; otherwise the model is placed directly on the
         # production variant.
         is_ic_deploy = isinstance(inference_config, ResourceRequirements)
+        capacity_reservation_shape = _capacity_reservation_config_shape(
+            kwargs.get("capacity_reservation_config")
+        )
 
         # Nova models without IC resources use the direct model-on-variant path.
         # Nova models WITH a ResourceRequirements inference_config fall through to
@@ -7190,6 +7405,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 endpoint_name=endpoint_name,
                 initial_instance_count=initial_instance_count,
                 wait=kwargs.get("wait", True),
+                capacity_reservation_config=capacity_reservation_shape,
                 tags=tags,
                 tracing_config=kwargs.get("tracing_config"),
             )
@@ -7219,6 +7435,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                         model_name=self.built_model.model_name,
                         instance_type=self.instance_type,
                         initial_instance_count=initial_instance_count or 1,
+                        capacity_reservation_config=capacity_reservation_shape,
                     )
                 ],
                 **tags_kwargs,
@@ -7246,6 +7463,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 shadow_variant_name=kwargs.get("shadow_variant_name"),
                 tags=tags,
                 wait=kwargs.get("wait", True),
+                capacity_reservation_config=capacity_reservation_shape,
             )
 
         # Package-backed Nova models with explicit requirements continue through
@@ -7355,6 +7573,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                         {ft: None for ft in self._fallback_instance_types},
                     ),
                 )
+            if capacity_reservation_shape is not None:
+                variant_kwargs["capacity_reservation_config"] = capacity_reservation_shape
             EndpointConfig.create(
                 endpoint_config_name=endpoint_name,
                 production_variants=[
@@ -7380,6 +7600,13 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             )
             endpoint.wait_for_status("InService")
         else:
+            if capacity_reservation_shape is not None:
+                logger.warning(
+                    "capacity_reservation_config is ignored because endpoint %s already "
+                    "exists; the inference component is added to the endpoint's existing "
+                    "capacity.",
+                    endpoint_name,
+                )
             if tracing_config is not None:
                 logger.warning(
                     "tracing_config applies only to a new endpoint's configuration. "
@@ -7930,6 +8157,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         shadow_variant_name: Optional[str] = None,
         tags: Optional[List[Dict[str, Any]]] = None,
         wait: bool = True,
+        capacity_reservation_config: Optional[ProductionVariantCapacityReservationConfig] = None,
     ) -> Endpoint:
         """Deploy a fine-tuned model on a production variant, with no inference components.
 
@@ -7952,6 +8180,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         served with the recipe hosting config that offers it (:meth:`_recipe_fallback_containers`)
         by a copy of the variant's model where that config's container differs
         (:meth:`_create_instance_pool_models`); a shadow ignores them.
+        ``capacity_reservation_config`` is set on the variant this deploys, the production
+        variant of a new endpoint or the shadow variant.
         """
         from sagemaker.core.shapes import ProductionVariant
 
@@ -7979,6 +8209,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     initial_instance_count=initial_instance_count,
                     **self._instance_pool_variant(self.instance_type, overrides),
                 )
+            if capacity_reservation_config is not None:
+                variant["capacity_reservation_config"] = capacity_reservation_config
             EndpointConfig.create(
                 endpoint_config_name=endpoint_name,
                 production_variants=[
@@ -7994,6 +8226,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 endpoint.wait_for_status("InService")
             return endpoint
 
+        if capacity_reservation_config is not None:
+            variant["capacity_reservation_config"] = capacity_reservation_config
         # The checks run before _create_model_based_model, which may create a model.
         return self._add_shadow_variant(
             endpoint_name=endpoint_name,
@@ -8153,6 +8387,9 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                 inference_ami_version=kwargs.get(
                     "inference_ami_version", getattr(self, "inference_ami_version", None)
                 ),
+            ),
+            capacity_reservation_config=_capacity_reservation_config_shape(
+                kwargs.get("capacity_reservation_config")
             ),
         )
         return self._add_shadow_variant(
@@ -8534,6 +8771,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         endpoint_name: str,
         initial_instance_count: int = 1,
         wait: bool = True,
+        capacity_reservation_config: Optional[ProductionVariantCapacityReservationConfig] = None,
         tags: Optional[List[Dict[str, Any]]] = None,
         tracing_config: Optional[Any] = None,
     ) -> Endpoint:
@@ -8581,6 +8819,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
                     variant_name="AllTraffic",
                     model_name=self.built_model.model_name,
                     initial_instance_count=initial_instance_count,
+                    capacity_reservation_config=capacity_reservation_config,
                     **variant,
                 )
             ],
