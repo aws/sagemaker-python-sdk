@@ -440,7 +440,8 @@ def _resolve_or_create_hub(client, account_id, region, override=None):
         HubName=canonical,
         HubDescription=display,
         HubDisplayName=display,
-        HubSearchKeywords=["AiRegistry"],
+        # CreateHub refuses uppercase in a search keyword (pattern [^A-Z]*), so the hint is lowercase.
+        HubSearchKeywords=["airegistry"],
     )
     return canonical
 
