@@ -24,6 +24,8 @@ from __future__ import absolute_import
 import time
 from typing import Optional
 
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators._profiles import regional_model_id
+
 _TEMPERATURE = 0.0
 _MAX_TOKENS = 512
 _MAX_ATTEMPTS = 6
@@ -88,7 +90,8 @@ def invoke(  # pylint: disable=too-many-positional-arguments
 
     Args:
         client: A :func:`make_client` client.
-        model_id: The Bedrock model id.
+        model_id: The Bedrock model id. A ``us.`` id is called through the client region's own
+            inference profile outside the US (:func:`._profiles.regional_model_id`).
         prompt: The user turn.
         system_prompt: An optional system turn.
         temperature: Overrides the deterministic 0.0 default.
@@ -100,6 +103,7 @@ def invoke(  # pylint: disable=too-many-positional-arguments
 
     Raises:
         botocore.exceptions.ClientError: A non-retryable error, or the last retry.
+        _profiles.InferenceProfileError: The client's region cannot call ``model_id``.
     """
     from botocore.exceptions import (
         ClientError,
@@ -107,6 +111,11 @@ def invoke(  # pylint: disable=too-many-positional-arguments
         ConnectionClosedError,
     )
 
+    # A us. model is called through the client's region's own inference profile outside the US
+    # (_profiles); a model that region lists no profile for is refused here, before any call.
+    region = getattr(getattr(client, "meta", None), "region_name", None)
+    if isinstance(region, str):
+        model_id = regional_model_id(model_id, region)
     inference = {"maxTokens": max_tokens or _MAX_TOKENS}
     if not omit_temperature:
         inference["temperature"] = _TEMPERATURE if temperature is None else temperature

@@ -1,0 +1,174 @@
+{
+  "_comment": "Bedrock inference profiles per source region, from aws bedrock list-inference-profiles in each region named, 2026-12-10. Mirrors operators._profiles; a change to one needs the same change to the other.",
+  "us_regions": [
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2"
+  ],
+  "region_profile_geography": {
+    "ap-northeast-1": "jp",
+    "ap-northeast-3": "jp",
+    "ap-south-1": "in",
+    "ap-southeast-2": "au",
+    "eu-central-1": "eu",
+    "eu-north-1": "eu",
+    "eu-west-1": "eu",
+    "eu-west-2": "eu",
+    "eu-west-3": "eu"
+  },
+  "source_regions": {
+    "amazon.nova-2-lite-v1:0": {
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1"
+      ]
+    },
+    "anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "in": [
+        "ap-south-1"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-haiku-5-5": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-opus-4-6-v1": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ]
+    },
+    "anthropic.claude-opus-4-7": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-opus-4-8": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-opus-5": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "in": [
+        "ap-south-1"
+      ]
+    },
+    "anthropic.claude-opus-5-5": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-sonnet-4-6": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "jp": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ]
+    },
+    "anthropic.claude-sonnet-5": {
+      "au": [
+        "ap-southeast-2"
+      ],
+      "eu": [
+        "eu-central-1",
+        "eu-north-1",
+        "eu-west-1",
+        "eu-west-2",
+        "eu-west-3"
+      ],
+      "in": [
+        "ap-south-1"
+      ]
+    }
+  }
+}
