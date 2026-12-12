@@ -3404,6 +3404,14 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             region=self.region,
         )
 
+    def _get_local_session(self):
+        """Keep local model and endpoint operations on the caller's AWS profile."""
+        from sagemaker.core.local.local_session import LocalSession
+
+        if isinstance(self.sagemaker_session, LocalSession):
+            return self.sagemaker_session
+        return LocalSession(boto_session=self.sagemaker_session.boto_session)
+
     def _create_model(self):
         """Create a SageMaker Model instance from the current configuration."""
         if self._optimizing:
@@ -3420,9 +3428,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         self.role_arn = execution_role
 
         if self.mode == Mode.LOCAL_CONTAINER:
-            from sagemaker.core.local.local_session import LocalSession
-
-            local_session = LocalSession()
+            local_session = self._get_local_session()
 
             primary_container = self._prepare_container_def()
             local_session.sagemaker_client.create_model(
@@ -3972,9 +3978,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         endpoint_name = endpoint_name or self.endpoint_name
 
-        from sagemaker.core.local.local_session import LocalSession
-
-        local_session = LocalSession()
+        local_session = self._get_local_session()
         endpoint_exists = False
 
         try:
