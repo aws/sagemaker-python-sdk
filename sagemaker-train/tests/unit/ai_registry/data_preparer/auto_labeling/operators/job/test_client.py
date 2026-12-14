@@ -406,6 +406,46 @@ class TestSubmit:
             )
             assert len(stubbed.calls) == 1 and not rec["reattached"] and rec["job_name"] != "j"
 
+    def test_reattach_reports_a_job_that_failed_on_its_input_instead_of_resubmitting(
+        self, doc, stubbed
+    ):
+        # The service writes "ClientError: " on a failure it does not retry (the request or its input):
+        # the same request would fail the same way, so the earlier job is reported, not billed again.
+        reason = "ClientError: The job failed due to invalid input or configuration."
+        sess = _FakeSession(
+            {"j": {"JobStatus": "Failed", "JobArn": "arn:j", "FailureReason": reason}}
+        )
+        rec = J.submit_labeling_job(
+            doc, region="us-west-2", session=sess, resume_job={"job_name": "j"}
+        )
+        assert stubbed.calls == []
+        assert (rec["job_name"], rec["job_status"], rec["failure_reason"], rec["reattached"]) == (
+            "j",
+            "Failed",
+            reason,
+            True,
+        )
+        # A failure the service may retry, and a stopped job, are still submitted again.
+        for prior in (
+            {
+                "JobStatus": "Failed",
+                "FailureReason": "InternalServerError: A transient error occurred.",
+            },
+            {"JobStatus": "Stopped"},
+        ):
+            stubbed.calls = []
+            sess = _FakeSession({"j": dict(prior, JobArn="arn:j")})
+            rec = J.submit_labeling_job(
+                doc,
+                region="us-west-2",
+                session=sess,
+                resume_job={"job_name": "j"},
+                on_submit=lambda r, s=sess: s.describe.__setitem__(
+                    r["job_name"], {"JobStatus": "Completed", "JobArn": "n"}
+                ),
+            )
+            assert len(stubbed.calls) == 1 and not rec["reattached"] and rec["job_name"] != "j"
+
     def test_sdk_job_errors_become_records_or_reattach_messages(self, doc, stubbed):
         sess = _FakeSession()
         stubbed.errors = [DataPreparerJobFailedError("arn:job/f", failure_reason="from the SDK")]

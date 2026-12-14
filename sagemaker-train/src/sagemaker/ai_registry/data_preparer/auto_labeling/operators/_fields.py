@@ -24,6 +24,7 @@ from __future__ import absolute_import
 from typing import Any, Dict, Iterable, List, Optional
 
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
+from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import TRAINED_VOTE_ROW_FIELDS
 
 # The record golden_review.py apply puts on every row of a reviewed copy of the corpus
 # run's --eval (a person resolved it, or `resolved_by: null`); no score reads that copy as gold.
@@ -81,10 +82,15 @@ VERBALIZED_CONFIDENCE_FIELDS = ("confidence_missing",)
 # mapped confidence_score (the container's RECALIBRATION_FIELDS). Reserved only with that
 # option, so a corpus column of that name passes through every other run.
 RECALIBRATION_FIELDS = ("raw_confidence_score",)
+# TRAINED_VOTE_ROW_FIELDS (from the shapes) are the row fields a Config.TrainedVote job
+# adds: the classifier's vote and probability, which of the jury and the classifier
+# decided the row, the row's fold and the jury's vote share. Reserved only with that
+# option, so a corpus column of that name passes through every other run.
 # Names the job reserves only with an option, and the flag that reserves each (Step 0 warns).
 OPTION_RESERVED_FIELDS = {
     **{f: "--confidence-method verbalized" for f in VERBALIZED_CONFIDENCE_FIELDS},
     **{f: "--confidence-recalibration" for f in RECALIBRATION_FIELDS},
+    **{f: "trained_vote" for f in TRAINED_VOTE_ROW_FIELDS},
 }
 # Above this share of ballots (jury) or rows (one model) with no stated confidence, the
 # submitter warns: a missing stated confidence counts 0 in the row score.
@@ -283,9 +289,13 @@ REVIEW_HIDDEN_FIELDS = (
 )
 
 
-def review_hidden_fields(pred_field: Optional[str] = None) -> List[str]:
-    """``REVIEW_HIDDEN_FIELDS`` plus the task's prediction field, sorted."""
-    return sorted(REVIEW_HIDDEN_FIELDS | ({pred_field} if pred_field else set()))
+def review_hidden_fields(pred_field: Optional[str] = None, trained_vote: bool = False) -> List[str]:
+    """``REVIEW_HIDDEN_FIELDS`` plus the task's prediction field, sorted.
+
+    With ``trained_vote`` (a Config.TrainedVote job), ``TRAINED_VOTE_ROW_FIELDS`` too.
+    """
+    extra = set(TRAINED_VOTE_ROW_FIELDS) if trained_vote else set()
+    return sorted(REVIEW_HIDDEN_FIELDS | extra | ({pred_field} if pred_field else set()))
 
 
 # Names the container's TextFields check still refuses (its SKILL_BLIND_FIELDS) that no

@@ -117,6 +117,7 @@ Inspect: what is in my data, and can this be labeled?
 
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.inputs.inspect
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.inputs.inspect_labeling_data
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.gold_size.check_gold_size
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.task.detect
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.taxonomy.gate
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.taxonomy.parse_label_set

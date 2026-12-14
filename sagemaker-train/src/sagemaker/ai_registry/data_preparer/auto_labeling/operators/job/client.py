@@ -169,6 +169,8 @@ _JOB_RETRY_MARKERS = (
 _SDG_JOB_CATEGORY = "SyntheticDataGeneration"
 _JOB_DONE = "Completed"
 _JOB_DEAD = ("Failed", "Stopped")
+# The prefix the service writes on a FailureReason it does not retry (the request or its input).
+_CLIENT_ERROR_PREFIX = "ClientError: "
 _REATTACH_POLL_S = 60
 _REATTACH_MAX_WAIT_S = 24 * 3600
 _clock = time.monotonic
@@ -469,6 +471,16 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             if job is not None and status == _JOB_DONE:
                 _log.info("reusing the output of SDG job %s submitted by an earlier run", name)
                 return _job_record(job, name, output_s3_uri, reattached=True)
+        if status == "Failed" and str((job or {}).get("FailureReason") or "").startswith(
+            _CLIENT_ERROR_PREFIX
+        ):
+            # The service marks a failure caused by the request or its input "ClientError: " (not retryable).
+            # The same request fails the same way, so report that job instead of billing a copy of it.
+            _log.warning(
+                "SDG job %s from an earlier run failed on its request or input; not submitting it again",
+                name,
+            )
+            return _job_record(job, name, output_s3_uri, reattached=True)
         _log.warning(
             "in-flight SDG job %s from an earlier run is %s; submitting it again",
             name,
