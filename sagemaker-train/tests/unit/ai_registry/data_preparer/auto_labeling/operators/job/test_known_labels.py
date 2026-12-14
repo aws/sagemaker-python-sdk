@@ -1280,3 +1280,30 @@ def test_a_split_with_only_model_labeled_dev_and_val_rows_is_refused(tmp_path, m
     msg = str(e.value)
     assert "no dev or val rows with a person's label" in msg
     assert "12 left out" in msg and "Nothing was uploaded" in msg
+
+
+def test_the_public_fold_fingerprint_is_the_one_the_report_checks(tmp_path):
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import fold_fingerprint
+
+    deliverable = {"dataset_arn": "arn:x", "job_arn": "arn:aws:sagemaker:us-west-2:1:job/j-1"}
+    fold = dict(FOLD, job_summary_sha256=fold_fingerprint(REPORT_SUMMARY, deliverable))
+    root = _report_proj(tmp_path, REPORT_SUMMARY, deliverable=deliverable, fold=fold)
+    assert "The spot-check passed" in _md(root)
+
+
+def test_an_attached_fold_carries_certificate_valid_false_from_the_deliverable(tmp_path):
+    deliverable = {
+        "dataset_arn": "arn:x",
+        "job_arn": "arn:aws:sagemaker:us-west-2:1:job/j-1",
+        "certificate_valid": False,
+    }
+    fold = dict(
+        FOLD, job_summary_sha256=_fields.job_summary_sha256(REPORT_SUMMARY, deliverable["job_arn"])
+    )
+    root = _report_proj(tmp_path, REPORT_SUMMARY, deliverable=deliverable, fold=fold)
+    shown = render._attach_fold_report(dict(REPORT_SUMMARY), root)[render.FOLD_KEY]
+    assert shown["certificate_valid"] is False
+    # without the flag on the deliverable the fold is attached as written
+    deliverable.pop("certificate_valid")
+    root = _report_proj(tmp_path, REPORT_SUMMARY, deliverable=deliverable, fold=fold)
+    assert render._attach_fold_report(dict(REPORT_SUMMARY), root)[render.FOLD_KEY] == fold

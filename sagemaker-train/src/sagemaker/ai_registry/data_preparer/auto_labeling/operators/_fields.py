@@ -473,6 +473,29 @@ def fold_job_id(deliverable: Any) -> Optional[str]:
     return deliverable.get("job_arn") or deliverable.get("job_name") or None
 
 
+def fold_fingerprint(summary: Any, deliverable: Any) -> Optional[str]:
+    """The fingerprint a fold report carries as ``job_summary_sha256`` for this job.
+
+    It is the digest the report compares against a fold: the job's summary and its id
+    (:func:`fold_job_id` of ``deliverable``). Pass it as ``job_summary_sha256`` to
+    :func:`review_window` and compare it with a fold report's ``job_summary_sha256``.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators import fold_fingerprint
+
+        job_sha = fold_fingerprint(labeling_summary, labeled_dataset)
+
+    Args:
+        summary: The ``labeling_summary.json`` document.
+        deliverable: The corpus run's ``labeled_dataset.json`` document.
+
+    Returns:
+        The hex digest, or ``None`` when ``summary`` is not a dict.
+    """
+    return job_summary_sha256(summary, job_id=fold_job_id(deliverable))
+
+
 def _count(summary, key, default=None):
     """``summary[key]`` when it is a count, ``default`` when absent or null, else ``None``."""
     value = summary.get(key)

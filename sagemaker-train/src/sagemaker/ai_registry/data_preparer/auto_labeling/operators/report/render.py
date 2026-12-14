@@ -641,8 +641,10 @@ def _attach_fold_report(cal, project):
     if not isinstance(cal, dict) or not project:
         return cal
     summary = {k: v for k, v in cal.items() if k not in (FOLD_KEY, CERT_INVALID_KEY)}
-    job_id = fold_job_id(_j(os.path.join(project, CORPUS_OUTPUT)))
+    deliverable = _j(os.path.join(project, CORPUS_OUTPUT))
+    job_id = fold_job_id(deliverable)
     want = job_summary_sha256(summary, job_id=job_id)
+    no_cert = isinstance(deliverable, dict) and deliverable.get("certificate_valid") is False
     for rel in FOLD_REPORT_CANDIDATES:
         fold = _j(os.path.join(project, rel))
         if not (isinstance(fold, dict) and isinstance(fold.get("spot_check"), dict)):
@@ -651,7 +653,8 @@ def _attach_fold_report(cal, project):
         if got != want:
             legacy = bool(got) and job_id is not None and got == job_summary_sha256(summary)
             if legacy and (fold.get("certificate_withdrawn") or fold.get("spot_check_failed")):
-                return dict(cal, **{FOLD_KEY: dict(fold, **{FOLD_NAMES_NO_JOB: True})})
+                shown = dict(fold, **{FOLD_NAMES_NO_JOB: True})
+                return dict(cal, **{FOLD_KEY: _carry_certificate_valid(shown, no_cert)})
             if not got:
                 why = "no job summary"
             elif legacy:
@@ -665,8 +668,13 @@ def _attach_fold_report(cal, project):
                 why,
             )
             continue
-        return dict(cal, **{FOLD_KEY: fold})
+        return dict(cal, **{FOLD_KEY: _carry_certificate_valid(fold, no_cert)})
     return cal
+
+
+def _carry_certificate_valid(fold, no_cert):
+    """``fold`` with ``certificate_valid: false`` when labeled_dataset.json says so."""
+    return dict(fold, certificate_valid=False) if no_cert else fold
 
 
 def _load_calibration(project, path=None):

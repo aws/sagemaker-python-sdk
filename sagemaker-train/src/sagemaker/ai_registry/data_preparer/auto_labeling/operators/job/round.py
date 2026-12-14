@@ -883,7 +883,7 @@ def certify_rows(target: float, alpha: float = 0.05) -> int:
 
     Example::
 
-        from sagemaker.ai_registry.data_preparer.auto_labeling import certify_rows
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import certify_rows
 
         if len(gold_rows) < certify_rows(0.95):  # 59
             print("this gold can't certify 0.95 even if every row is right")

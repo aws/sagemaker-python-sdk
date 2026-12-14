@@ -2191,3 +2191,14 @@ def test_run_labeling_round_refuses_a_cap_json_cannot_encode(proj, monkeypatch, 
             max_review_rows=value,
         )
     assert fake.uploads == {}
+
+
+def test_certify_rows_docstring_example_imports():
+    import re
+
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import certify_rows
+
+    doc = certify_rows.__doc__
+    line = re.search(r"^\s*(from \S+ import certify_rows)\s*$", doc, re.M).group(1)
+    assert ".auto_labeling.operators.job import" in line
+    exec(line, {})  # pylint: disable=exec-used

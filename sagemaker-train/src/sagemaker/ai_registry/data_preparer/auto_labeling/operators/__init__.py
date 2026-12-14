@@ -63,6 +63,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators._rowrule import
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (  # noqa: F401
     GOLDEN_REVIEW_FIELD,
+    fold_fingerprint,
 )
 
 CLIENT_READ_EXPORTS = [
@@ -74,6 +75,7 @@ CLIENT_READ_EXPORTS = [
     "print_client_reads",
     "client_read_message",
     "job_tolerance",
+    "fold_fingerprint",
     # constants and exceptions
     "DEFAULT_CORRECT_TOLERANCE",
     "GOLDEN_REVIEW_FIELD",
