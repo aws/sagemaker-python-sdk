@@ -306,6 +306,17 @@ class AgentRFTJob:
         """Full AgentConfig section from JobConfigDocument."""
         return self._parse_config_document().get("AgentConfig")
 
+    @property
+    def max_runtime_in_seconds(self) -> int | None:
+        """Maximum runtime in seconds from ``StoppingCondition`` in the JobConfigDocument.
+
+        When the job was created without a StoppingCondition, the service fills in its
+        default (604800 seconds, 7 days) and returns it here. None only if the described
+        document has no StoppingCondition.
+        """
+        stopping_condition = self._parse_config_document().get("StoppingCondition") or {}
+        return stopping_condition.get("MaxRuntimeInSeconds")
+
     # --- Training metrics ---
 
     @_telemetry_emitter(
