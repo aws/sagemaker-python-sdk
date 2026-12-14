@@ -2105,11 +2105,23 @@ def submit_round(  # pylint: disable=too-many-branches
                     " This run sent known labels and demos. If the job's log says the demos "
                     f"are EvaluationData rows, {OLD_SERVICE_DEMO_HINT}."
                 )
+        # The service words an exit-1 failure generically; the container's own reason is in
+        # the job's report.json when the caller can read it.
+        container_reason = (
+            job_client.container_error_message(
+                job.get("output_s3_uri"), plan.region, job["job_name"]
+            )
+            if job.get("output_s3_uri") and job_client.is_generic_invalid_input(reason)
+            else None
+        )
+        where = (
+            f"The job's own report gives the reason: {container_reason}"
+            if container_reason
+            else "Read the job's CloudWatch log for the container's message"
+        )
         raise DataPreparerOperatorError(
             f"SDG labeling job {job['job_name']} ended {job['job_status']}: "
-            f"{reason}. Read the job's "
-            "CloudWatch log for the container's message; the run spent nothing beyond the "
-            f"job. {rerun}" + hint
+            f"{reason}. {where}; the run spent nothing beyond the job. {rerun}" + hint
         )
     return SubmittedRound(job=job)
 

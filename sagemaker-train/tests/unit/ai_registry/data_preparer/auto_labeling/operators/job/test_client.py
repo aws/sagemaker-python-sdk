@@ -19,6 +19,7 @@ from __future__ import absolute_import
 
 import io
 import json
+import logging
 import os
 
 import pytest
@@ -64,6 +65,17 @@ class _FakeS3:
         with open(local, "wb") as f:
             f.write(self.objects[uri])
         self.downloads.append(uri)
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys):  # noqa: N803
+        self.listed = getattr(self, "listed", []) + [(Bucket, Prefix)]
+        if getattr(self, "list_error", None):
+            raise self.list_error
+        head = f"s3://{Bucket}/"
+        return {
+            "Contents": [
+                {"Key": u[len(head) :]} for u in sorted(self.objects) if u.startswith(head + Prefix)
+            ][:MaxKeys]
+        }
 
     def put_object(self, Bucket, Key, Body):  # noqa: N803
         self.objects[f"s3://{Bucket}/{Key}"] = Body
@@ -325,7 +337,7 @@ class TestSubmit:
                 doc, region="us-west-2", session=_FakeSession(), submit_max_wait_s=0
             )
 
-    def test_refusals(self, doc, stubbed):
+    def test_refusals(self, doc, stubbed, monkeypatch):
         stubbed.errors = [ValueError("ValidationException: bad role")]
         with pytest.raises(ValueError, match="bad role"):  # not a classified refusal: raised as is
             J.submit_labeling_job(doc, region="us-west-2", session=_FakeSession())
@@ -350,8 +362,24 @@ class TestSubmit:
         ):
             J.submit_labeling_job(doc, region="us-west-2", session=_FakeSession())
         stubbed.errors = [ValueError("Job failed due to invalid input or configuration")]
+        monkeypatch.setattr(_s3, "s3_client", lambda region: _FakeS3())  # no report.json
         with pytest.raises(J.JobWaitError, match="CloudWatch log"):
             J.submit_labeling_job(doc, region="us-west-2", session=_FakeSession())
+
+    def test_generic_failure_names_the_container_reason(self, doc, stubbed, monkeypatch):
+        reason = (
+            "Labeling input error: spec.md has no Label Set; a classification spec must list "
+            "its labels under a '### Label Set' heading"
+        )
+        report = json.dumps({"status": "FAILED", "error_message": reason}).encode()
+        s3 = _FakeS3({"s3://bkt/al/proj/run/corpus/jobs-x/report.json": report})
+        monkeypatch.setattr(_s3, "s3_client", lambda region: s3)
+        stubbed.errors = [ValueError(GENERIC)]
+        with pytest.raises(J.JobWaitError) as ei:
+            J.submit_labeling_job(doc, region="us-west-2", session=_FakeSession())
+        text = str(ei.value)
+        assert "no Label Set" in text and "own report gives the reason" in text
+        assert "CloudWatch" not in text
 
     def test_schema_rejection_is_the_halt(self, doc, stubbed):
         inner = ValueError("DatasetOptions: Extra inputs are not permitted")
@@ -881,3 +909,104 @@ class TestReadersAcceptEitherSpelling:
             pass
         if seen:
             assert seen[0]["output_s3_uri"] == "s3://b/out/"
+
+
+GENERIC = (
+    "ClientError: The job failed due to invalid input or configuration. Verify your "
+    "request parameters and input data."
+)
+OUT = "s3://bkt/al/proj/run/corpus/output/"
+REPORT = "s3://bkt/al/proj/run/corpus/jobs-x/report.json"
+
+
+def _report(message, **extra):
+    return json.dumps(dict({"status": "FAILED", "error_message": message}, **extra)).encode()
+
+
+class TestContainerErrorMessage:
+    def _read(self, monkeypatch, s3, uri=OUT, job="jobs-x"):
+        monkeypatch.setattr(_s3, "s3_client", lambda region: s3)
+        return J.container_error_message(uri, "us-west-2", job)
+
+    def test_reads_the_message_from_the_job_report(self, monkeypatch):
+        s3 = _FakeS3({REPORT: _report("Labeling input error: spec.md has no Label Set")})
+        assert self._read(monkeypatch, s3) == "Labeling input error: spec.md has no Label Set"
+
+    def test_report_directly_under_the_prefix(self, monkeypatch):
+        s3 = _FakeS3({"s3://bkt/p/o/report.json": _report("bad row 3")})
+        assert self._read(monkeypatch, s3, "s3://bkt/p/o/") == "bad row 3"
+
+    def test_cleans_and_bounds_the_message(self, monkeypatch):
+        s3 = _FakeS3({REPORT: _report("a\x1b[31mb\nc\x00" + "z" * 1000)})
+        out = self._read(monkeypatch, s3)
+        assert len(out) <= 400
+        assert all(ch.isprintable() for ch in out)
+        assert out.startswith("a [31mb c ")
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"not json",
+            b"[1, 2]",
+            b'{"status": "FAILED"}',
+            json.dumps({"error_message": ["x"]}).encode(),
+            json.dumps({"error_message": {"a": 1}}).encode(),
+            json.dumps({"error_message": 7}).encode(),
+            _report("   "),
+            _report("See service logs for details"),
+            b"{" + b" " * (1024 * 1024 + 1),
+        ],
+    )
+    def test_unusable_report_gives_none(self, monkeypatch, body):
+        assert self._read(monkeypatch, _FakeS3({REPORT: body})) is None
+
+    def test_missing_report_and_s3_errors_give_none(self, monkeypatch, caplog):
+        assert self._read(monkeypatch, _FakeS3()) is None
+        denied = _FakeS3({REPORT: _report("x")})
+        denied.list_error = PermissionError("AccessDenied for s3://bkt/al in 123456789012")
+        with caplog.at_level(logging.DEBUG):
+            assert self._read(monkeypatch, denied) is None
+        assert "bkt" not in caplog.text and "123456789012" not in caplog.text
+        assert J.container_error_message("not-a-uri", "r") is None
+
+    def test_several_reports_pick_the_job_or_none(self, monkeypatch):
+        other = "s3://bkt/al/proj/run/corpus/jobs-y/report.json"
+        s3 = _FakeS3({REPORT: _report("mine"), other: _report("theirs")})
+        assert self._read(monkeypatch, s3) == "mine"
+        assert self._read(monkeypatch, s3, job=None) is None
+
+    def test_classify_keeps_the_hint_without_a_location(self):
+        err = J.classify_submit_error(ValueError(GENERIC), job_name="j")
+        assert isinstance(err, J.JobWaitError) and "CloudWatch log" in str(err)
+
+    def test_output_prefix_with_one_report_and_no_job_name_in_key(self, monkeypatch):
+        key = "s3://bkt/al/proj/run/corpus/output/report.json"
+        s3 = _FakeS3({key: _report("only one")})
+        assert self._read(monkeypatch, s3, "s3://bkt/al/proj/run/corpus/output/") == "only one"
+        assert self._read(monkeypatch, s3, "s3://bkt/al/proj/run/corpus/output") == "only one"
+        assert self._read(monkeypatch, s3, job=None) == "only one"
+
+    def test_report_listed_under_overlapping_prefixes_counts_once(self, monkeypatch):
+        key = "s3://bkt/al/proj/run/corpus/output/jobs-x/report.json"
+        s3 = _FakeS3({key: _report("once")})
+        assert self._read(monkeypatch, s3, job="other") == "once"
+        assert len(s3.listed) == 2
+        assert self._read(monkeypatch, s3, job="jobs-x") == "once"
+
+    def test_two_reports_with_the_job_name_in_only_one_pick_that_one(self, monkeypatch):
+        s3 = _FakeS3(
+            {
+                "s3://bkt/al/proj/run/corpus/output/jobs-x/report.json": _report("mine"),
+                "s3://bkt/al/proj/run/corpus/jobs-y/report.json": _report("theirs"),
+            }
+        )
+        assert self._read(monkeypatch, s3) == "mine"
+
+    def test_two_different_reports_without_the_job_name_give_none(self, monkeypatch):
+        s3 = _FakeS3(
+            {
+                "s3://bkt/al/proj/run/corpus/output/jobs-a/report.json": _report("a"),
+                "s3://bkt/al/proj/run/corpus/jobs-b/report.json": _report("b"),
+            }
+        )
+        assert self._read(monkeypatch, s3, job="jobs-x") is None

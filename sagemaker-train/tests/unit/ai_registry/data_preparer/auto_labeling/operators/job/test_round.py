@@ -1120,6 +1120,30 @@ def test_submit_other_errors_propagate(proj, monkeypatch):
         R.submit_round(plan)
 
 
+@pytest.mark.parametrize(
+    "reason,expect",
+    [
+        ("Labeling input error: no Label Set", r"own report gives the reason: Labeling input"),
+        (None, r"Read the job's CloudWatch log for the container's message"),
+    ],
+)
+def test_generic_failed_job_reads_the_report(proj, monkeypatch, reason, expect):
+    _Fake(job_status="Failed").install(monkeypatch)
+    generic = "ClientError: The job failed due to invalid input or configuration."
+    plan = R.prepare_round(**proj.dev_kw())
+    real = J.submit_labeling_job
+    monkeypatch.setattr(
+        J, "submit_labeling_job", lambda doc, **kw: dict(real(doc, **kw), failure_reason=generic)
+    )
+    seen = []
+    monkeypatch.setattr(
+        J, "container_error_message", lambda uri, region, name=None: seen.append(uri) or reason
+    )
+    with pytest.raises(DataPreparerOperatorError, match=expect):
+        R.submit_round(plan, **_shim(plan))
+    assert len(seen) == 1
+
+
 def test_failed_job_and_oversized_spec(proj, monkeypatch):
     _Fake(job_status="Failed").install(monkeypatch)
     plan = R.prepare_round(**proj.dev_kw())
