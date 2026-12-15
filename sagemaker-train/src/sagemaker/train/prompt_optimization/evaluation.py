@@ -284,6 +284,11 @@ class GenAIEvaluationJob:
     def _client(self, service, endpoint_url=None):
         import boto3  # lazy
 
+        if service == "sagemaker":
+            from sagemaker.core.utils.utils import SageMakerClient
+
+            kwargs = {"endpoint_url": endpoint_url} if endpoint_url else {}
+            return SageMakerClient(region_name=self.region, **kwargs).sagemaker_client
         if endpoint_url:
             return boto3.client(service, region_name=self.region, endpoint_url=endpoint_url)
         return boto3.client(service, region_name=self.region)

@@ -18,6 +18,7 @@ from pandas import DataFrame, Series, read_csv
 from pandas.io.common import infer_compression
 from sagemaker.core.common_utils import pop_out_unused_kwarg
 from sagemaker.core.shapes import FeatureValue, TtlDuration
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.utils.utils import Unassigned
 from sagemaker.mlops.feature_store import FeatureGroup as CoreFeatureGroup, FeatureGroup
 from sagemaker.core.helper.session_helper import Session
@@ -365,7 +366,7 @@ def get_session_from_role(region: str, assume_role: str = None) -> Session:
 
     return Session(
         boto_session=boto_session,
-        sagemaker_client=boto_session.client("sagemaker"),
+        sagemaker_client=SageMakerClient(session=boto_session).sagemaker_client,
         sagemaker_runtime_client=boto_session.client("sagemaker-runtime"),
         sagemaker_featurestore_runtime_client=boto_session.client("sagemaker-featurestore-runtime"),
     )

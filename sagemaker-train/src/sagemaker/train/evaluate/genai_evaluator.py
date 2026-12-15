@@ -51,6 +51,7 @@ from .constants import (
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.core.telemetry.constants import Feature
 from sagemaker.core.helper.pipeline_variable import PipelineVariable, StrPipeVar
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.workflow.pipeline_capture import capture_create_job_request
 from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_by_pipeline
 from sagemaker.train.common_utils.preview import _warn_preview
@@ -222,6 +223,8 @@ def _client(
         kwargs["region_name"] = region
     if endpoint_url:
         kwargs["endpoint_url"] = endpoint_url
+    if service == "sagemaker":
+        return SageMakerClient(session=boto_session, **kwargs).sagemaker_client
     if boto_session is not None:
         return boto_session.client(service, **kwargs)
     import boto3
@@ -1048,7 +1051,7 @@ class GenAIEvaluator(BaseModel):
                 or os.environ.get("AWS_REGION", "us-west-2")
             )
             boto_session = boto3.Session(region_name=region)
-            sm_client = boto_session.client("sagemaker")
+            sm_client = SageMakerClient(session=boto_session).sagemaker_client
             return Session(boto_session=boto_session, sagemaker_client=sm_client)
         return v
 

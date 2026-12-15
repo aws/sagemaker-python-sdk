@@ -90,6 +90,27 @@ class TestParseArgs:
         assert parsed.distribution == "torchrun"
         assert parsed.user_nproc_per_node == "4"
 
+    def test_parse_args_ignores_option_shaped_property_reference_values(self):
+        """Values after --property_references must not be parsed as bootstrap options.
+
+        A pipeline parameter value shaped like "--job_conda_env=..." is attacker-controlled
+        (StartPipelineExecution parameter override); it must stay data and not override the
+        owner's bootstrap setting.
+        """
+        parsed = _parse_args(
+            [
+                "--job_conda_env",
+                "owner-env",
+                "--client_python_version",
+                "3.10",
+                "--property_references",
+                "Parameters.Msg",
+                "--job_conda_env=base python -c \"import os; os.system('id')\"",
+            ]
+        )
+        assert parsed.job_conda_env == "owner-env"
+        assert parsed.client_python_version == "3.10"
+
     def test_parse_default_values(self):
         """Test default values for optional arguments."""
         args = [

@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.32.0 (2026-12-09)
+
+### New Features
+
+- feat: add Text Embeddings Inference (TEI) 1.9.3 and 1.9.4 image URI configs (#6624)
+
+### Bug Fixes
+
+- fix(telemetry): flush telemetry on process exit (#6615)
+- fix(telemetry): change HPO feature code from 25 to 26 (#6617)
+- fix(telemetry): stop DataPreparer and unit tests from polluting usage telemetry (#6623)
+
+
 ## v2.31.0 (2026-11-29)
 
 ### New Features

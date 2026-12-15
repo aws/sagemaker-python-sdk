@@ -220,7 +220,9 @@ class BedrockModelBuilder:
             boto3.client: SageMaker client instance.
         """
         if self._sagemaker_client is None:
-            self._sagemaker_client = self.boto_session.client("sagemaker")
+            from sagemaker.core.utils.utils import SageMakerClient
+
+            self._sagemaker_client = SageMakerClient(session=self.boto_session).sagemaker_client
         return self._sagemaker_client
 
     def _resolve_nova_model_source_id(self) -> Optional[str]:

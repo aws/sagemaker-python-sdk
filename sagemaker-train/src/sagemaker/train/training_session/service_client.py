@@ -28,7 +28,6 @@ import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from sagemaker.train.training_session._endpoints import (
@@ -390,15 +389,13 @@ class ServiceClient:
         """
         # Imported here, not at module scope: this is the expensive import in
         # the package, and only these lookups need it.
-        from sagemaker.core.user_agent import get_user_agent_extra_suffix
+        from sagemaker.core.utils.utils import SageMakerClient
 
         if not endpoint_url:
             return self._sagemaker_session.sagemaker_client
-        return self._sagemaker_session.boto_session.client(
-            "sagemaker",
-            endpoint_url=endpoint_url,
-            config=Config(user_agent_extra=get_user_agent_extra_suffix()),
-        )
+        return SageMakerClient(
+            session=self._sagemaker_session.boto_session, endpoint_url=endpoint_url
+        ).sagemaker_client
 
     def _get_hub_client(self) -> Any:
         """Return the client used for SageMaker Public Hub lookups.

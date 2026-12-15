@@ -22,6 +22,7 @@ from sagemaker.core.helper.iam_role_resolver import (
     verify_evaluation_caller_permissions,
 )
 from sagemaker.core.resources import ModelPackageGroup, ModelPackage
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.shapes import Tag, VpcConfig
 from sagemaker.core.training.configs import Compute, HyperPodCompute
 from sagemaker.core.utils.utils import Unassigned, serialize
@@ -405,7 +406,7 @@ class BaseEvaluator(BaseModel):
                     # Create/override session if it's None or scoped to wrong region
                     if session is None or session.boto_session.region_name != arn_region:
                         boto_session = boto3.Session(region_name=arn_region)
-                        sm_client = boto_session.client("sagemaker")
+                        sm_client = SageMakerClient(session=boto_session).sagemaker_client
                         session = Session(boto_session=boto_session, sagemaker_client=sm_client)
 
             # Resolve model information
@@ -465,7 +466,7 @@ class BaseEvaluator(BaseModel):
             )
 
             boto_session = boto3.Session(region_name=region)
-            sm_client = boto_session.client("sagemaker")
+            sm_client = SageMakerClient(session=boto_session).sagemaker_client
             return Session(boto_session=boto_session, sagemaker_client=sm_client)
         return v
 

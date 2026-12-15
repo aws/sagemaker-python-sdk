@@ -797,7 +797,8 @@ def test_pipeline_run_is_active_reads_its_executions():
 
     orch = PipelineOrchestrator(mode="pipeline", pipeline_endpoint_url="https://beta.example")
     client = mock.MagicMock()
-    with mock.patch("boto3.client", return_value=client) as make:
+    with mock.patch("sagemaker.core.utils.utils.SageMakerClient") as make:
+        make.return_value.sagemaker_client = client
         client.list_pipeline_executions.return_value = {
             "PipelineExecutionSummaries": [{"PipelineExecutionStatus": "Stopped"}]
         }

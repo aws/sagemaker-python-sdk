@@ -31,6 +31,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators._run_log import
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import register
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.dt_handoff import (
     DT_VIEW_SUFFIX,
+    _job_input_dataset_arns,
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.register import (
     _not_found,
@@ -98,12 +99,8 @@ def _version_key(arn):
 
 def _job_first_input(sm, job_arn):
     """The first ``InputDataConfig`` DatasetArn of the DT job ``job_arn``, or ``None``."""
-    resp = sm.describe_job(JobName=job_arn.rsplit("/", 1)[-1], JobCategory="DataTransformation")
-    doc = resp.get("JobConfigDocument") or {}
-    if isinstance(doc, str):
-        doc = json.loads(doc or "{}")
-    inputs = doc.get("InputDataConfig") or resp.get("InputDataConfig") or []
-    return (inputs[0] or {}).get("DatasetArn") if inputs else None
+    input_arns = _job_input_dataset_arns(sm, job_arn)
+    return input_arns[0] if input_arns else None
 
 
 def _view_versions(arn):

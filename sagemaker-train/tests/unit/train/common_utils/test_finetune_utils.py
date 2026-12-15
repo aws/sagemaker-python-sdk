@@ -45,11 +45,11 @@ from sagemaker.train.configs import InputData
 
 class TestFinetuneUtils:
 
-    @patch("sagemaker.train.common_utils.finetune_utils.boto3.client")
+    @patch("sagemaker.train.common_utils.finetune_utils.SageMakerClient")
     @patch("sagemaker.train.common_utils.finetune_utils.Session")
     def test__get_beta_session(self, mock_session, mock_boto_client):
         mock_client = Mock()
-        mock_boto_client.return_value = mock_client
+        mock_boto_client.return_value.sagemaker_client = mock_client
         mock_sagemaker_session = Mock()
         mock_session.return_value = mock_sagemaker_session
 
