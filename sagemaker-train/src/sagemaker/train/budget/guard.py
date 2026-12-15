@@ -11,6 +11,8 @@ import logging
 import threading
 from typing import Callable
 
+from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from .exceptions import BudgetExceededError
 from .logger import TERMINAL
 from .usage import SessionMeter, UsageSnapshot
@@ -95,6 +97,12 @@ class BudgetGuard:
         """True while the background thread is polling."""
         return self._thread is not None and self._thread.is_alive()
 
+    @property
+    def _sagemaker_session(self):
+        """The service client's SageMaker session, for telemetry."""
+        return getattr(self.service_client, "_sagemaker_session", None)
+
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="BudgetGuard.start")
     def start(self) -> None:
         """Start polling on a background thread; a no-op if already running."""
         if self.running:

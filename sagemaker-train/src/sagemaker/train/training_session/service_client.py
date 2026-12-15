@@ -38,6 +38,8 @@ from sagemaker.train.training_session._endpoints import (
 if TYPE_CHECKING:
     from sagemaker.core.helper.session_helper import Session
 from sagemaker.train.training_session.exceptions import ArtifactDeletionError
+from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.train.training_session._utils import (
     DEFAULT_LATEST_SCAN_LIMIT,
     DEFAULT_LIST_MODEL_PACKAGES_LIMIT,
@@ -438,6 +440,9 @@ class ServiceClient:
             self._s3_client = self._sagemaker_session.boto_session.client("s3")
         return self._s3_client
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.estimate_cost"
+    )
     def estimate_cost(self, base_model: str, **kwargs: Any) -> Any:
         """Estimate a training session before creating it.
 
@@ -591,6 +596,9 @@ class ServiceClient:
             )
         return None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.create_lora_training_client"
+    )
     def create_lora_training_client(
         self,
         base_model: str,
@@ -735,6 +743,10 @@ class ServiceClient:
         """
         return await asyncio.to_thread(self.create_lora_training_client, base_model, **kwargs)
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="ServiceClient.create_training_client_from_state",
+    )
     def create_training_client_from_state(
         self,
         model_package_arn: str,
@@ -774,6 +786,10 @@ class ServiceClient:
             **kwargs,
         )
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="ServiceClient.create_training_client_from_state_with_optimizer",
+    )
     def create_training_client_from_state_with_optimizer(
         self, model_package_arn: str, **kwargs: Any
     ) -> TrainingClient:
@@ -829,6 +845,9 @@ class ServiceClient:
             raise
         return tc
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.create_sampling_client"
+    )
     def create_sampling_client(
         self,
         *,

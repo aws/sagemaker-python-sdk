@@ -20,7 +20,7 @@ import logging
 from typing import Optional
 
 from sagemaker.core.resources import Job
-from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.core.telemetry.constants import Feature
 
 from sagemaker.train.common_utils.log_streamer import (
@@ -117,6 +117,14 @@ class AgentRFTJob:
         self._job.refresh()
         self._cached_config = None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="AgentRFTJob.wait",
+        telemetry_params=[
+            ("max_budget_usd", TelemetryParamType.KWARG_EXISTS),
+            ("max_billed_tokens", TelemetryParamType.KWARG_EXISTS),
+        ],
+    )
     def wait(
         self,
         poll: Optional[int] = None,
