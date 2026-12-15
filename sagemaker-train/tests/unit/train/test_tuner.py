@@ -34,6 +34,8 @@ from sagemaker.core.parameter import (
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.workflow.parameters import ParameterString
 from sagemaker.core.shapes import (
+    DetailedObservabilityConfig,
+    HostMetrics,
     CheckpointConfig,
     HyperParameterTuningJobWarmStartConfig,
     Channel,
@@ -74,6 +76,7 @@ def _create_mock_model_trainer(with_internal_channels=False, with_spot_training=
     trainer.stopping_condition = MagicMock()
     trainer.stopping_condition.max_runtime_in_seconds = 3600
     trainer.input_data_config = None
+    trainer._detailed_observability_config = None
 
     if with_internal_channels:
         trainer.input_data_config = [
@@ -551,6 +554,79 @@ class TestHyperparameterTunerValidation:
                 ["key1", "key2"],
                 require_same_keys=True,
             )
+
+    def test_tune_with_detailed_observability_config_raises_error(self):
+        """Test tune rejects a ModelTrainer that sets a detailed observability configuration."""
+        model_trainer = _create_mock_model_trainer()
+        model_trainer._detailed_observability_config = DetailedObservabilityConfig(
+            host_metrics=HostMetrics(metric_level="BASIC")
+        )
+        tuner = HyperparameterTuner(
+            model_trainer=model_trainer,
+            objective_metric_name="accuracy",
+            hyperparameter_ranges=_create_hyperparameter_ranges(),
+        )
+
+        with patch.object(tuner, "_train_with_model_trainer") as mock_train:
+            with pytest.raises(
+                ValueError, match="does not support 'detailed_observability_config'"
+            ):
+                tuner.tune()
+        mock_train.assert_not_called()
+
+    def test_tune_with_detailed_observability_config_in_dict_raises_error(self):
+        """Test tune rejects a detailed observability configuration on any dict ModelTrainer."""
+        model_trainer = _create_mock_model_trainer()
+        model_trainer._detailed_observability_config = DetailedObservabilityConfig(
+            host_metrics=HostMetrics(metric_level="BASIC")
+        )
+        tuner = HyperparameterTuner.create(
+            model_trainer_dict={
+                "trainer1": _create_mock_model_trainer(),
+                "trainer2": model_trainer,
+            },
+            objective_metric_name_dict={"trainer1": "accuracy", "trainer2": "accuracy"},
+            hyperparameter_ranges_dict={
+                "trainer1": _create_hyperparameter_ranges(),
+                "trainer2": _create_hyperparameter_ranges(),
+            },
+        )
+
+        with patch.object(tuner, "_train_with_model_trainer_dict") as mock_train:
+            with pytest.raises(
+                ValueError, match="does not support 'detailed_observability_config'"
+            ):
+                tuner.tune()
+        mock_train.assert_not_called()
+
+    def test_tune_with_empty_detailed_observability_config_raises_error(self):
+        """Test tune rejects an empty detailed observability configuration too."""
+        model_trainer = _create_mock_model_trainer()
+        model_trainer._detailed_observability_config = DetailedObservabilityConfig()
+        tuner = HyperparameterTuner(
+            model_trainer=model_trainer,
+            objective_metric_name="accuracy",
+            hyperparameter_ranges=_create_hyperparameter_ranges(),
+        )
+
+        with patch.object(tuner, "_train_with_model_trainer") as mock_train:
+            with pytest.raises(
+                ValueError, match="does not support 'detailed_observability_config'"
+            ):
+                tuner.tune()
+        mock_train.assert_not_called()
+
+    def test_tune_without_detailed_observability_config_starts_tuning(self):
+        """Test tune proceeds when the ModelTrainer sets no detailed observability configuration."""
+        tuner = HyperparameterTuner(
+            model_trainer=_create_mock_model_trainer(),
+            objective_metric_name="accuracy",
+            hyperparameter_ranges=_create_hyperparameter_ranges(),
+        )
+
+        with patch.object(tuner, "_train_with_model_trainer") as mock_train:
+            tuner.tune(wait=False)
+        mock_train.assert_called_once()
 
 
 class TestHyperparameterTunerStaticMethods:

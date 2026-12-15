@@ -66,6 +66,9 @@ from sagemaker.train.configs import (
     TensorBoardOutputConfig,
     InfraCheckConfig,
     SessionChainingConfig,
+    DetailedObservabilityConfig,
+    DcgmMetrics,
+    HostMetrics,
     InputData,
     Networking,
     TrainingImageConfig,
@@ -1193,6 +1196,150 @@ def test_remote_debug_config(mock_training_job, modules_session):
         assert (
             mock_training_job.create.call_args.kwargs["remote_debug_config"] == remote_debug_config
         )
+
+
+DETAILED_OBSERVABILITY_CONFIG = DetailedObservabilityConfig(
+    dcgm_metrics=DcgmMetrics(metric_level="BASIC"),
+    host_metrics=HostMetrics(metric_level="BASIC"),
+)
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config(mock_training_job, modules_session):
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    assert model_trainer._detailed_observability_config == DETAILED_OBSERVABILITY_CONFIG
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert (
+            mock_training_job.create.call_args.kwargs["detailed_observability_config"]
+            == DETAILED_OBSERVABILITY_CONFIG
+        )
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_not_set(mock_training_job, modules_session):
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    )
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert "detailed_observability_config" not in mock_training_job.create.call_args.kwargs
+
+
+def test_detailed_observability_config_boto3_request(model_trainer):
+    """The boto3 payload (used by TrainingQueue and Pipelines) carries the configuration."""
+    model_trainer.with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    args = model_trainer._create_training_job_args(boto3=True)
+
+    assert args["DetailedObservabilityConfig"] == {
+        "DcgmMetrics": {"MetricLevel": "BASIC"},
+        "HostMetrics": {"MetricLevel": "BASIC"},
+    }
+
+
+def test_detailed_observability_config_empty_boto3_request(model_trainer):
+    model_trainer.with_detailed_observability_config(DetailedObservabilityConfig())
+
+    args = model_trainer._create_training_job_args(boto3=True)
+
+    assert args["DetailedObservabilityConfig"] == {}
+
+
+@patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
+@patch("sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config")
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_telemetry(
+    mock_training_job, mock_resolve_config, mock_send_telemetry, modules_session
+):
+    mock_resolve_config.return_value = False
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+    mock_send_telemetry.assert_called_once()
+    extra = mock_send_telemetry.call_args.args[5]
+    assert "&x-hasDetailedObservabilityConfig=true" in extra
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_from_recipe(mock_training_job, modules_session):
+    modules_session.upload_data.return_value = "s3://dummy-bucket/dummy-prefix/recipe.yaml"
+    recipe_data = {
+        "run": {
+            "name": "dummy-model",
+            "model_type": "llm_finetuning_aws",
+        },
+        "trainer": {"num_nodes": "12"},
+        "training_config": {"model_save_name": "xyz"},
+    }
+    with NamedTemporaryFile(suffix=".yaml", delete=False) as recipe:
+        with open(recipe.name, "w") as file:
+            yaml.dump(recipe_data, file)
+
+        model_trainer = ModelTrainer.from_recipe(
+            training_recipe=recipe.name,
+            role=DEFAULT_ROLE,
+            sagemaker_session=modules_session,
+            compute=DEFAULT_COMPUTE_CONFIG,
+            training_image=DEFAULT_IMAGE,
+        ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert (
+            mock_training_job.create.call_args.kwargs["detailed_observability_config"]
+            == DETAILED_OBSERVABILITY_CONFIG
+        )
+
+        os.unlink(recipe.name)
+
+
+@pytest.mark.parametrize("train_kwargs", [{}, {"dry_run": True}], ids=["train", "dry-run"])
+@pytest.mark.parametrize(
+    "detailed_observability_config",
+    [DETAILED_OBSERVABILITY_CONFIG, DetailedObservabilityConfig()],
+    ids=["metric-groups", "empty"],
+)
+@patch("sagemaker.train.local.local_container.check_for_studio", return_value=False)
+@patch("sagemaker.train.model_trainer._LocalContainer.train", autospec=True)
+def test_detailed_observability_config_local_mode_raises(
+    mock_train, mock_check_for_studio, detailed_observability_config, train_kwargs, tmp_path
+):
+    trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        training_mode=Mode.LOCAL_CONTAINER,
+        compute=DEFAULT_COMPUTE_CONFIG,
+        local_container_root=str(tmp_path),
+    ).with_detailed_observability_config(detailed_observability_config)
+
+    with pytest.raises(
+        ValueError, match="Local mode training does not support 'detailed_observability_config'"
+    ):
+        trainer.train(**train_kwargs)
+
+    mock_train.assert_not_called()
 
 
 @patch("sagemaker.train.model_trainer.name_from_base")

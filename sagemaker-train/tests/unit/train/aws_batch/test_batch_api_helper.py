@@ -157,6 +157,24 @@ class TestSubmitServiceJob:
         parsed = json.loads(payload_str)
         assert parsed["TrainingJobName"] == TRAINING_JOB_PAYLOAD["TrainingJobName"]
 
+    @patch("sagemaker.train.aws_batch.batch_api_helper.get_batch_boto_client")
+    def test_submit_service_job_payload_keeps_detailed_observability_config(self, mock_get_client):
+        """Test that DetailedObservabilityConfig reaches the service request payload unchanged"""
+        mock_client = Mock()
+        mock_client.submit_service_job.return_value = SUBMIT_SERVICE_JOB_RESP
+        mock_get_client.return_value = mock_client
+        detailed_observability_config = {"HostMetrics": {"MetricLevel": "BASIC"}}
+
+        _submit_service_job(
+            {**TRAINING_JOB_PAYLOAD, "DetailedObservabilityConfig": detailed_observability_config},
+            JOB_NAME,
+            JOB_QUEUE,
+        )
+
+        call_kwargs = mock_client.submit_service_job.call_args[1]
+        parsed = json.loads(call_kwargs["serviceRequestPayload"])
+        assert parsed["DetailedObservabilityConfig"] == detailed_observability_config
+
 
 class TestDescribeServiceJob:
     """Tests for describe_service_job function"""
