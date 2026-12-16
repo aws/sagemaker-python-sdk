@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.33.0 (2026-12-16)
+
+### New Features
+
+- feature: add DetailedObservabilityConfig to ModelTrainer (#6651)
+
+### Bug Fixes
+
+- fix(train): validate symlinks stay within source root when staging to S3 (#6570)
+- fix(ai_registry): record lineage on promoted human-corrected versions (#6644)
+- fix(auto-labeling): Read a Label Set written as plain bullets (#6636)
+- fix: prevent remote function bootstrap arg injection via pipeline parameters (#6611)
+
+
 ## v1.32.0 (2026-12-09)
 
 ### New Features
