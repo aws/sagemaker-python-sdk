@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.33.0 (2026-12-16)
+
+### Bug Fixes
+
+- fix(jumpstart): clear error for hub models with no image (#6631)
+
+
 ## v1.32.0 (2026-12-09)
 
 ### Bug Fixes

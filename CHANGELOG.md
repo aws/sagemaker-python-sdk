@@ -1,5 +1,22 @@
 # Changelog
 
+## v3.33.0 (2026-12-16)
+
+### New Features
+
+- feature: add DetailedObservabilityConfig to ModelTrainer (#6651)
+- change: update platform telemetry to support sandbox (#6645)
+
+### Bug Fixes
+
+- fix(train): validate symlinks stay within source root when staging to S3 (#6570)
+- fix(jumpstart): clear error for hub models with no image (#6631)
+- fix(ai_registry): record lineage on promoted human-corrected versions (#6644)
+- fix(auto-labeling): Read a Label Set written as plain bullets (#6636)
+- fix: prevent remote function bootstrap arg injection via pipeline parameters (#6611)
+- fix(telemetry): tag all SDK SageMaker calls with the PySDK user agent (#6635)
+
+
 ## v3.32.0 (2026-12-09)
 
 ### New Features

@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.33.0 (2026-12-16)
+
+### New Features
+
+- feature: add DetailedObservabilityConfig shapes for training jobs; raise the boto3 minimum to 1.45.0 (#6651)
+- change: update platform telemetry to support sandbox (#6645)
+
+### Bug Fixes
+
+- fix(jumpstart): clear error for hub models with no image (#6631)
+- fix: prevent remote function bootstrap arg injection via pipeline parameters (#6611)
+- fix(telemetry): tag all SDK SageMaker calls with the PySDK user agent (#6635)
+
+
 ## v2.32.0 (2026-12-09)
 
 ### New Features

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.33.0 (2026-12-16)
+
+### Changes
+
+- Version bump for dependency alignment with the 3.33.0 release (no functional changes).
+
+
 ## v1.32.0 (2026-12-09)
 
 ### Changes
