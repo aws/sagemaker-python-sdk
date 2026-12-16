@@ -20,11 +20,12 @@ carries ``GenerationConfig.DatasetOptions`` with a ``labeling.*`` ``Type``.
       ``DatasetJobConfig(dataset_options=...)``.
     * :mod:`~sagemaker.ai_registry.data_preparer.auto_labeling.summary` — the
       reader for a finished job's ``labeling_summary.json``.
-    * :mod:`~sagemaker.ai_registry.data_preparer.auto_labeling.operators` — the
-      client-side operators of a labeling project, re-exported here by name.
+    * :mod:`~sagemaker.ai_registry.data_preparer.auto_labeling.api` — the
+      supported typed job submission, reattachment, polling, and result facade.
 
 Every name here is also re-exported from ``sagemaker.ai_registry``, which is the
-stable import path for callers.
+stable import path for callers. The legacy ``operators`` exports remain available
+for backward compatibility, but new consumers should use the public facade.
 """
 
 from __future__ import absolute_import
@@ -50,6 +51,12 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (  # noqa: 
 from sagemaker.ai_registry.data_preparer.auto_labeling.summary import (  # noqa: F401
     LabelingSummary,
 )
+from sagemaker.ai_registry.data_preparer.auto_labeling.api import (  # noqa: F401
+    LabelingJob,
+    LabelingResult,
+    LabelingUsage,
+    submit_labeling,
+)
 
 __all__ = [
     "LabelingOptions",
@@ -69,6 +76,10 @@ __all__ = [
     "Optimizer",
     "Review",
     "LabelingSummary",
+    "LabelingJob",
+    "LabelingResult",
+    "LabelingUsage",
+    "submit_labeling",
 ]
 
 
