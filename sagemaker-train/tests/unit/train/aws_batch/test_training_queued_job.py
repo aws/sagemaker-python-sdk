@@ -17,7 +17,18 @@ import time
 import asyncio
 from unittest.mock import Mock, patch
 
-from sagemaker.train.aws_batch.training_queued_job import TrainingQueuedJob
+from sagemaker.core.resources import TrainingJob
+from sagemaker.core.shapes import (
+    AlgorithmSpecification,
+    DetailedObservabilityConfig,
+    HostMetrics,
+    OutputDataConfig,
+    ResourceConfig,
+)
+from sagemaker.train.aws_batch.training_queued_job import (
+    TrainingQueuedJob,
+    _construct_model_trainer_from_training_job_name,
+)
 from sagemaker.train.aws_batch.exception import NoTrainingJob, MissingRequiredArgument
 from .conftest import (
     JOB_NAME,
@@ -33,6 +44,13 @@ from .conftest import (
     DESCRIBE_SERVICE_JOB_RESP_FAILED,
     DESCRIBE_SERVICE_JOB_RESP_PENDING,
     SCHEDULING_PRIORITY,
+    TRAINING_JOB_NAME,
+    EXECUTION_ROLE,
+    TRAINING_IMAGE,
+    INSTANCE_TYPE,
+    INSTANCE_COUNT,
+    VOLUME_SIZE_IN_GB,
+    S3_OUTPUT_PATH,
 )
 
 
@@ -298,3 +316,62 @@ class TestTrainingQueuedJobTrainingJobCreated:
         """Test _training_job_created returns False for PENDING status"""
         queued_job = TrainingQueuedJob(JOB_ARN, JOB_NAME)
         assert queued_job._training_job_created(JOB_STATUS_PENDING) is False
+
+
+def _training_job(**kwargs):
+    return TrainingJob(
+        training_job_name=TRAINING_JOB_NAME,
+        role_arn=EXECUTION_ROLE,
+        algorithm_specification=AlgorithmSpecification(
+            training_image=TRAINING_IMAGE, training_input_mode="File"
+        ),
+        resource_config=ResourceConfig(
+            instance_type=INSTANCE_TYPE,
+            instance_count=INSTANCE_COUNT,
+            volume_size_in_gb=VOLUME_SIZE_IN_GB,
+        ),
+        output_data_config=OutputDataConfig(s3_output_path=S3_OUTPUT_PATH),
+        **kwargs,
+    )
+
+
+class TestConstructModelTrainerFromTrainingJobName:
+    """Tests for _construct_model_trainer_from_training_job_name function"""
+
+    @patch("sagemaker.train.defaults.resolve_and_validate_role", return_value=EXECUTION_ROLE)
+    @patch("sagemaker.train.aws_batch.training_queued_job.TrainingJob")
+    def test_construct_model_trainer_with_detailed_observability_config(
+        self, mock_training_job, mock_resolve_role
+    ):
+        """Test the ModelTrainer keeps the training job's DetailedObservabilityConfig"""
+        config = DetailedObservabilityConfig(host_metrics=HostMetrics(metric_level="BASIC"))
+        mock_training_job.get.return_value = _training_job(detailed_observability_config=config)
+
+        model_trainer = _construct_model_trainer_from_training_job_name(TRAINING_JOB_NAME)
+
+        assert model_trainer._detailed_observability_config == config
+
+    @patch("sagemaker.train.defaults.resolve_and_validate_role", return_value=EXECUTION_ROLE)
+    @patch("sagemaker.train.aws_batch.training_queued_job.TrainingJob")
+    def test_construct_model_trainer_with_empty_detailed_observability_config(
+        self, mock_training_job, mock_resolve_role
+    ):
+        """Test the ModelTrainer keeps an empty DetailedObservabilityConfig"""
+        config = DetailedObservabilityConfig()
+        mock_training_job.get.return_value = _training_job(detailed_observability_config=config)
+
+        model_trainer = _construct_model_trainer_from_training_job_name(TRAINING_JOB_NAME)
+
+        assert model_trainer._detailed_observability_config == config
+
+    @patch("sagemaker.train.defaults.resolve_and_validate_role", return_value=EXECUTION_ROLE)
+    @patch("sagemaker.train.aws_batch.training_queued_job.TrainingJob")
+    def test_construct_model_trainer_without_detailed_observability_config(
+        self, mock_training_job, mock_resolve_role
+    ):
+        """Test the ModelTrainer has no DetailedObservabilityConfig when the job has none"""
+        mock_training_job.get.return_value = _training_job()
+
+        model_trainer = _construct_model_trainer_from_training_job_name(TRAINING_JOB_NAME)
+
+        assert model_trainer._detailed_observability_config is None

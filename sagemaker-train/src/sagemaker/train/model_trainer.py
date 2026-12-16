@@ -33,7 +33,11 @@ from sagemaker.core import shapes
 from sagemaker.core.shapes import AlgorithmSpecification, ModelPackageConfig
 from sagemaker.core.utils.utils import serialize
 from sagemaker.core.apiutils._boto_functions import to_pascal_case
-from sagemaker.core.common_utils import name_from_base
+from sagemaker.core.common_utils import (
+    name_from_base,
+    _validate_source_directory,
+    _validate_symlinks_within_root,
+)
 
 from dataclasses import dataclass
 
@@ -72,6 +76,7 @@ from sagemaker.train.configs import (
     InfraCheckConfig,
     RemoteDebugConfig,
     SessionChainingConfig,
+    DetailedObservabilityConfig,
     InputData,
     MetricDefinition,
 )
@@ -330,6 +335,9 @@ class ModelTrainer(BaseModel):
     _infra_check_config: Optional[InfraCheckConfig] = PrivateAttr(default=None)
     _session_chaining_config: Optional[SessionChainingConfig] = PrivateAttr(default=None)
     _remote_debug_config: Optional[RemoteDebugConfig] = PrivateAttr(default=None)
+    _detailed_observability_config: Optional[DetailedObservabilityConfig] = PrivateAttr(
+        default=None
+    )
     _metric_definitions: Optional[List[MetricDefinition]] = PrivateAttr(default=None)
 
     _is_nova_recipe: Optional[bool] = PrivateAttr(default=None)
@@ -840,6 +848,14 @@ class ModelTrainer(BaseModel):
             # If source code is provided, create a channel for the source code
             # The source code will be mounted at /opt/ml/input/data/code in the container
             if self.source_code.source_dir:
+                if self.training_mode != Mode.LOCAL_CONTAINER:
+                    # The source directory is staged to S3 for the code channel by
+                    # copying/archiving it, which follows nested symlinks. Validate the
+                    # directory before staging so a nested symlink pointing outside it
+                    # does not pull in unrelated content from elsewhere on the file
+                    # system. S3 and .tar.gz inputs are unaffected.
+                    _validate_source_directory(self.source_code.source_dir)
+                    _validate_symlinks_within_root(self.source_code.source_dir, "source_dir")
                 source_code_channel = self.create_input_data_channel(
                     channel_name=SM_CODE,
                     data_source=self.source_code.source_dir,
@@ -944,6 +960,9 @@ class ModelTrainer(BaseModel):
         if self.model_package_config:
             training_request["model_package_config"] = self.model_package_config
 
+        if self._detailed_observability_config is not None:
+            training_request["detailed_observability_config"] = self._detailed_observability_config
+
         if boto3 or isinstance(self.sagemaker_session, PipelineSession):
             # Keep training_job_name in the request. The TrainingStep strips it via
             # trim_request_dict, which drops it by default but preserves the base_job_name
@@ -972,6 +991,7 @@ class ModelTrainer(BaseModel):
             ("distributed", TelemetryParamType.ATTR_EXISTS),
             ("source_code", TelemetryParamType.ATTR_EXISTS),
             ("checkpoint_config", TelemetryParamType.ATTR_EXISTS),
+            ("_detailed_observability_config", TelemetryParamType.ATTR_EXISTS),
         ],
     )
     @runnable_by_pipeline
@@ -1015,6 +1035,16 @@ class ModelTrainer(BaseModel):
                 ``latest_local_training_result``). ``None`` for a ``dry_run`` and a
                 ``PipelineSession`` capture (the step runs the job later).
         """
+        # Checked before the request is built, so that dry_run reports it and nothing is staged.
+        if (
+            self.training_mode == Mode.LOCAL_CONTAINER
+            and self._detailed_observability_config is not None
+        ):
+            raise ValueError(
+                "Local mode training does not support 'detailed_observability_config'. "
+                "Remove with_detailed_observability_config() to train in local mode."
+            )
+
         training_request = self._create_training_job_args(input_data_config=input_data_config)
 
         job_name = training_request.get("training_job_name")
@@ -2114,6 +2144,36 @@ class ModelTrainer(BaseModel):
         self._remote_debug_config = remote_debug_config or RemoteDebugConfig(
             enable_remote_debug=True
         )
+        return self
+
+    def with_detailed_observability_config(
+        self, detailed_observability_config: DetailedObservabilityConfig
+    ) -> "ModelTrainer":  # noqa: D412
+        """Set the detailed observability configuration for the training job.
+
+        Example:
+
+        .. code:: python
+
+            from sagemaker.train import ModelTrainer
+            from sagemaker.core.training.configs import DetailedObservabilityConfig, HostMetrics
+
+            detailed_observability_config = DetailedObservabilityConfig(
+                host_metrics=HostMetrics(metric_level="BASIC")
+            )
+
+            model_trainer = ModelTrainer(
+                ...
+            ).with_detailed_observability_config(detailed_observability_config)
+
+        Args:
+            detailed_observability_config (DetailedObservabilityConfig):
+                The detailed observability configuration for the training job. A metric group
+                that it doesn't specify is disabled. See
+                :class:`~sagemaker.core.shapes.DetailedObservabilityConfig` for the metric
+                groups and their levels.
+        """
+        self._detailed_observability_config = detailed_observability_config
         return self
 
     def with_checkpoint_config(
