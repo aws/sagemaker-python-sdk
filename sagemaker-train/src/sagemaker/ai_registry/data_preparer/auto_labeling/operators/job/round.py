@@ -2987,6 +2987,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
     run_id: Optional[str] = None,
     confirm_no_seed: bool = False,
     selected_val_accuracy: Optional[float] = None,
+    eval_data: Optional[str] = None,
     **options: Any,
 ) -> RoundResult:
     """Label the corpus with the shipped spec, certified on the frozen test split (Step 7).
@@ -3024,6 +3025,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
         run_id: Names the run; the same id re-attaches.
         confirm_no_seed: The cold-start opt-out: label with no accuracy promise.
         selected_val_accuracy: The val score that selected the spec, for the review flag.
+        eval_data: The gold to certify on, when it is not ``splits/test.jsonl`` (image
+            projects pass the gold file, which the job cross-fits).
         **options: :func:`prepare_round`'s other keyword arguments.
 
     Returns:
@@ -3035,7 +3038,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
 
     spec = spec or os.path.join(project_dir, "labeling_spec.md")
     test_path = os.path.join(project_dir, "splits", "test.jsonl")
-    eval_data = test_path if os.path.isfile(test_path) else None
+    if eval_data is None:
+        eval_data = test_path if os.path.isfile(test_path) else None
     if not os.path.isfile(os.path.join(project_dir, "splits", "dev.jsonl")):
         demos_per_class = 0  # no seed: nothing to draw demos from
     if target is not None and review_dataset_name is None:

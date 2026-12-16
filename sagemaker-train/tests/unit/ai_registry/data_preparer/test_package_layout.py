@@ -123,6 +123,7 @@ OPERATOR_MODULES = [
     "job._round_parts",
     "job._run_context",
     "job._scratch",
+    "job.auto_label",
     "job.client",
     "job.dt_handoff",
     "job.hub_project",
@@ -275,7 +276,7 @@ class TestOperatorExports:
         assert len(set(ops.__all__)) == len(ops.__all__)
         operators = [n for n in ops.__all__ if inspect.isfunction(getattr(ops, n))]
         assert (
-            40 <= len(operators) <= 110
+            40 <= len(operators) <= 120
         ), "an export list a customer can read, not a catalogue of 337"
 
     def test_the_primitive_re_exports_them_lazily(self):

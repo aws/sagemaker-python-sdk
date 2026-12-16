@@ -28,6 +28,9 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round impor
     round_summary,
     RoundRefused,
 )
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.auto_label import (  # noqa: F401
+    auto_label,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (  # noqa: F401
     build_labeling_request,
     spec_score_scale,
@@ -91,6 +94,7 @@ __all__ = [
     "scratch_entries",
     "tune_labeling_spec",
     "label_corpus",
+    "auto_label",
     "prepare_round",
     "submit_round",
     "read_round",
