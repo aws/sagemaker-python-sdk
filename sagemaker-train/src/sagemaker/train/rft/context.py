@@ -11,6 +11,8 @@ from typing import Any
 
 _rollout_metadata: ContextVar[dict[str, Any] | None] = ContextVar("rollout_metadata", default=None)
 _inference_params: ContextVar[dict[str, Any] | None] = ContextVar("inference_params", default=None)
+# Started by ``get_inference_proxy()`` on first use and closed by ``clear_rollout_context()``.
+_inference_proxy: ContextVar[Any] = ContextVar("inference_proxy", default=None)
 
 
 def set_rollout_context(
@@ -44,6 +46,7 @@ def set_rollout_context(
                 clear_rollout_context()
             return result
     """
+    clear_rollout_context()
     _rollout_metadata.set(metadata)
     _inference_params.set(inference_params)
 
@@ -85,6 +88,13 @@ def get_inference_params() -> dict[str, Any] | None:
 
 
 def clear_rollout_context() -> None:
-    """Clear rollout metadata and inference params from context."""
+    """Clear rollout metadata and inference params from context.
+
+    Also closes the inference proxy if ``get_inference_proxy()`` started one.
+    """
     _rollout_metadata.set(None)
     _inference_params.set(None)
+    proxy = _inference_proxy.get()
+    if proxy is not None:
+        _inference_proxy.set(None)
+        proxy.close()
