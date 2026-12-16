@@ -53,6 +53,12 @@ from pydantic import Field
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
 from sagemaker.ai_registry.data_preparer._operator_result import OperatorResult
+from sagemaker.ai_registry.data_preparer.auto_labeling.refinement import (
+    RefinementEvidence,
+    RefinementReport,
+    ValidationOutcome,
+    validate_refinement_report,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._rows import report_client_read
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._run_context import run_context
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
@@ -2449,6 +2455,8 @@ class RoundFindings(OperatorResult):
     failures: List[Dict[str, Any]] = Field(default_factory=list)
     confusion_pairs: List[Any] = Field(default_factory=list)
     classes_below_gate: List[str] = Field(default_factory=list)
+    validation_counts: Dict[str, int] = Field(default_factory=dict)
+    report_validation: Optional[ValidationOutcome] = None
     decision: str
     decision_reason: str
     gate: float
@@ -2490,7 +2498,14 @@ def _val_rows_per_class(val_path, label_field):
 
 
 def route_refinement(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-    val_accuracy, breakdown, confusion_pairs, val_counts, gate, previous_val_accuracy, iteration
+    val_accuracy,
+    breakdown,
+    confusion_pairs,
+    val_counts,
+    gate,
+    previous_val_accuracy,
+    iteration,
+    report_validation=None,
 ):
     """refinement-routing.md's decision for one round: ``(decision, reason)``.
 
@@ -2498,8 +2513,13 @@ def route_refinement(  # pylint: disable=too-many-arguments,too-many-positional-
     average: never refine); then accept when val is at the gate and no class is below
     it; refine when a class is below the gate and the confused classes hold at least
     ``CONFUSED_VAL_ROWS_TO_REFINE`` val rows between them; surface it when they do not;
-    stop when a refined spec did not improve val.
+    stop when a refined spec did not improve val. When a report-validation outcome is
+    supplied, invalid evidence always surfaces rather than driving refinement.
     """
+    if report_validation is not None and not report_validation.valid:
+        return "surface", "refinement evidence is invalid or incomplete: " + "; ".join(
+            report_validation.diagnostics
+        )
     n_classes = max(1, len(val_counts))
     total = sum(val_counts.values())
     if total / n_classes < VAL_ROWS_PER_CLASS_FLOOR:
@@ -2649,13 +2669,35 @@ class RefinementRounds:
         val_counts = _val_rows_per_class(
             os.path.join(self.project_dir, "splits", "val.jsonl"), self.data.label_field
         )
-        decision, reason = route_refinement(
-            val.accuracy, val.breakdown, val.confusion_pairs, val_counts, self.gate, previous, n
+        refinement_report = RefinementReport(
+            held_out_rows=val.summary.get("held_out_rows"),
+            held_out_accuracy=val.accuracy,
+            breakdown=val.breakdown,
+            confusion_pairs=val.confusion_pairs,
         )
-        below = sorted(
-            c
-            for c, v in (val.breakdown or {}).items()
-            if isinstance(v, (int, float)) and v < self.gate
+        report_validation = validate_refinement_report(
+            refinement_report,
+            validation_counts=RefinementEvidence(counts_by_class=val_counts),
+            known_labels=self.data.labels,
+        )
+        decision, reason = route_refinement(
+            val.accuracy,
+            val.breakdown,
+            val.confusion_pairs,
+            report_validation.counts_by_class,
+            self.gate,
+            previous,
+            n,
+            report_validation,
+        )
+        below = (
+            sorted(
+                c
+                for c, v in (val.breakdown or {}).items()
+                if isinstance(v, (int, float)) and v < self.gate
+            )
+            if report_validation.valid
+            else []
         )
         findings = RoundFindings(
             iteration=n,
@@ -2669,6 +2711,8 @@ class RefinementRounds:
             failures=failures,
             confusion_pairs=list(val.confusion_pairs),
             classes_below_gate=below,
+            validation_counts=report_validation.counts_by_class,
+            report_validation=report_validation,
             decision=decision,
             decision_reason=reason,
             gate=self.gate,
