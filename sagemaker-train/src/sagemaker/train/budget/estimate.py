@@ -310,7 +310,7 @@ def estimate_from_pilot(
     service_client=None,
     **project_kwargs,
 ) -> PilotEstimate:
-    """Mode C: run a few steps of the real loop, then project the full run from the billed tokens.
+    """Run a few steps of the real loop, then project the full run from the billed tokens.
 
     ``target``, ``steps_done`` and ``service_client`` are as for ``project_cost``. ``max_tokens`` with
     ``rollouts_per_step`` (prompts x rollouts per prompt, per step) adds the maximum: measured prefill, every
@@ -546,7 +546,7 @@ def estimate_sft_cost(
     price_per_1m: dict | None = None,
     pricing_client=None,
 ) -> SftCostEstimate:
-    """Mode B: tokenize an SFT dataset with the model's tokenizer and price epochs x tokens.
+    """Tokenize an SFT dataset with the model's tokenizer and price epochs x tokens.
 
     ``dataset`` is any iterable of dicts with ``prompt``/``completion`` or ``messages`` (a HuggingFace
     ``datasets.Dataset`` works as-is). The tokenizer is resolved the way the SDK does it
