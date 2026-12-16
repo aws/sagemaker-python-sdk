@@ -151,6 +151,8 @@ class JumpStartInstancePoolsTest(unittest.TestCase):
             )
         self.builder.model_name = "qwen3-06b"
         self.builder.built_model = Mock(model_name="qwen3-06b")
+        # As build() leaves it: JumpStart's image, not the caller's.
+        self.builder.image_uri, self.builder._is_custom_image_uri = self.LMI, False
         self.builder.model_server = None
         self.builder.mode = Mode.SAGEMAKER_ENDPOINT
         self.builder.inference_component_name = None
@@ -174,7 +176,7 @@ class JumpStartInstancePoolsTest(unittest.TestCase):
             ModelBuilder, "_resolve_model_source_id", return_value=None
         ), patch.object(ModelBuilder, "_is_jumpstart_model_id", return_value=True), patch(
             "sagemaker.core.jumpstart.factory.utils.get_init_kwargs",
-            side_effect=lambda **init: self.init_kwargs[init["instance_type"]],
+            side_effect=self._get_init_kwargs,
         ) as get_init_kwargs, patch.object(
             ModelBuilder, "_deploy", autospec=True, side_effect=ModelBuilder._deploy
         ) as deploy, patch.object(
@@ -194,6 +196,13 @@ class JumpStartInstancePoolsTest(unittest.TestCase):
             )
         (variant,) = session.endpoint_from_production_variants.call_args[1]["production_variants"]
         return variant, model_create
+
+    def _get_init_kwargs(self, instance_type, image_uri=None, **init):
+        """JumpStart's init kwargs for ``instance_type``; a given image is kept, as JumpStart does."""
+        init_kwargs = self.init_kwargs[instance_type]
+        if image_uri:
+            init_kwargs.image_uri = image_uri
+        return init_kwargs
 
     def test_pools_reach_the_endpoint_config_without_an_instance_type(self):
         # Callers feature-detect the attribute; deploy() resets an earlier deployment's names.
@@ -265,6 +274,24 @@ class JumpStartInstancePoolsTest(unittest.TestCase):
         model_create.assert_not_called()
         self.calls["get_init_kwargs"].assert_not_called()
         self.assertEqual(self.builder.instance_pool_model_names, {})
+
+    def test_a_fallback_without_an_image_raises_before_creating_a_model(self):
+        self.init_kwargs["ml.g7.12xlarge"] = Mock(image_uri=None, env={}, config_name="lmi")
+        with self.assertRaisesRegex(ValueError, "fallback instance type 'ml.g7.12xlarge'"):
+            # ml.g5.12xlarge, which needs a model of its own, comes first.
+            self._deploy(fallback_instance_types=("ml.g5.12xlarge", "ml.g7.12xlarge"))
+        self.assertEqual(list(self.models.models), ["qwen3-06b"])
+
+    def test_a_caller_image_serves_a_fallback_without_an_image(self):
+        self.builder.image_uri, self.builder._is_custom_image_uri = "my-image", True
+        self.models.models["qwen3-06b"].primary_container.image = "my-image"
+        self.init_kwargs["ml.g7.12xlarge"] = Mock(image_uri=None, env=dict(self.G5_ENV))
+        variant, model_create = self._deploy(fallback_instance_types=["ml.g7.12xlarge"])
+        lookups = self.calls["get_init_kwargs"].call_args_list
+        self.assertEqual([c[1]["image_uri"] for c in lookups], ["my-image", "my-image"])
+        (create,) = (c[1] for c in model_create.call_args_list)
+        self.assertEqual(create["primary_container"].image, "my-image")
+        self.assertEqual(variant["ModelName"], "qwen3-06b")
 
 
 class FineTunedInstancePoolsTest(unittest.TestCase):

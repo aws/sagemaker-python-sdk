@@ -16772,6 +16772,10 @@
         "ModelPackageConfig":{
           "shape":"ModelPackageConfig",
           "documentation":"<p> The configuration for the model package. </p>"
+        },
+        "DetailedObservabilityConfig":{
+          "shape":"DetailedObservabilityConfig",
+          "documentation":"<p>The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.</p>"
         }
       }
     },
@@ -17632,6 +17636,25 @@
         }
       },
       "documentation":"<p> Specifies a dataset source for a channel. </p>"
+    },
+    "DcgmMetricLevel":{
+      "type":"string",
+      "enum":[
+        "DISABLED",
+        "BASIC",
+        "ADVANCED"
+      ]
+    },
+    "DcgmMetrics":{
+      "type":"structure",
+      "required":["MetricLevel"],
+      "members":{
+        "MetricLevel":{
+          "shape":"DcgmMetricLevel",
+          "documentation":"<p>The level of NVIDIA GPU metrics to collect.</p>"
+        }
+      },
+      "documentation":"<p>The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.</p>"
     },
     "DebugHookConfig":{
       "type":"structure",
@@ -24046,6 +24069,10 @@
         "OutputModelPackageArn":{
           "shape":"ModelPackageArn",
           "documentation":"<p> The Amazon Resource Name (ARN) of the output model package containing model weights or checkpoints. </p>"
+        },
+        "DetailedObservabilityConfig":{
+          "shape":"DetailedObservabilityConfig",
+          "documentation":"<p>The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.</p>"
         }
       }
     },
@@ -24652,6 +24679,28 @@
         "Completed",
         "Failed"
       ]
+    },
+    "DetailedObservabilityConfig":{
+      "type":"structure",
+      "members":{
+        "DcgmMetrics":{
+          "shape":"DcgmMetrics",
+          "documentation":"<p>The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.</p>"
+        },
+        "HostMetrics":{
+          "shape":"HostMetrics",
+          "documentation":"<p>The configuration for host metrics, such as CPU, memory, and disk I/O.</p>"
+        },
+        "NcclMetrics":{
+          "shape":"NcclMetrics",
+          "documentation":"<p>The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.</p>"
+        },
+        "NetworkMetrics":{
+          "shape":"NetworkMetrics",
+          "documentation":"<p>The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.</p>"
+        }
+      },
+      "documentation":"<p>The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.</p>"
     },
     "Device":{
       "type":"structure",
@@ -28060,6 +28109,25 @@
       "min":0
     },
     "Horovod":{"type":"boolean"},
+    "HostMetricLevel":{
+      "type":"string",
+      "enum":[
+        "DISABLED",
+        "BASIC",
+        "ADVANCED"
+      ]
+    },
+    "HostMetrics":{
+      "type":"structure",
+      "required":["MetricLevel"],
+      "members":{
+        "MetricLevel":{
+          "shape":"HostMetricLevel",
+          "documentation":"<p>The level of host metrics to collect.</p>"
+        }
+      },
+      "documentation":"<p>The configuration for host metrics, such as CPU, memory, and disk I/O.</p>"
+    },
     "HubAccessConfig":{
       "type":"structure",
       "required":["HubContentArn"],
@@ -40779,6 +40847,24 @@
       "min":0,
       "pattern":"[a-zA-Z0-9\\-]+"
     },
+    "NcclMetricLevel":{
+      "type":"string",
+      "enum":[
+        "DISABLED",
+        "ENABLED"
+      ]
+    },
+    "NcclMetrics":{
+      "type":"structure",
+      "required":["MetricLevel"],
+      "members":{
+        "MetricLevel":{
+          "shape":"NcclMetricLevel",
+          "documentation":"<p>Whether to collect NCCL metrics.</p>"
+        }
+      },
+      "documentation":"<p>The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.</p>"
+    },
     "NeoVpcConfig":{
       "type":"structure",
       "required":[
@@ -40863,6 +40949,24 @@
       "documentation":"<p>Networking options for a job, such as network traffic encryption between containers, whether to allow inbound and outbound network calls to and from containers, and the VPC subnets and security groups to use for VPC-enabled jobs.</p>"
     },
     "NetworkInterfaceId":{"type":"string"},
+    "NetworkMetricLevel":{
+      "type":"string",
+      "enum":[
+        "DISABLED",
+        "ENABLED"
+      ]
+    },
+    "NetworkMetrics":{
+      "type":"structure",
+      "required":["MetricLevel"],
+      "members":{
+        "MetricLevel":{
+          "shape":"NetworkMetricLevel",
+          "documentation":"<p>Whether to collect EFA network metrics.</p>"
+        }
+      },
+      "documentation":"<p>The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.</p>"
+    },
     "NextToken":{
       "type":"string",
       "max":8192,

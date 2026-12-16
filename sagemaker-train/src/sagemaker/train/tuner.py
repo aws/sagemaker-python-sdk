@@ -657,6 +657,8 @@ class HyperparameterTuner(object):
                 ``train()`` method of the associated model_trainer to see what other
                 arguments are needed.
         """
+        self._validate_detailed_observability_config()
+
         if self.model_trainer is not None:
             self._train_with_model_trainer(inputs, job_name, **kwargs)
         else:
@@ -664,6 +666,24 @@ class HyperparameterTuner(object):
 
         if wait:
             self.latest_tuning_job.wait()
+
+    def _validate_detailed_observability_config(self) -> None:
+        """Reject a ModelTrainer that sets any detailed observability configuration.
+
+        Hyperparameter tuning jobs don't support ``DetailedObservabilityConfig``, so without
+        this check the training jobs would run without the metrics the ModelTrainer asked for.
+        """
+        model_trainers = (
+            [self.model_trainer]
+            if self.model_trainer is not None
+            else list(self.model_trainer_dict.values())
+        )
+        for model_trainer in model_trainers:
+            if getattr(model_trainer, "_detailed_observability_config", None) is not None:
+                raise ValueError(
+                    "Hyperparameter tuning does not support 'detailed_observability_config'. "
+                    "Remove with_detailed_observability_config() from the ModelTrainer to tune it."
+                )
 
     def _train_with_model_trainer(self, inputs, job_name):
         """Start tuning for tuner instances that have the ``model_trainer`` field set."""
