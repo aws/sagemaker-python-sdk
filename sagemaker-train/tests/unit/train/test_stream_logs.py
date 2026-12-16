@@ -157,6 +157,7 @@ class TestMultiTurnRLTrainerStreamLogs:
         """MultiTurnRLTrainer.stream_logs raises ValueError if no job exists."""
         trainer = MagicMock(spec=MultiTurnRLTrainer)
         trainer._latest_job = None
+        trainer.sagemaker_session = None
 
         with pytest.raises(ValueError, match="No training job found"):
             MultiTurnRLTrainer.stream_logs(trainer)

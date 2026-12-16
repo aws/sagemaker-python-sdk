@@ -407,6 +407,9 @@ class MultiTurnRLTrainer(BaseTrainer):
             return self._latest_job.output_model_package_arn
         return None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="MultiTurnRLTrainer.stream_logs"
+    )
     def stream_logs(self, poll: int = 5, start_time=None) -> None:
         """Stream CloudWatch logs for the latest MTRL training job.
 

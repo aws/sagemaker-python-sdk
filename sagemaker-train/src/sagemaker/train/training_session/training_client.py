@@ -42,6 +42,8 @@ from sagemaker.train.training_session._utils import (
     _RETRY_CONFIG_CONSEQUENCE,
 )
 from sagemaker.train.training_session._session_handle import _SessionHandle
+from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.train.training_session._submitter import (
     BackgroundSubmitter,
     run_blocking,
@@ -823,6 +825,12 @@ class TrainingClient:
         # Stopped, so a later garbage collection would only repeat the call.
         self._handle.disarm()
 
+    @property
+    def _sagemaker_session(self):
+        """The service client's SageMaker session, for telemetry."""
+        return getattr(self._service_client, "_sagemaker_session", None)
+
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="TrainingClient.run_pilot")
     def run_pilot(self, dataset: Any, **kwargs: Any) -> Any:
         """Sample the planned loop on this session to measure its cost, without training.
 
@@ -843,6 +851,9 @@ class TrainingClient:
 
         return _budget_session.run_session_pilot(self, dataset, **kwargs)
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="TrainingClient.estimate_cost"
+    )
     def estimate_cost(self, **kwargs: Any) -> Any:
         """Estimate this session's training run.
 

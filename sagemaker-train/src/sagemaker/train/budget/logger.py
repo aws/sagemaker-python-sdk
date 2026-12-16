@@ -6,6 +6,8 @@ import logging
 import threading
 from typing import Callable
 
+from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from .estimate import CostEstimate, PilotEstimate, MaxCost
 from .usage import Projection, SessionMeter, UsageSnapshot, project
 
@@ -39,6 +41,7 @@ class SpendLogger:
         if interval_seconds <= 0:
             raise ValueError("interval_seconds must be > 0")
         self.meter = SessionMeter(service_client, training_client, **meter_kwargs)
+        self.service_client = service_client
         self.training_client = training_client
         self.interval_seconds = interval_seconds
         self.planned_steps = planned_steps
@@ -61,10 +64,19 @@ class SpendLogger:
         """True while the background thread is polling."""
         return self._thread is not None and self._thread.is_alive()
 
+    @property
+    def _sagemaker_session(self):
+        """The service client's SageMaker session, for telemetry."""
+        client = self.service_client or getattr(self.training_client, "_service_client", None)
+        return getattr(client, "_sagemaker_session", None)
+
     def start(self) -> None:
         """Start polling on a background thread; a no-op if already running."""
-        if self.running:
-            return
+        if not self.running:
+            self._start_polling()
+
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="SpendLogger.start")
+    def _start_polling(self) -> None:
         self._stop.clear()
         self._thread = threading.Thread(target=self._poll, name="budget.SpendLogger", daemon=True)
         self._thread.start()
