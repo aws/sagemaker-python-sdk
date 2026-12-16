@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.32.0 (2026-12-09)
+
+### New Features
+
+- feat(data_preparer): add DataPreparer.analyze() for GapAnalysis jobs (#6629)
+- feat(train): add budget controls for training sessions and AgentRFT jobs (#6621)
+
+### Bug Fixes
+
+- fix(train): use budget wait defaults in AgentRFTJob.wait (#6626)
+- fix(auto-labeling): record and report the labeling job's Bedrock tokens (#6613)
+- fix(auto-labeling): row estimate, BYOC overlay check, resumable partial review (#6608)
+
+
 ## v1.31.0 (2026-11-29)
 
 ### New Features

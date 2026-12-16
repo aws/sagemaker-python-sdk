@@ -674,5 +674,39 @@ class TestGetServeSettings(unittest.TestCase):
     pass
 
 
+class TestDetectHuggingFaceImageTEIDefaultVersion(unittest.TestCase):
+    """TEI image resolution must pin a known-good default version.
+
+    Regression guard: unpinned retrieval resolves the highest configured huggingface-tei version, and the
+    1.9.x images (CUDA 12.9 / Ubuntu 24.04) fail to start on common GPU hosting instances such as
+    ml.g5.xlarge (CannotStartContainerError). The default must stay on 1.8.2; callers can still pin a newer
+    version explicitly via image_uri.
+    """
+
+    @patch("sagemaker.core.image_uris.retrieve")
+    def test_tei_pins_default_version(self, mock_retrieve):
+        from sagemaker.serve.model_builder_utils import _DEFAULT_TEI_VERSION
+
+        mock_retrieve.return_value = (
+            "246618743249.dkr.ecr.us-west-2.amazonaws.com/"
+            "tei:2.0.1-tei1.8.2-gpu-py310-cu122-ubuntu22.04"
+        )
+        utils = _ModelBuilderUtils()
+        utils.model = "BAAI/bge-base-en-v1.5"
+        utils.model_server = ModelServer.TEI
+        utils.instance_type = "ml.g5.xlarge"
+        utils.region = "us-west-2"
+        utils.env_vars = {}
+
+        utils._detect_huggingface_image()
+
+        mock_retrieve.assert_called_once()
+        _, kwargs = mock_retrieve.call_args
+        self.assertEqual(kwargs.get("framework"), "huggingface-tei")
+        self.assertEqual(kwargs.get("version"), "1.8.2")
+        self.assertEqual(kwargs.get("version"), _DEFAULT_TEI_VERSION)
+        self.assertEqual(utils.framework, Framework.HUGGINGFACE)
+
+
 if __name__ == "__main__":
     unittest.main()

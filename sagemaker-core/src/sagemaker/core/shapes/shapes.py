@@ -10366,6 +10366,77 @@ class ModelPackageConfig(Base):
     source_model_package_arn: Optional[StrPipeVar] = Unassigned()
 
 
+class DcgmMetrics(Base):
+    """
+    DcgmMetrics
+      The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.
+
+    Attributes
+    ----------------------
+    metric_level: The level of NVIDIA GPU metrics to collect.
+    """
+
+    metric_level: StrPipeVar
+
+
+class HostMetrics(Base):
+    """
+    HostMetrics
+      The configuration for host metrics, such as CPU, memory, and disk I/O.
+
+    Attributes
+    ----------------------
+    metric_level: The level of host metrics to collect.
+    """
+
+    metric_level: StrPipeVar
+
+
+class NcclMetrics(Base):
+    """
+    NcclMetrics
+      The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.
+
+    Attributes
+    ----------------------
+    metric_level: Whether to collect NCCL metrics.
+    """
+
+    metric_level: StrPipeVar
+
+
+class NetworkMetrics(Base):
+    """
+    NetworkMetrics
+      The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.
+
+    Attributes
+    ----------------------
+    metric_level: Whether to collect EFA network metrics.
+    """
+
+    metric_level: StrPipeVar
+
+
+class DetailedObservabilityConfig(Base):
+    """
+    DetailedObservabilityConfig
+      The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
+
+    Attributes
+    ----------------------
+    dcgm_metrics: The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.
+    host_metrics: The configuration for host metrics, such as CPU, memory, and disk I/O.
+    nccl_metrics: The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.
+    network_metrics: The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.
+    """
+
+    dcgm_metrics: Optional[DcgmMetrics] = Unassigned()
+    host_metrics: Optional[HostMetrics] = Unassigned()
+    nccl_metrics: Optional[NcclMetrics] = Unassigned()
+    network_metrics: Optional[NetworkMetrics] = Unassigned()
+
+
 class LoraConfig(Base):
     """
     LoraConfig

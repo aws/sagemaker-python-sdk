@@ -66,6 +66,9 @@ from sagemaker.train.configs import (
     TensorBoardOutputConfig,
     InfraCheckConfig,
     SessionChainingConfig,
+    DetailedObservabilityConfig,
+    DcgmMetrics,
+    HostMetrics,
     InputData,
     Networking,
     TrainingImageConfig,
@@ -1193,6 +1196,150 @@ def test_remote_debug_config(mock_training_job, modules_session):
         assert (
             mock_training_job.create.call_args.kwargs["remote_debug_config"] == remote_debug_config
         )
+
+
+DETAILED_OBSERVABILITY_CONFIG = DetailedObservabilityConfig(
+    dcgm_metrics=DcgmMetrics(metric_level="BASIC"),
+    host_metrics=HostMetrics(metric_level="BASIC"),
+)
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config(mock_training_job, modules_session):
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    assert model_trainer._detailed_observability_config == DETAILED_OBSERVABILITY_CONFIG
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert (
+            mock_training_job.create.call_args.kwargs["detailed_observability_config"]
+            == DETAILED_OBSERVABILITY_CONFIG
+        )
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_not_set(mock_training_job, modules_session):
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    )
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert "detailed_observability_config" not in mock_training_job.create.call_args.kwargs
+
+
+def test_detailed_observability_config_boto3_request(model_trainer):
+    """The boto3 payload (used by TrainingQueue and Pipelines) carries the configuration."""
+    model_trainer.with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    args = model_trainer._create_training_job_args(boto3=True)
+
+    assert args["DetailedObservabilityConfig"] == {
+        "DcgmMetrics": {"MetricLevel": "BASIC"},
+        "HostMetrics": {"MetricLevel": "BASIC"},
+    }
+
+
+def test_detailed_observability_config_empty_boto3_request(model_trainer):
+    model_trainer.with_detailed_observability_config(DetailedObservabilityConfig())
+
+    args = model_trainer._create_training_job_args(boto3=True)
+
+    assert args["DetailedObservabilityConfig"] == {}
+
+
+@patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
+@patch("sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config")
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_telemetry(
+    mock_training_job, mock_resolve_config, mock_send_telemetry, modules_session
+):
+    mock_resolve_config.return_value = False
+    model_trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        sagemaker_session=modules_session,
+        role=DEFAULT_ROLE,
+    ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+
+    with patch("sagemaker.train.model_trainer.Session.upload_data") as mock_upload_data:
+        mock_upload_data.return_value = "s3://dummy-bucket/dummy-prefix"
+        model_trainer.train()
+
+    mock_send_telemetry.assert_called_once()
+    extra = mock_send_telemetry.call_args.args[5]
+    assert "&x-hasDetailedObservabilityConfig=true" in extra
+
+
+@patch("sagemaker.train.model_trainer.TrainingJob")
+def test_detailed_observability_config_from_recipe(mock_training_job, modules_session):
+    modules_session.upload_data.return_value = "s3://dummy-bucket/dummy-prefix/recipe.yaml"
+    recipe_data = {
+        "run": {
+            "name": "dummy-model",
+            "model_type": "llm_finetuning_aws",
+        },
+        "trainer": {"num_nodes": "12"},
+        "training_config": {"model_save_name": "xyz"},
+    }
+    with NamedTemporaryFile(suffix=".yaml", delete=False) as recipe:
+        with open(recipe.name, "w") as file:
+            yaml.dump(recipe_data, file)
+
+        model_trainer = ModelTrainer.from_recipe(
+            training_recipe=recipe.name,
+            role=DEFAULT_ROLE,
+            sagemaker_session=modules_session,
+            compute=DEFAULT_COMPUTE_CONFIG,
+            training_image=DEFAULT_IMAGE,
+        ).with_detailed_observability_config(DETAILED_OBSERVABILITY_CONFIG)
+        model_trainer.train()
+
+        mock_training_job.create.assert_called_once()
+        assert (
+            mock_training_job.create.call_args.kwargs["detailed_observability_config"]
+            == DETAILED_OBSERVABILITY_CONFIG
+        )
+
+        os.unlink(recipe.name)
+
+
+@pytest.mark.parametrize("train_kwargs", [{}, {"dry_run": True}], ids=["train", "dry-run"])
+@pytest.mark.parametrize(
+    "detailed_observability_config",
+    [DETAILED_OBSERVABILITY_CONFIG, DetailedObservabilityConfig()],
+    ids=["metric-groups", "empty"],
+)
+@patch("sagemaker.train.local.local_container.check_for_studio", return_value=False)
+@patch("sagemaker.train.model_trainer._LocalContainer.train", autospec=True)
+def test_detailed_observability_config_local_mode_raises(
+    mock_train, mock_check_for_studio, detailed_observability_config, train_kwargs, tmp_path
+):
+    trainer = ModelTrainer(
+        training_image=DEFAULT_IMAGE,
+        training_mode=Mode.LOCAL_CONTAINER,
+        compute=DEFAULT_COMPUTE_CONFIG,
+        local_container_root=str(tmp_path),
+    ).with_detailed_observability_config(detailed_observability_config)
+
+    with pytest.raises(
+        ValueError, match="Local mode training does not support 'detailed_observability_config'"
+    ):
+        trainer.train(**train_kwargs)
+
+    mock_train.assert_not_called()
 
 
 @patch("sagemaker.train.model_trainer.name_from_base")
@@ -2817,3 +2964,86 @@ def test_pipeline_and_interactive_emit_identical_tags(model_trainer):
     pipeline_tags = _pipeline_trainer([TAG])._create_training_job_args()["Tags"]
 
     assert pipeline_tags == _train_wire_tags(model_trainer)
+
+
+def _make_source_dir(root, entry_script="train.py"):
+    """Create a minimal valid source_dir with an entry script."""
+    with open(os.path.join(root, entry_script), "w") as f:
+        f.write("print('hi')\n")
+    return root
+
+
+@patch("sagemaker.train.model_trainer.Session.upload_data")
+@patch("sagemaker.train.model_trainer.Session.default_bucket")
+def test_source_dir_with_in_root_symlink_is_staged(
+    mock_default_bucket, mock_upload_data, modules_session
+):
+    """A source_dir whose nested symlinks resolve inside it is staged normally."""
+    mock_default_bucket.return_value = DEFAULT_BUCKET
+    mock_upload_data.return_value = f"s3://{DEFAULT_BUCKET}/code"
+    with tempfile.TemporaryDirectory() as source_dir:
+        _make_source_dir(source_dir)
+        os.symlink(os.path.join(source_dir, "train.py"), os.path.join(source_dir, "entry_link.py"))
+        trainer = ModelTrainer(
+            training_image=DEFAULT_IMAGE,
+            role=DEFAULT_ROLE,
+            compute=DEFAULT_COMPUTE_CONFIG,
+            stopping_condition=DEFAULT_STOPPING_CONDITION,
+            output_data_config=DEFAULT_OUTPUT_DATA_CONFIG,
+            source_code=SourceCode(source_dir=source_dir, entry_script="train.py"),
+            sagemaker_session=modules_session,
+        )
+        # Should not raise; the code channel is staged.
+        trainer._create_training_job_args(input_data_config=[])
+    assert mock_upload_data.called
+
+
+@patch("sagemaker.train.model_trainer.Session.upload_data")
+@patch("sagemaker.train.model_trainer.Session.default_bucket")
+def test_source_dir_with_out_of_root_symlink_is_rejected(
+    mock_default_bucket, mock_upload_data, modules_session
+):
+    """A source_dir nested symlink resolving outside it is rejected before staging."""
+    mock_default_bucket.return_value = DEFAULT_BUCKET
+    with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as source_dir:
+        _make_source_dir(source_dir)
+        nested = os.path.join(source_dir, "configs")
+        os.mkdir(nested)
+        outside_file = os.path.join(outside_dir, "outside.txt")
+        with open(outside_file, "w") as f:
+            f.write("data\n")
+        os.symlink(outside_file, os.path.join(nested, "linked.cfg"))
+        trainer = ModelTrainer(
+            training_image=DEFAULT_IMAGE,
+            role=DEFAULT_ROLE,
+            compute=DEFAULT_COMPUTE_CONFIG,
+            stopping_condition=DEFAULT_STOPPING_CONDITION,
+            output_data_config=DEFAULT_OUTPUT_DATA_CONFIG,
+            source_code=SourceCode(source_dir=source_dir, entry_script="train.py"),
+            sagemaker_session=modules_session,
+        )
+        with pytest.raises(ValueError, match="resolves outside"):
+            trainer._create_training_job_args(input_data_config=[])
+    mock_upload_data.assert_not_called()
+
+
+@patch("sagemaker.train.model_trainer.Session.upload_data")
+@patch("sagemaker.train.model_trainer.Session.default_bucket")
+def test_data_channel_out_of_root_symlink_is_not_rejected(
+    mock_default_bucket, mock_upload_data, model_trainer
+):
+    """The validation is scoped to source_dir; user data channels keep their symlinks.
+
+    Shared-storage links (e.g. ``data/train.csv -> /mnt/datasets/train.csv``) and local
+    Hugging Face snapshot layouts must still upload, matching #6545's handling.
+    """
+    mock_default_bucket.return_value = DEFAULT_BUCKET
+    mock_upload_data.return_value = f"s3://{DEFAULT_BUCKET}/data"
+    with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as data_dir:
+        shared = os.path.join(outside_dir, "train.csv")
+        with open(shared, "w") as f:
+            f.write("a,b\n1,2\n")
+        os.symlink(shared, os.path.join(data_dir, "train.csv"))
+        channel = model_trainer.create_input_data_channel("train", data_dir)
+    assert channel.channel_name == "train"
+    mock_upload_data.assert_called_once()

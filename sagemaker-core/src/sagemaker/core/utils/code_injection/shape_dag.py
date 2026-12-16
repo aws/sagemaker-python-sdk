@@ -4819,6 +4819,11 @@ SHAPE_DAG = {
             {"name": "ServerlessJobConfig", "shape": "ServerlessJobConfig", "type": "structure"},
             {"name": "MlflowConfig", "shape": "MlflowConfig", "type": "structure"},
             {"name": "ModelPackageConfig", "shape": "ModelPackageConfig", "type": "structure"},
+            {
+                "name": "DetailedObservabilityConfig",
+                "shape": "DetailedObservabilityConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -5184,6 +5189,10 @@ SHAPE_DAG = {
     },
     "DatasetSource": {
         "members": [{"name": "DatasetArn", "shape": "HubDataSetArn", "type": "string"}],
+        "type": "structure",
+    },
+    "DcgmMetrics": {
+        "members": [{"name": "MetricLevel", "shape": "DcgmMetricLevel", "type": "string"}],
         "type": "structure",
     },
     "DebugHookConfig": {
@@ -8082,6 +8091,11 @@ SHAPE_DAG = {
             {"name": "MlflowDetails", "shape": "MlflowDetails", "type": "structure"},
             {"name": "ProgressInfo", "shape": "TrainingProgressInfo", "type": "structure"},
             {"name": "OutputModelPackageArn", "shape": "ModelPackageArn", "type": "string"},
+            {
+                "name": "DetailedObservabilityConfig",
+                "shape": "DetailedObservabilityConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -8316,6 +8330,15 @@ SHAPE_DAG = {
             {"name": "AttachTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "Status", "shape": "VolumeAttachmentStatus", "type": "string"},
             {"name": "DeviceName", "shape": "VolumeDeviceName", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DetailedObservabilityConfig": {
+        "members": [
+            {"name": "DcgmMetrics", "shape": "DcgmMetrics", "type": "structure"},
+            {"name": "HostMetrics", "shape": "HostMetrics", "type": "structure"},
+            {"name": "NcclMetrics", "shape": "NcclMetrics", "type": "structure"},
+            {"name": "NetworkMetrics", "shape": "NetworkMetrics", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -9667,6 +9690,10 @@ SHAPE_DAG = {
         "type": "map",
         "value_shape": "ConfigValue",
         "value_type": "string",
+    },
+    "HostMetrics": {
+        "members": [{"name": "MetricLevel", "shape": "HostMetricLevel", "type": "string"}],
+        "type": "structure",
     },
     "HubAccessConfig": {
         "members": [{"name": "HubContentArn", "shape": "HubContentArn", "type": "string"}],
@@ -15078,6 +15105,10 @@ SHAPE_DAG = {
         "members": [{"name": "ModelCacheSetting", "shape": "ModelCacheSetting", "type": "string"}],
         "type": "structure",
     },
+    "NcclMetrics": {
+        "members": [{"name": "MetricLevel", "shape": "NcclMetricLevel", "type": "string"}],
+        "type": "structure",
+    },
     "NeoVpcConfig": {
         "members": [
             {"name": "SecurityGroupIds", "shape": "NeoVpcSecurityGroupIds", "type": "list"},
@@ -15113,6 +15144,10 @@ SHAPE_DAG = {
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
             {"name": "VpcConfig", "shape": "VpcConfig", "type": "structure"},
         ],
+        "type": "structure",
+    },
+    "NetworkMetrics": {
+        "members": [{"name": "MetricLevel", "shape": "NetworkMetricLevel", "type": "string"}],
         "type": "structure",
     },
     "NodeAdditionResult": {

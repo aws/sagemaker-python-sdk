@@ -28,7 +28,15 @@ import os
 
 import pytest
 from sagemaker.core import shapes
-from sagemaker.core.training.configs import Compute, InputData, Networking, SourceCode
+from sagemaker.core.training.configs import (
+    Compute,
+    DcgmMetrics,
+    DetailedObservabilityConfig,
+    HostMetrics,
+    InputData,
+    Networking,
+    SourceCode,
+)
 from sagemaker.train.distributed import MPI, DistributedConfig, Torchrun
 from sagemaker.train.model_trainer import ModelTrainer
 
@@ -538,6 +546,35 @@ class TestNetworkingAndSecurity:
 
         with submitted(trainer) as job:
             assert_submitted(job)
+
+
+class TestDetailedObservability:
+    """DetailedObservabilityConfig is a top-level member whose rules (job types,
+    hardware) only the service enforces."""
+
+    def test_host_metrics_are_accepted_and_echoed(self, sagemaker_session):
+        """Host metrics have no hardware requirement, so a CPU instance qualifies,
+        and Describe returns the configuration as sent."""
+        trainer = _trainer(
+            sagemaker_session, unique_name("shallow-detobs-host")
+        ).with_detailed_observability_config(
+            DetailedObservabilityConfig(host_metrics=HostMetrics(metric_level="BASIC"))
+        )
+
+        with submitted(trainer) as job:
+            assert_submitted(job)
+            job.refresh()
+            assert job.detailed_observability_config.host_metrics.metric_level == "BASIC"
+
+    def test_gpu_metrics_on_cpu_instance_are_rejected(self, sagemaker_session):
+        """The service owns the hardware rules, so they are asserted against it."""
+        trainer = _trainer(
+            sagemaker_session, unique_name("shallow-detobs-dcgm-cpu")
+        ).with_detailed_observability_config(
+            DetailedObservabilityConfig(dcgm_metrics=DcgmMetrics(metric_level="BASIC"))
+        )
+
+        assert_rejected(trainer, ("DcgmMetrics", "NVIDIA GPUs"))
 
 
 class TestRejectedRequests:

@@ -38,7 +38,7 @@ class MockUnassignedAttribute:
 class TestSetupMLflowIntegration:
     """Test cases for _setup_mlflow_integration function."""
 
-    @patch("boto3.client")
+    @patch("sagemaker.train.common_utils.trainer_wait.SageMakerClient")
     def test_successful_mlflow_setup(self, mock_boto3_client):
         """Test successful MLflow integration setup."""
         # Mock training job with MLflow config
@@ -54,7 +54,7 @@ class TestSetupMLflowIntegration:
         mock_sm_client.create_presigned_mlflow_app_url.return_value = {
             "AuthorizedUrl": "https://test-mlflow-url.com"
         }
-        mock_boto3_client.return_value = mock_sm_client
+        mock_boto3_client.return_value.sagemaker_client = mock_sm_client
 
         with patch(
             "sagemaker.train.common_utils.trainer_wait._MLflowMetricsUtil"
@@ -68,7 +68,7 @@ class TestSetupMLflowIntegration:
             assert metrics_util == mock_util_instance
             assert mlflow_run_name == "test-run"
 
-            mock_boto3_client.assert_called_once_with("sagemaker")
+            mock_boto3_client.assert_called_once_with()
             mock_sm_client.create_presigned_mlflow_app_url.assert_called_once_with(
                 Arn="arn:aws:sagemaker:us-west-2:123456789:mlflow-tracking-server/test-server"
             )
@@ -84,7 +84,10 @@ class TestSetupMLflowIntegration:
             "arn:aws:sagemaker:us-west-2:123456789:mlflow-tracking-server/test-server"
         )
 
-        with patch("boto3.client", side_effect=Exception("boto3 error")):
+        with patch(
+            "sagemaker.train.common_utils.trainer_wait.SageMakerClient",
+            side_effect=Exception("boto3 error"),
+        ):
             mlflow_url, metrics_util, mlflow_run_name = _setup_mlflow_integration(training_job)
 
             assert mlflow_url is None
@@ -96,7 +99,9 @@ class TestSetupMLflowIntegration:
         training_job = MagicMock()
         training_job.mlflow_config = None
 
-        with patch("boto3.client") as mock_boto3_client:
+        with patch(
+            "sagemaker.train.common_utils.trainer_wait.SageMakerClient"
+        ) as mock_boto3_client:
             mock_boto3_client.side_effect = AttributeError("'NoneType' object has no attribute")
 
             mlflow_url, metrics_util, mlflow_run_name = _setup_mlflow_integration(training_job)

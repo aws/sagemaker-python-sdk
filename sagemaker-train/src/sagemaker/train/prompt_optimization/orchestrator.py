@@ -403,7 +403,9 @@ class PipelineOrchestrator(Orchestrator):
             kwargs["region_name"] = region
         else:
             boto_session = boto3.session.Session(region_name=region)
-        sm_client = boto_session.client("sagemaker", **kwargs)
+        from sagemaker.core.utils.utils import SageMakerClient
+
+        sm_client = SageMakerClient(session=boto_session, **kwargs).sagemaker_client
         return PipelineSession(
             boto_session=boto_session, default_bucket=bucket, sagemaker_client=sm_client
         )

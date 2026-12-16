@@ -46,12 +46,12 @@ class TestStartMtrlExecution:
         return evaluator
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_creates_pipeline_when_not_found(self, mock_boto3_client, mock_pe_cls):
         """Test that a new pipeline is created when list_pipelines finds nothing."""
         evaluator = self._make_evaluator()
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {"PipelineSummaries": []}
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": (
@@ -70,12 +70,12 @@ class TestStartMtrlExecution:
         assert result.arn.endswith("exec-1")
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_updates_pipeline_when_found(self, mock_boto3_client, mock_pe_cls):
         """Test that existing pipeline is updated when list_pipelines finds one."""
         evaluator = self._make_evaluator()
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {
             "PipelineSummaries": [{"PipelineName": PIPELINE_PREFIX}]
         }
@@ -98,12 +98,12 @@ class TestStartMtrlExecution:
         mock_client.create_pipeline.assert_not_called()
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_uses_correct_pipeline_prefix(self, mock_boto3_client, mock_pe_cls):
         """Test that the pipeline prefix matches the constants module."""
         evaluator = self._make_evaluator()
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {"PipelineSummaries": []}
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": "arn:aws:sagemaker:us-west-2:123:pipeline/test/execution/exec-1"
@@ -121,12 +121,12 @@ class TestStartMtrlExecution:
         mock_client.list_pipelines.assert_called_once_with(PipelineNamePrefix=expected_prefix)
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_find_existing_pipeline_search_fails(self, mock_boto3_client, mock_pe_cls):
         """Test that pipeline is created when search raises an exception."""
         evaluator = self._make_evaluator()
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.side_effect = Exception("AccessDenied")
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": "arn:aws:sagemaker:us-west-2:123:pipeline/test/execution/exec-1"
@@ -143,7 +143,7 @@ class TestStartMtrlExecution:
         assert result.arn.endswith("exec-1")
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_lowercase_user_tags_sent_capitalized(self, mock_boto3_client, mock_pe_cls):
         """Lowercase tags must be converted before reaching boto3 CreatePipeline.
 
@@ -153,7 +153,7 @@ class TestStartMtrlExecution:
         evaluator = self._make_evaluator()
         evaluator.tags = [{"key": "sagemaker:project-id", "value": "p-12345"}]
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {"PipelineSummaries": []}
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": (
@@ -175,13 +175,13 @@ class TestStartMtrlExecution:
             assert set(tag.keys()) == {"Key", "Value"}
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_capitalized_user_tags_passed_through(self, mock_boto3_client, mock_pe_cls):
         """Tags already in the capitalized form must be preserved unchanged."""
         evaluator = self._make_evaluator()
         evaluator.tags = [{"Key": "sagemaker:project-id", "Value": "p-12345"}]
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {"PipelineSummaries": []}
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": (
@@ -200,13 +200,13 @@ class TestStartMtrlExecution:
         assert {"Key": "sagemaker:project-id", "Value": "p-12345"} in sent_tags
 
     @patch("sagemaker.core.resources.PipelineExecution")
-    @patch("boto3.client")
+    @patch("sagemaker.train.evaluate.multi_turn_rl_evaluator.SageMakerClient")
     def test_no_user_tags_keeps_only_discovery_tag(self, mock_boto3_client, mock_pe_cls):
         """Omitting tags must leave the evaluation discovery tag as the only tag."""
         evaluator = self._make_evaluator()
         evaluator.tags = None
         mock_client = MagicMock()
-        mock_boto3_client.return_value = mock_client
+        mock_boto3_client.return_value.sagemaker_client = mock_client
         mock_client.list_pipelines.return_value = {"PipelineSummaries": []}
         mock_client.start_pipeline_execution.return_value = {
             "PipelineExecutionArn": (

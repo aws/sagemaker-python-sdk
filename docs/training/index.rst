@@ -509,6 +509,81 @@ Key points:
 
 
 
+Detailed Observability
+----------------------
+
+
+Turn on detailed metrics for a training job, and SageMaker collects them from the job's instances and publishes them to Amazon CloudWatch, where you can query them with PromQL. Choose a level for each metric group you want; a group that you leave out is disabled.
+
+.. important::
+
+   Before you turn on detailed observability, make sure the training job's execution role has
+   ``cloudwatch:PutMetricData``, the same permission that the job's standard training metrics use.
+   If CloudWatch rejects the metrics, for example because the role lacks this permission, the
+   metrics are dropped and training continues. See `Publish custom metrics with OpenTelemetry
+   <https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-otel-send.html>`_.
+
+**Configuring Detailed Observability:**
+
+.. code-block:: python
+
+   from sagemaker.core import image_uris
+   from sagemaker.train.model_trainer import ModelTrainer
+   from sagemaker.core.training.configs import (
+       Compute,
+       DcgmMetrics,
+       DetailedObservabilityConfig,
+       HostMetrics,
+       NcclMetrics,
+       NetworkMetrics,
+       SourceCode,
+   )
+
+   gpu_training_image = image_uris.retrieve(
+       framework="pytorch",
+       region=region,
+       version="2.10.0",
+       py_version="py313",
+       instance_type="ml.p5.48xlarge",
+       image_scope="training",
+   )
+
+   model_trainer = ModelTrainer(
+       training_image=gpu_training_image,
+       source_code=SourceCode(source_dir="./source", entry_script="train.py"),
+       compute=Compute(instance_type="ml.p5.48xlarge", instance_count=2),
+       base_job_name="detailed-observability-training",
+   ).with_detailed_observability_config(
+       DetailedObservabilityConfig(
+           dcgm_metrics=DcgmMetrics(metric_level="BASIC"),
+           host_metrics=HostMetrics(metric_level="BASIC"),
+           nccl_metrics=NcclMetrics(metric_level="ENABLED"),
+           network_metrics=NetworkMetrics(metric_level="ENABLED"),
+       )
+   )
+
+   model_trainer.train()
+
+Key points:
+
+- ``with_detailed_observability_config()`` returns the trainer, so it chains after the constructor or ``from_recipe()``
+- ``dcgm_metrics`` covers NVIDIA GPU metrics from NVIDIA Data Center GPU Manager (DCGM), and ``host_metrics`` covers CPU, memory, and disk I/O, with more host metrics at ``ADVANCED``; both take ``DISABLED``, ``BASIC``, or ``ADVANCED``
+- ``nccl_metrics`` covers NVIDIA Collective Communications Library (NCCL) operations, and ``network_metrics`` covers Elastic Fabric Adapter (EFA) traffic; both take ``DISABLED`` or ``ENABLED``
+- ``dcgm_metrics`` and ``nccl_metrics`` need an instance type with NVIDIA GPUs, and ``network_metrics`` needs an instance type that supports EFA. ``host_metrics`` runs on any instance type. If the job uses more than one instance type, at least one of them must qualify, and only the hosts that qualify collect the group
+- AWS Trainium instances do not support ``dcgm_metrics`` or ``nccl_metrics``. They can use ``host_metrics`` and, on instance types that support EFA, ``network_metrics``
+- ``nccl_metrics`` cannot be combined with an ``environment`` that sets ``NCCL_PROFILER_PLUGIN``, ``NCCL_INSPECTOR_ENABLE``, ``NCCL_INSPECTOR_PROM_DUMP``, ``NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS``, or ``NCCL_INSPECTOR_DUMP_DIR``, because NCCL loads only one profiler plugin per process
+- ``nccl_metrics`` also needs NCCL 2.28 or later and glibc 2.34 or later in the training container, as in the SageMaker PyTorch 2.10 training image, and training code that does not set ``NCCL_PROFILER_PLUGIN`` itself. The service cannot check these before the job starts; if the container does not meet them, the job runs without NCCL metrics
+- Not supported for model customization jobs, including ``SFTTrainer``, ``DPOTrainer``, and ``RLVRTrainer`` on serverful compute (``TrainingJobCompute``), Amazon Nova training jobs, jobs that use a built-in algorithm, hyperparameter tuning jobs, or local mode. ``HyperparameterTuner.tune()`` and local mode training raise an error if a ``ModelTrainer`` sets the configuration
+- Available only in the AWS Regions listed in `Supported AWS Regions <https://docs.aws.amazon.com/sagemaker/latest/dg/training-detailed-observability.html#training-detailed-observability-regions>`_ in the Amazon SageMaker AI Developer Guide
+- When you call ``train()``, the service rejects a request that breaks any of the other rules with an error that explains why, and no job is created
+- To query the metrics with PromQL, you need ``cloudwatch:GetMetricData`` and ``cloudwatch:ListMetrics``. See `IAM permissions for PromQL <https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL.html#CloudWatch-PromQL-IAM>`_
+- CloudWatch bills the metrics that the job publishes to your account; higher levels publish more metrics. See `Amazon CloudWatch Pricing <https://aws.amazon.com/cloudwatch/pricing/>`_
+- The configuration is returned on describe as ``detailed_observability_config``
+
+:doc:`Full example notebook <../v3-examples/training-examples/detailed-observability-example>`
+
+
+
 AWS Batch Training Queues
 -------------------------
 
@@ -678,4 +753,5 @@ Training Examples
    Training with JumpStart Models <../v3-examples/training-examples/jumpstart-training-example>
    Custom Distributed Training <../v3-examples/training-examples/custom-distributed-training-example>
    Instance Preferences <../v3-examples/training-examples/instance-preferences-example>
+   Detailed Observability <../v3-examples/training-examples/detailed-observability-example>
    AWS Batch for Training <../v3-examples/training-examples/aws_batch/sm-training-queues_getting_started_with_model_trainer>

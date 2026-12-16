@@ -558,3 +558,29 @@ class TestGetLogger:
 
         assert logger is not None
         assert logger.name == "sagemaker.remote_function"
+
+
+class TestPythonVersionInCondaEnv:
+    """Test cases for _python_version_in_conda_env argument-injection hardening"""
+
+    @patch.object(RuntimeEnvironmentManager, "_get_conda_exe", return_value="conda")
+    @patch("subprocess.check_output", return_value=b"Python 3.10.12")
+    def test_valid_env_uses_argv_list(self, mock_check_output, mock_conda_exe):
+        """A valid env name runs conda as an argv list (no shell string) and parses version."""
+        manager = RuntimeEnvironmentManager()
+
+        version = manager._python_version_in_conda_env("my-env")
+
+        assert version == "3.10"
+        called_cmd = mock_check_output.call_args[0][0]
+        assert called_cmd == ["conda", "run", "-n", "my-env", "python", "--version"]
+
+    @patch("subprocess.check_output")
+    def test_injection_env_name_rejected(self, mock_check_output):
+        """An option/command-injection env name is rejected before any process runs."""
+        manager = RuntimeEnvironmentManager()
+
+        with pytest.raises(ValueError, match="Invalid environment name"):
+            manager._python_version_in_conda_env("base python -c \"import os; os.system('id')\"")
+
+        mock_check_output.assert_not_called()

@@ -18,6 +18,7 @@ import yaml
 
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.training.configs import (
     Tag,
     Networking,
@@ -480,7 +481,7 @@ class BaseTrainer(ABC):
 
         region = session.boto_region_name
         s3 = s3_client or session.boto_session.client("s3")
-        sm = sm_client or session.boto_session.client("sagemaker")
+        sm = sm_client or SageMakerClient(session=session.boto_session).sagemaker_client
         job_role = role or TrainDefaults.get_role(sagemaker_session=session)
 
         run_id = uuid.uuid4().hex[:12]
