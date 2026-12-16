@@ -29,6 +29,10 @@ stable import path for callers.
 
 from __future__ import absolute_import
 
+from sagemaker.ai_registry.data_preparer.auto_labeling.api import (  # noqa: F401
+    HubRegistrationPrecheck,
+    HubRegistrationResult,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (  # noqa: F401
     ClassificationLabelingOptions,
     Confidence,
@@ -69,6 +73,8 @@ __all__ = [
     "Optimizer",
     "Review",
     "LabelingSummary",
+    "HubRegistrationPrecheck",
+    "HubRegistrationResult",
 ]
 
 
