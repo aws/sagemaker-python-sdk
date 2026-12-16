@@ -71,6 +71,11 @@ class PilotRun:
         return self.prompt_tokens / self.rollouts
 
     @property
+    def mean_call_prompt_tokens(self) -> float:
+        """Mean prompt tokens per sample call; every sequence a call returns trains on the whole prompt."""
+        return self.prompt_tokens / self.sample_calls
+
+    @property
     def mean_response_tokens(self) -> float:
         """Mean response tokens per rollout."""
         return self.response_tokens / self.rollouts

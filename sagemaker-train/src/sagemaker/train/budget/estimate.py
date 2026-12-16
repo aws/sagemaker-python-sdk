@@ -239,7 +239,7 @@ PILOT_RUN_ASSUMPTIONS = PILOT_ASSUMPTIONS[:2] + (
     "to plan on.",
     "A pilot is only as accurate as its likeness to your loop: render prompts the way the loop does (prompt_fn), "
     "and use the same sampling parameters and call shape.",
-    "The pilot trains nothing, so its train tokens are derived, not measured: train = prefill + sample per "
+    "The pilot trains nothing, so its train tokens are derived, not measured: train = prompt + response per "
     "rollout, as single-turn loops are billed. For an agent loop (several calls per rollout, turns merged into "
     "one training sequence) that does not hold; estimate from a real training step instead.",
     "Spent so far is the pilot's own sampling (prefill + sample for the sampled rollouts) from the tokens it sent "
@@ -320,7 +320,7 @@ def estimate_from_pilot(
 
     ``target`` may also be the ``PilotRun`` a ``run_pilot`` pilot returned. The pilot sampled without training, so
     the planned loop's shape comes from ``prompts_per_step`` and ``rollouts_per_prompt``; the maximum uses the pilot's
-    ``max_tokens``; train tokens are derived as prefill + sample per rollout (single-turn loops).
+    ``max_tokens``; train tokens are derived as prompt + response per rollout (single-turn loops).
     """
     if margin < 1:
         raise ValueError("margin must be >= 1")
@@ -436,10 +436,11 @@ def _estimate_from_pilot_run(
 
     prefill = round(n * pilot.mean_prompt_tokens)
     sample = round(n * pilot.mean_response_tokens)
-    expected = cost({"prefill": prefill, "sample": sample, "train": prefill + sample})
+    train_prompt = round(n * pilot.mean_call_prompt_tokens)
+    expected = cost({"prefill": prefill, "sample": sample, "train": train_prompt + sample})
     high = cost({d: round(expected.tokens[d] * margin) for d in DIMS})
     cap_sample = n * pilot.max_tokens
-    bound = cost({"prefill": prefill, "sample": cap_sample, "train": prefill + cap_sample})
+    bound = cost({"prefill": prefill, "sample": cap_sample, "train": train_prompt + cap_sample})
     if high.usd["total"] > bound.usd["total"]:
         high = bound
     spent = pilot.measured_usage(prices)
