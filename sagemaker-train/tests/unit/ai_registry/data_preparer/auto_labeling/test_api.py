@@ -25,7 +25,13 @@ from sagemaker.ai_registry.data_preparer.auto_labeling import (
     ClassificationLabelingOptions,
     Confidence,
     FieldCollision,
+    Grader,
     LabelingPreflightReport,
+    LlmJudgeLabelingOptions,
+    NerLabelingOptions,
+    OrdinalLabelingOptions,
+    QaLabelingOptions,
+    SummarizationLabelingOptions,
     validate_labeling_inputs,
 )
 from sagemaker.core.experimental import (
@@ -37,11 +43,27 @@ from sagemaker.core.telemetry import Feature
 from sagemaker.core.telemetry.telemetry_logging import FEATURE_TO_CODE
 
 
-def test_preflight_reports_overwrites_and_typed_option_output_collisions():
+def _classification_options():
+    return ClassificationLabelingOptions(text_fields=["text"])
+
+
+def test_preflight_derives_classification_prediction_field_from_options():
     report = validate_labeling_inputs(
-        ["id", "text", "label", "raw_confidence_score"],
+        ["id", "text", "label"],
         text_fields=["text"],
-        prediction_field="label",
+        options=_classification_options(),
+    )
+
+    assert report.safe_to_submit is False
+    assert [(item.field, item.producer) for item in report.collisions] == [
+        ("label", "labeling job"),
+    ]
+
+
+def test_preflight_reports_typed_option_output_collisions():
+    report = validate_labeling_inputs(
+        ["id", "text", "raw_confidence_score"],
+        text_fields=["text"],
         options=ClassificationLabelingOptions(
             text_fields=["text"],
             confidence=Confidence(method="agreement", recalibration="isotonic"),
@@ -51,21 +73,71 @@ def test_preflight_reports_overwrites_and_typed_option_output_collisions():
     assert report.advisory is False
     assert report.safe_to_submit is False
     assert [(item.field, item.producer) for item in report.collisions] == [
-        ("label", "labeling job"),
         ("raw_confidence_score", "--confidence-recalibration"),
     ]
 
 
+@pytest.mark.parametrize("method", ["agreement", "stated", "verbalized"])
+def test_preflight_reports_confidence_output_collisions_for_every_method(method):
+    report = validate_labeling_inputs(
+        ["text", "stated_confidence", "agreement_confidence"],
+        text_fields=["text"],
+        options=ClassificationLabelingOptions(
+            text_fields=["text"], confidence=Confidence(method=method)
+        ),
+    )
+
+    assert report.safe_to_submit is False
+    assert [(item.field, item.producer, item.severity) for item in report.collisions] == [
+        ("agreement_confidence", "--confidence-method %s" % method, "error"),
+        ("stated_confidence", "--confidence-method %s" % method, "error"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "options,prediction_field",
+    [
+        (NerLabelingOptions(text_fields=["text"]), "entities"),
+        (QaLabelingOptions(text_fields=["text"]), "answer"),
+        (OrdinalLabelingOptions(text_fields=["text"]), "score"),
+        (LlmJudgeLabelingOptions(text_fields=["text"]), "judge_score"),
+        (
+            SummarizationLabelingOptions(
+                text_fields=["text"], graders=[Grader(model_id="example-model")]
+            ),
+            "summary",
+        ),
+    ],
+)
+def test_preflight_accepts_every_supported_non_classification_option_type(
+    options, prediction_field
+):
+    report = validate_labeling_inputs(
+        ["text", prediction_field], text_fields=["text"], options=options
+    )
+
+    assert report.safe_to_submit is False
+    assert [(item.field, item.producer) for item in report.collisions] == [
+        (prediction_field, "labeling job"),
+    ]
+
+
 def test_preflight_rejects_required_metadata_only_as_text_field():
-    safe = validate_labeling_inputs(["id", "text"], text_fields=["text"])
-    unsafe = validate_labeling_inputs(["id", "text"], text_fields=["id", "text"])
+    safe = validate_labeling_inputs(
+        ["id", "text"], text_fields=["text"], options=_classification_options()
+    )
+    unsafe = validate_labeling_inputs(
+        ["id", "text"], text_fields=["id", "text"], options=_classification_options()
+    )
 
     assert safe.safe_to_submit is True
     assert [(item.field, item.severity) for item in unsafe.collisions] == [("id", "error")]
 
 
 def test_preflight_warns_for_reviewer_hidden_field():
-    report = validate_labeling_inputs(["text", "jury_votes"], text_fields=["text"])
+    report = validate_labeling_inputs(
+        ["text", "jury_votes"], text_fields=["text"], options=_classification_options()
+    )
 
     assert report.safe_to_submit is True
     assert [(item.field, item.severity) for item in report.collisions] == [
@@ -74,7 +146,12 @@ def test_preflight_warns_for_reviewer_hidden_field():
 
 
 def test_preflight_marks_sampled_schema_advisory():
-    report = validate_labeling_inputs(["text"], text_fields=["text"], authoritative_schema=False)
+    report = validate_labeling_inputs(
+        ["text"],
+        text_fields=["text"],
+        options=_classification_options(),
+        authoritative_schema=False,
+    )
 
     assert report.collisions == ()
     assert report.advisory is True
@@ -87,7 +164,9 @@ def test_preflight_marks_sampled_schema_advisory():
 )
 def test_preflight_rejects_incomplete_or_inconsistent_schema(input_fields, text_fields):
     with pytest.raises(ValueError):
-        validate_labeling_inputs(input_fields, text_fields=text_fields)
+        validate_labeling_inputs(
+            input_fields, text_fields=text_fields, options=_classification_options()
+        )
 
 
 def test_preflight_rejects_untyped_options():
@@ -131,7 +210,9 @@ def test_validate_labeling_inputs_warns_as_experimental():
         with pytest.warns(
             SageMakerExperimentalWarning, match="validate_labeling_inputs is experimental"
         ):
-            validate_labeling_inputs(["text"], text_fields=["text"])
+            validate_labeling_inputs(
+                ["text"], text_fields=["text"], options=_classification_options()
+            )
 
 
 @patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
@@ -148,7 +229,9 @@ def test_validate_labeling_inputs_emits_data_preparation_telemetry(
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SageMakerExperimentalWarning)
-        report = validate_labeling_inputs(["text"], text_fields=["text"])
+        report = validate_labeling_inputs(
+            ["text"], text_fields=["text"], options=_classification_options()
+        )
 
     assert report.safe_to_submit is True
     mock_resolve_config.assert_called_once()

@@ -19,7 +19,10 @@ project-folder operators used by the skill implementation.
 from __future__ import absolute_import
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, Tuple
+
+if TYPE_CHECKING:
+    from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import LabelingOptions
 
 from sagemaker.core.experimental import experimental
 from sagemaker.core.telemetry import Feature, _telemetry_emitter
@@ -70,24 +73,50 @@ def _normalized_fields(values: Iterable[str], name: str) -> Tuple[str, ...]:
     return result
 
 
-def _enabled_option_flags(options: Optional[Any]) -> set:
-    if options is None:
-        return set()
-    # Import after public package initialization for the same cycle boundary as
-    # the field contract below.
-    from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (
-        ClassificationLabelingOptions,
+def _prediction_field_and_option_fields(options: "LabelingOptions") -> Tuple[str, Dict[str, str]]:
+    """Get the task-owned prediction field and enabled option outputs.
+
+    The typed ``LabelingOptions.TYPE`` is the source of the task. The request
+    contract owns the task-to-prediction-field mapping, so callers cannot make
+    preflight validate a field different from the one the job will write.
+    """
+    # Import after public package initialization. Importing these at module load
+    # creates a configs -> shapes -> public package -> operators -> job/request
+    # -> configs cycle.
+    from sagemaker.ai_registry.data_preparer.auto_labeling import shapes
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _fields
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (
+        PREDICTION_FIELDS,
+        task_of_type,
     )
 
-    if not isinstance(options, ClassificationLabelingOptions):
-        raise ValueError("options must be a ClassificationLabelingOptions instance")
-    confidence = options.confidence
-    flags = set()
-    if confidence is not None and confidence.method == "verbalized":
-        flags.add("--confidence-method verbalized")
-    if confidence is not None and confidence.recalibration:
-        flags.add("--confidence-recalibration")
-    return flags
+    if not isinstance(options, shapes.LabelingOptions):
+        raise ValueError("options must be a typed LabelingOptions instance")
+    task = task_of_type(options.TYPE)
+    if task is None:
+        raise ValueError("options must identify a supported labeling task")
+
+    option_fields = {}
+    confidence = getattr(options, "confidence", None)
+    if confidence is not None and getattr(confidence, "method", None) is not None:
+        option_fields.update(
+            {
+                field: "--confidence-method %s" % confidence.method
+                for field in _fields.STATED_CONFIDENCE_FIELDS
+            }
+        )
+        if confidence.method == "verbalized":
+            option_fields.update(
+                {
+                    field: "--confidence-method verbalized"
+                    for field in _fields.VERBALIZED_CONFIDENCE_FIELDS
+                }
+            )
+        if confidence.recalibration:
+            option_fields.update(
+                {field: "--confidence-recalibration" for field in _fields.RECALIBRATION_FIELDS}
+            )
+    return PREDICTION_FIELDS[task], option_fields
 
 
 @experimental(
@@ -99,8 +128,7 @@ def validate_labeling_inputs(
     input_fields: Iterable[str],
     *,
     text_fields: Iterable[str],
-    prediction_field: Optional[str] = None,
-    options: Optional[Any] = None,
+    options: "LabelingOptions",
     authoritative_schema: bool = True,
 ) -> LabelingPreflightReport:
     """Report every known input/output field collision before job submission.
@@ -111,10 +139,11 @@ def validate_labeling_inputs(
             schema; the returned report is then advisory and must not be treated as
             proof that a submission is safe.
         text_fields: Fields selected for model input.
-        prediction_field: The field that will receive the predicted label.
-        options: A typed :class:`ClassificationLabelingOptions` instance. Its
-            ``confidence.method="verbalized"`` and non-empty ``recalibration``
-            fields enable their corresponding output-field checks.
+        options: A required typed :class:`LabelingOptions` instance. Its ``TYPE``
+            selects the task's prediction field from the request contract. A
+            configured classification ``confidence.method`` reserves
+            ``stated_confidence`` and ``agreement_confidence``; ``verbalized``
+            and ``recalibration`` reserve their additional output fields.
         authoritative_schema: Whether ``input_fields`` represents the full schema.
 
     Returns:
@@ -130,18 +159,9 @@ def validate_labeling_inputs(
     selected_text = set(_normalized_fields(text_fields, "text_fields"))
     if not selected_text.issubset(set(fields)):
         raise ValueError("text_fields must be present in input_fields")
-    if prediction_field is not None and (
-        not isinstance(prediction_field, str) or not prediction_field
-    ):
-        raise ValueError("prediction_field must be a non-empty string when set")
-    enabled = _enabled_option_flags(options)
-    option_fields = {
-        field: flag for field, flag in _fields.OPTION_RESERVED_FIELDS.items() if flag in enabled
-    }
+    prediction_field, option_fields = _prediction_field_and_option_fields(options)
     text_conflicts = set(_fields.reserved_text_field_conflicts(selected_text, prediction_field))
-    overwritten_fields = set(_fields.JOB_ROW_FIELDS) | (
-        {prediction_field} if prediction_field else set()
-    )
+    overwritten_fields = set(_fields.JOB_ROW_FIELDS) | {prediction_field}
     hidden_only_fields = (
         set(_fields.BLIND_FIELD_SET) | set(_fields.CONTAINER_BLIND_FIELDS)
     ) - overwritten_fields
