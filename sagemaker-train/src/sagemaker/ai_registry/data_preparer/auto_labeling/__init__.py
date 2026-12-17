@@ -23,9 +23,10 @@ carries ``GenerationConfig.DatasetOptions`` with a ``labeling.*`` ``Type``.
     * :mod:`~sagemaker.ai_registry.data_preparer.auto_labeling.api` — the
       supported typed job submission, reattachment, polling, and result facade.
 
-Every name here is also re-exported from ``sagemaker.ai_registry``, which is the
-stable import path for callers. The legacy ``operators`` exports remain available
-for backward compatibility, but new consumers should use the public facade.
+Every name here is also re-exported from ``sagemaker.ai_registry``. The job-result
+facade is experimental and may change based on user feedback. The legacy ``operators``
+exports remain available for backward compatibility, but new consumers should use the
+public facade.
 """
 
 from __future__ import absolute_import

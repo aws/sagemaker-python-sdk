@@ -53,6 +53,37 @@ LabelingSummary
    :members: from_dataset
    :undoc-members:
 
+Experimental auto-labeling job-result facade
+-----------------------------------------------
+
+The experimental facade supports submission, persistence, reattachment, polling, and
+typed result read-back without exposing a project directory. Import it from
+``sagemaker.ai_registry`` or ``sagemaker.ai_registry.data_preparer.auto_labeling``.
+Persist :attr:`LabelingJob.record` and restore it with :meth:`LabelingJob.from_record`.
+A job submitted with ``wait=False`` can be polled with :meth:`LabelingJob.wait` or
+:meth:`LabelingJob.status`. :meth:`LabelingJob.result` refreshes the job before reading
+and raises unless the current status is ``Completed``.
+
+Use ``artifact_names=None`` to download all indexed artifacts. An explicit sequence
+selects only named artifacts; ``artifact_names=()`` deliberately downloads no artifacts
+and returns service references. :class:`LabelingUsage` reports token counts from the
+last container attempt, which are a floor if the job restarted. They are not billed
+cost.
+
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.api.submit_labeling
+
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.api.LabelingJob
+   :members: from_record, record, status, wait, result
+   :undoc-members:
+
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.api.LabelingResult
+   :members:
+   :undoc-members:
+
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.api.LabelingUsage
+   :members:
+   :undoc-members:
+
 Exceptions
 ----------
 

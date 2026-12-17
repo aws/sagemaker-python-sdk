@@ -14,10 +14,13 @@
 
 from __future__ import absolute_import
 
+from unittest.mock import Mock
+
 import pytest
 
 from sagemaker.ai_registry.data_preparer.auto_labeling import api
 from sagemaker.ai_registry.data_preparer.auto_labeling.api import LabelingJob, submit_labeling
+from sagemaker.core.telemetry.telemetry_logging import FEATURE_TO_CODE
 
 LABELED = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/AIRegistry/DataSet/ds/1.0.0"
 REVIEW = "arn:aws:sagemaker:us-west-2:123456789012:hub-content/AIRegistry/DataSet/review/1.0.0"
@@ -63,7 +66,7 @@ class _Client:
         self.reads.append(kwargs)
         return {
             "index_uri": "s3://bucket/output/labeling/index.json",
-            "files": {"Labels": "/tmp/labels.jsonl"},
+            "files": {} if kwargs["names"] == () else {"Labels": "/tmp/labels.jsonl"},
             "summary": {"Status": "Certified", "RowsLabeled": 3, "NewServiceField": "kept"},
             "labeled_dataset_arn": LABELED,
             "review_dataset_arn": REVIEW,
@@ -89,6 +92,91 @@ def _record(**overrides):
     }
     record.update(overrides)
     return record
+
+
+@pytest.fixture
+def telemetry(monkeypatch):
+    """Capture telemetry locally without resolving an SDK session or making a request."""
+    session = Mock()
+    session.sagemaker_config = None
+    session.local_mode = False
+    send = Mock()
+    monkeypatch.setattr(
+        "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+        lambda: session,
+    )
+    monkeypatch.setattr(
+        "sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config",
+        lambda **_: False,
+    )
+    monkeypatch.setattr("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request", send)
+    return send
+
+
+def _telemetry_event_names(send):
+    """Return the public operation name from each locally captured telemetry event."""
+    expected_feature = FEATURE_TO_CODE["DATA_PREPARATION"]
+    events = []
+    for call in send.call_args_list:
+        status, features, _, reason, _, extra = call.args
+        assert status == 1
+        assert features == [expected_feature]
+        assert reason is None
+        events.append(extra.split("&", 1)[0])
+    return events
+
+
+def test_submit_labeling_emits_data_preparation_telemetry(monkeypatch, telemetry):
+    client = _Client()
+    monkeypatch.setattr(api, "_job_client", lambda: client)
+
+    job = submit_labeling({"request": "document"}, region="us-west-2")
+
+    assert job.job_name == "job-1"
+    assert _telemetry_event_names(telemetry) == ["LabelingJob.from_record", "submit_labeling"]
+
+
+def test_from_record_emits_data_preparation_telemetry(telemetry):
+    job = LabelingJob.from_record(_record(), region="us-west-2")
+
+    assert job.job_name == "job-1"
+    assert _telemetry_event_names(telemetry) == ["LabelingJob.from_record"]
+
+
+def test_status_emits_data_preparation_telemetry(monkeypatch, telemetry):
+    client = _Client([{"JobStatus": "Completed", "JobArn": "arn:job-1", "DatasetArn": LABELED}])
+    monkeypatch.setattr(api, "_job_client", lambda: client)
+    job = LabelingJob(region="us-west-2", job_name="job-1", _session="session")
+
+    assert job.status() == "Completed"
+    assert _telemetry_event_names(telemetry) == ["LabelingJob.status"]
+
+
+def test_wait_emits_data_preparation_telemetry(monkeypatch, telemetry):
+    job = LabelingJob(region="us-west-2", job_name="job-1")
+    monkeypatch.setattr(job, "status", lambda: "Completed")
+
+    assert job.wait(poll_interval_s=0, timeout_s=1) is job
+    assert _telemetry_event_names(telemetry) == ["LabelingJob.wait"]
+
+
+def test_result_emits_data_preparation_telemetry(monkeypatch, telemetry, tmp_path):
+    client = _Client([{"JobStatus": "Completed", "JobArn": "arn:job-1", "DatasetArn": LABELED}])
+    monkeypatch.setattr(api, "_job_client", lambda: client)
+    job = LabelingJob(
+        region="us-west-2",
+        job_name="job-1",
+        job_status="Completed",
+        labeled_dataset_arn=LABELED,
+        review_dataset_arn=REVIEW,
+        output_s3_uri="s3://bucket/output/",
+        _session="session",
+    )
+
+    result = job.result(str(tmp_path))
+
+    assert result.job_name == "job-1"
+    assert _telemetry_event_names(telemetry) == ["LabelingJob.result"]
 
 
 def test_from_record_reattaches_polls_and_preserves_terminal_fields(monkeypatch):
@@ -123,20 +211,59 @@ def test_wait_times_out_and_rejects_negative_wait_values(monkeypatch):
         job.wait(poll_interval_s=-1)
 
 
-def test_terminal_failure_without_dataset_arn_fails_with_job_context():
+@pytest.mark.parametrize(
+    "current_status, failure_reason",
+    [
+        ("InProgress", None),
+        ("Failed", "invalid specification"),
+        ("Stopped", "stopped by caller"),
+    ],
+)
+def test_result_refreshes_and_rejects_non_completed_jobs(
+    monkeypatch, current_status, failure_reason
+):
+    client = _Client(
+        [
+            {
+                "JobStatus": current_status,
+                "JobArn": "arn:job-1",
+                "DatasetArn": LABELED,
+                "FailureReason": failure_reason,
+            }
+        ]
+    )
+    monkeypatch.setattr(api, "_job_client", lambda: client)
     job = LabelingJob.from_record(
-        _record(job_status="Failed", dataset_arn=None, failure_reason="invalid specification"),
+        _record(job_status="InProgress", dataset_arn=LABELED),
         region="us-west-2",
+        session="session",
     )
 
-    with pytest.raises(FileNotFoundError, match="job-1.*invalid specification"):
+    with pytest.raises(RuntimeError, match=f"job-1 is {current_status}"):
         job.result("/tmp/unused")
+
+    assert client.reads == []
+
+
+def test_wait_false_handle_refreshes_before_reading_stale_dataset(monkeypatch, tmp_path):
+    client = _Client([{"JobStatus": "InProgress", "JobArn": "arn:job-1", "DatasetArn": LABELED}])
+    monkeypatch.setattr(api, "_job_client", lambda: client)
+
+    job = submit_labeling(
+        {"request": "document"}, region="us-west-2", wait=False, session="session"
+    )
+    job.labeled_dataset_arn = LABELED  # Simulate a stale persisted submission record.
+
+    with pytest.raises(RuntimeError, match="InProgress"):
+        job.result(str(tmp_path))
+
+    assert client.reads == []
 
 
 def test_result_selects_artifacts_and_preserves_raw_and_typed_summaries(monkeypatch, tmp_path):
-    client = _Client()
+    client = _Client([{"JobStatus": "Completed", "JobArn": "arn:job-1", "DatasetArn": LABELED}])
     monkeypatch.setattr(api, "_job_client", lambda: client)
-    job = LabelingJob.from_record(_record(), region="us-west-2")
+    job = LabelingJob.from_record(_record(), region="us-west-2", session="session")
 
     result = job.result(str(tmp_path), artifact_names=("Labels",))
 
@@ -156,6 +283,18 @@ def test_result_selects_artifacts_and_preserves_raw_and_typed_summaries(monkeypa
     assert result.summary.model_extra["NewServiceField"] == "kept"
     assert result.usage.input_tokens == 4 and result.usage.total_tokens == 6
     assert result.usage.by_model[0]["model_id"] == "model"
+
+
+def test_result_with_empty_artifact_selection_downloads_nothing(monkeypatch, tmp_path):
+    client = _Client([{"JobStatus": "Completed", "JobArn": "arn:job-1", "DatasetArn": LABELED}])
+    monkeypatch.setattr(api, "_job_client", lambda: client)
+    job = LabelingJob.from_record(_record(), region="us-west-2", session="session")
+
+    result = job.result(str(tmp_path), artifact_names=())
+
+    assert client.reads[0]["names"] == ()
+    assert result.local_artifacts == {}
+    assert result.data_availability == "references_only"
 
 
 def test_submit_returns_public_handle_and_preserves_existing_submission_options(monkeypatch):

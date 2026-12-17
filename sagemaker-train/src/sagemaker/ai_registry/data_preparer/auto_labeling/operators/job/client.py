@@ -733,7 +733,7 @@ def read_job_results(*, region, dataset_arn, dest_dir, names=None, review_datase
     dest.mkdir(parents=True, exist_ok=True)
     files = {}
     for name, uri in uris.items():
-        if names and name not in names:
+        if names is not None and name not in names:
             continue
         local = dest / INDEX_ARTIFACTS.get(name, uri.rsplit("/", 1)[-1])
         _s3.download_file(uri, local, region)

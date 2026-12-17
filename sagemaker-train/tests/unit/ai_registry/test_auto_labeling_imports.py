@@ -14,6 +14,8 @@
 
 from __future__ import absolute_import
 
+import sys
+
 
 def test_auto_labeling_job_result_facade_is_exported_at_public_paths():
     from sagemaker.ai_registry import (  # pylint: disable=import-outside-toplevel
@@ -39,3 +41,31 @@ def test_auto_labeling_job_result_facade_is_exported_at_public_paths():
     assert RegistryLabelingResult is PreparerLabelingResult is LabelingResult
     assert RegistryLabelingUsage is PreparerLabelingUsage is LabelingUsage
     assert registry_submit_labeling is preparer_submit_labeling is submit_labeling
+
+
+def test_public_facade_import_does_not_load_the_private_job_client():
+    private_client = "sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.client"
+    sys.modules.pop(private_client, None)
+
+    from sagemaker.ai_registry import (  # pylint: disable=import-outside-toplevel
+        LabelingJob,
+        LabelingResult,
+        LabelingUsage,
+        submit_labeling,
+    )
+    from sagemaker.ai_registry.data_preparer import (  # pylint: disable=import-outside-toplevel
+        LabelingJob as PreparerLabelingJob,
+    )
+    from sagemaker.ai_registry.data_preparer.auto_labeling import (  # pylint: disable=import-outside-toplevel
+        LabelingJob as AutoLabelingJob,
+    )
+    from sagemaker.core.experimental import (
+        is_experimental,
+    )  # pylint: disable=import-outside-toplevel
+
+    assert private_client not in sys.modules
+    assert LabelingJob is PreparerLabelingJob is AutoLabelingJob
+    assert all(
+        is_experimental(symbol)
+        for symbol in (LabelingJob, LabelingResult, LabelingUsage, submit_labeling)
+    )

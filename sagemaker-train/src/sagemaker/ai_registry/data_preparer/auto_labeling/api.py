@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from sagemaker.ai_registry.data_preparer.auto_labeling.summary import LabelingSummary
+from sagemaker.core.experimental import experimental
+from sagemaker.core.telemetry import Feature, _telemetry_emitter
 
 _TERMINAL_JOB_STATUSES = frozenset(("Completed", "Failed", "Stopped"))
 
@@ -31,6 +33,10 @@ def _job_client():
     )
 
 
+@experimental(
+    since="3.32.0",
+    note="The auto-labeling job-result facade may change based on user feedback.",
+)
 @dataclass(frozen=True)
 class LabelingUsage:
     """Normalized token usage reported by an auto-labeling job.
@@ -85,6 +91,10 @@ def _token_count(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+@experimental(
+    since="3.32.0",
+    note="The auto-labeling job-result facade may change based on user feedback.",
+)
 @dataclass(frozen=True)
 class LabelingResult:
     """Typed read-back for a completed auto-labeling job.
@@ -110,6 +120,10 @@ class LabelingResult:
     data_availability: str
 
 
+@experimental(
+    since="3.32.0",
+    note="The auto-labeling job-result facade may change based on user feedback.",
+)
 @dataclass
 class LabelingJob:
     """A public handle for an auto-labeling job record.
@@ -131,6 +145,7 @@ class LabelingJob:
     _session: Any = field(default=None, repr=False, compare=False)
 
     @classmethod
+    @_telemetry_emitter(Feature.DATA_PREPARATION, "LabelingJob.from_record")
     def from_record(
         cls, record: Mapping[str, Any], *, region: str, session: Any = None
     ) -> "LabelingJob":
@@ -178,6 +193,7 @@ class LabelingJob:
             "reattached": self.reattached,
         }
 
+    @_telemetry_emitter(Feature.DATA_PREPARATION, "LabelingJob.status")
     def status(self) -> Optional[str]:
         """Refresh this handle from the service and return its current status.
 
@@ -187,6 +203,7 @@ class LabelingJob:
         self._refresh()
         return self.job_status
 
+    @_telemetry_emitter(Feature.DATA_PREPARATION, "LabelingJob.wait")
     def wait(self, poll_interval_s: float = 60, timeout_s: float = 86400) -> "LabelingJob":
         """Poll until the job completes, fails, stops, or exhausts the supplied timeout.
 
@@ -218,6 +235,7 @@ class LabelingJob:
                 )
             time.sleep(min(poll_interval_s, remaining))
 
+    @_telemetry_emitter(Feature.DATA_PREPARATION, "LabelingJob.result")
     def result(
         self, dest_dir: str, artifact_names: Optional[Sequence[str]] = None
     ) -> LabelingResult:
@@ -233,9 +251,17 @@ class LabelingJob:
             typed summary fields, and normalized token usage.
 
         Raises:
-            FileNotFoundError: If this terminal job has no labeled DataSet ARN or no readable
+            RuntimeError: If the refreshed job has not completed.
+            FileNotFoundError: If the completed job has no labeled DataSet ARN or no readable
                 labeling result.
         """
+        self._refresh()
+        if self.job_status != "Completed":
+            detail = f"; failure reason: {self.failure_reason}" if self.failure_reason else ""
+            raise RuntimeError(
+                f"labeling job {self.job_name} is {self.job_status or 'in an unknown state'}; "
+                f"results are available only after it reaches Completed{detail}"
+            )
         if not self.labeled_dataset_arn:
             detail = f"; failure reason: {self.failure_reason}" if self.failure_reason else ""
             raise FileNotFoundError(
@@ -295,6 +321,11 @@ def _string_or_none(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+@experimental(
+    since="3.32.0",
+    note="The auto-labeling job-result facade may change based on user feedback.",
+)
+@_telemetry_emitter(Feature.DATA_PREPARATION, "submit_labeling")
 def submit_labeling(document: Mapping[str, Any], *, region: str, **kwargs: Any) -> LabelingJob:
     """Submit an auto-labeling request and return a public typed job handle.
 
