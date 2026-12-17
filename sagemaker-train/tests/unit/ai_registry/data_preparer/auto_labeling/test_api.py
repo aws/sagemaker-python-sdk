@@ -60,6 +60,32 @@ def test_preflight_derives_classification_prediction_field_from_options():
     ]
 
 
+def test_preflight_uses_text_fields_from_typed_options_when_omitted():
+    report = validate_labeling_inputs(
+        ["subject", "body"],
+        options=ClassificationLabelingOptions(text_fields=["subject", "body"]),
+    )
+
+    assert report.safe_to_submit is True
+
+
+def test_preflight_accepts_matching_standalone_and_typed_text_fields():
+    options = ClassificationLabelingOptions(text_fields=["subject", "body"])
+
+    report = validate_labeling_inputs(
+        ["subject", "body"], text_fields=["subject", "body"], options=options
+    )
+
+    assert report.safe_to_submit is True
+
+
+def test_preflight_rejects_divergent_standalone_and_typed_text_fields():
+    options = ClassificationLabelingOptions(text_fields=["subject", "body"])
+
+    with pytest.raises(ValueError, match="exactly match options.text_fields"):
+        validate_labeling_inputs(["subject", "body"], text_fields=["body"], options=options)
+
+
 def test_preflight_reports_typed_option_output_collisions():
     report = validate_labeling_inputs(
         ["id", "text", "raw_confidence_score"],
@@ -167,7 +193,9 @@ def test_preflight_rejects_required_metadata_only_as_text_field():
         ["id", "text"], text_fields=["text"], options=_classification_options()
     )
     unsafe = validate_labeling_inputs(
-        ["id", "text"], text_fields=["id", "text"], options=_classification_options()
+        ["id", "text"],
+        text_fields=["id", "text"],
+        options=ClassificationLabelingOptions(text_fields=["id", "text"]),
     )
 
     assert safe.safe_to_submit is True

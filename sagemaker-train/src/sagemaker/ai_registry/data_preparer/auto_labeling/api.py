@@ -19,7 +19,7 @@ project-folder operators used by the skill implementation.
 from __future__ import absolute_import
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, Iterable, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, Optional, Tuple
 
 if TYPE_CHECKING:
     from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import LabelingOptions
@@ -125,7 +125,7 @@ def _prediction_field_and_option_fields(options: "LabelingOptions") -> Tuple[str
 def validate_labeling_inputs(
     input_fields: Iterable[str],
     *,
-    text_fields: Iterable[str],
+    text_fields: Optional[Iterable[str]] = None,
     options: "LabelingOptions",
     authoritative_schema: bool = True,
 ) -> LabelingPreflightReport:
@@ -136,7 +136,10 @@ def validate_labeling_inputs(
             to ``False`` only when this came from a sample row rather than a full
             schema; the returned report is then advisory and must not be treated as
             proof that a submission is safe.
-        text_fields: Fields selected for model input.
+        text_fields: Optional compatibility input for fields selected for model input.
+            When given, it must exactly match ``options.text_fields``, including
+            order, so a preflight always describes the typed options that will be
+            submitted. Omit it to derive the fields from ``options.text_fields``.
         options: A required typed :class:`LabelingOptions` instance. Its ``TYPE``
             selects the task's prediction field from the request contract. A
             configured classification ``confidence.method="stated"`` reserves
@@ -154,10 +157,17 @@ def validate_labeling_inputs(
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _fields
 
     fields = _normalized_fields(input_fields, "input_fields")
-    selected_text = set(_normalized_fields(text_fields, "text_fields"))
+    prediction_field, option_fields = _prediction_field_and_option_fields(options)
+    option_text_fields = _normalized_fields(options.text_fields, "options.text_fields")
+    if text_fields is None:
+        selected_text = set(option_text_fields)
+    else:
+        supplied_text_fields = _normalized_fields(text_fields, "text_fields")
+        if supplied_text_fields != option_text_fields:
+            raise ValueError("text_fields must exactly match options.text_fields")
+        selected_text = set(supplied_text_fields)
     if not selected_text.issubset(set(fields)):
         raise ValueError("text_fields must be present in input_fields")
-    prediction_field, option_fields = _prediction_field_and_option_fields(options)
     text_conflicts = set(_fields.reserved_text_field_conflicts(selected_text, prediction_field))
     overwritten_fields = set(_fields.JOB_ROW_FIELDS) | {prediction_field}
     hidden_only_fields = (
