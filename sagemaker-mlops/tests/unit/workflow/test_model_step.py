@@ -257,6 +257,63 @@ def test_repack_step_volume_kms_key_respects_user_override():
     assert kwargs["volume_kms_key_id"] == "my-volume-key"
 
 
+def _repack_kwargs_for_model_kms_key(model_kms_key, repack_model_step_settings=None):
+    from sagemaker.serve.model_builder import ModelBuilder
+    from sagemaker.mlops.workflow import model_step as ms
+
+    ps = _pipeline_session()
+    builder = Mock(spec=ModelBuilder)
+    builder.sagemaker_session = ps
+    builder.model_name = "my-model"
+    builder.role_arn = "arn:aws:iam::111122223333:role/R"
+    builder.s3_model_data_url = "s3://orig/model.tar.gz"
+    builder.entry_point = "inference.py"
+    builder.source_dir = "s3://code-bucket/code/sourcedir.tar.gz"
+    builder.source_code = Mock(requirements="requirements.txt")
+    builder.vpc_config = None
+    builder.model_kms_key = model_kms_key
+
+    step_args = _FakeModelStepArgs(builder, {id(builder)})
+    fake_repack = Mock()
+    fake_repack.properties.ModelArtifacts.S3ModelArtifacts = "s3://repacked/model.tar.gz"
+
+    with patch("sagemaker.core.workflow.utilities.validate_step_args_input"):
+        with patch.object(ms, "_RepackModelStep", return_value=fake_repack) as mock_repack:
+            ms.ModelStep(
+                name="step",
+                step_args=step_args,
+                repack_model_step_settings=repack_model_step_settings,
+            )
+
+    _, kwargs = mock_repack.call_args
+    return kwargs
+
+
+def test_repack_step_gets_source_kms_key_from_model():
+    """GH #6649: the staged copy of an s3:// source_dir must be uploaded with the
+    model's KMS key, so a bucket policy that requires that CMK accepts it."""
+    kwargs = _repack_kwargs_for_model_kms_key("arn:aws:kms:us-west-2:111122223333:key/abc")
+
+    assert kwargs["source_kms_key"] == "arn:aws:kms:us-west-2:111122223333:key/abc"
+
+
+def test_repack_step_omits_source_kms_key_when_model_has_none():
+    """With no model KMS key, source_kms_key is not sent (default encryption)."""
+    kwargs = _repack_kwargs_for_model_kms_key(None)
+
+    assert "source_kms_key" not in kwargs
+
+
+def test_repack_step_source_kms_key_respects_user_override():
+    """An explicit source_kms_key in repack_model_step_settings wins over the model key."""
+    kwargs = _repack_kwargs_for_model_kms_key(
+        "arn:aws:kms:us-west-2:111122223333:key/abc",
+        repack_model_step_settings={"source_kms_key": "my-source-key"},
+    )
+
+    assert kwargs["source_kms_key"] == "my-source-key"
+
+
 def test_repack_step_volume_kms_key_accepts_pipeline_variable():
     """A pipeline variable supplied as volume_kms_key_id must be forwarded unchanged."""
     from sagemaker.serve.model_builder import ModelBuilder

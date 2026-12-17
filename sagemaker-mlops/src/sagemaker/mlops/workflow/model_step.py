@@ -300,6 +300,12 @@ class ModelStep(ConfigurableRetryStep):
                     self._repack_model_step_settings.setdefault(
                         "volume_kms_key_id", fields["model_kms_key"]
                     )
+                    # The staged copy of an s3:// source_dir is uploaded with the same
+                    # key, so a bucket policy that requires the CMK accepts it (GH #6649).
+                    # setdefault so an explicit repack_model_step_settings override wins.
+                    self._repack_model_step_settings.setdefault(
+                        "source_kms_key", fields["model_kms_key"]
+                    )
                 repack_model_step = _RepackModelStep(
                     name="{}-{}-{}".format(self.name, _REPACK_MODEL_NAME_BASE, name_base),
                     sagemaker_session=(

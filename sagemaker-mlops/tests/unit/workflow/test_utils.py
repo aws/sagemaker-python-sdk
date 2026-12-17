@@ -634,6 +634,65 @@ class TestRepackModelStep:
         # the caller's URI is still what the repack script is told about
         assert step._source_dir == source_dir_uri
 
+    def _stage_s3_source(self, mock_session, temp_entry_point, **kwargs):
+        """Builds a _RepackModelStep with an s3:// source_dir and returns the
+        ``_save_model`` mock that uploaded the staged archive."""
+
+        def fake_download(source_dir, dest_path, session):
+            with tempfile.TemporaryDirectory() as seed:
+                seed_file = os.path.join(seed, "inference.py")
+                with open(seed_file, "w") as fh:
+                    fh.write("def model_fn(model_dir):\n    return model_dir\n")
+                with tarfile.open(dest_path, "w:gz") as t:
+                    t.add(seed_file, arcname="inference.py")
+
+        with patch("sagemaker.mlops.workflow._utils.image_uris.retrieve") as mock_retrieve:
+            with patch("sagemaker.train.ModelTrainer") as mock_trainer:
+                with patch("sagemaker.mlops.workflow._utils.TrainingStep.__init__") as mock_super:
+                    with patch(
+                        "sagemaker.mlops.workflow._utils.download_file_from_url",
+                        side_effect=fake_download,
+                    ):
+                        with patch(
+                            "sagemaker.mlops.workflow._utils._save_model"
+                        ) as mock_save_model:
+                            mock_retrieve.return_value = "sklearn-image:latest"
+                            mock_trainer.return_value = Mock(train=Mock(return_value=Mock()))
+                            mock_super.return_value = None
+
+                            _RepackModelStep(
+                                name="repack-step",
+                                sagemaker_session=mock_session,
+                                role="arn:aws:iam::123456789012:role/SageMakerRole",
+                                model_data="s3://bucket/model.tar.gz",
+                                entry_point=temp_entry_point,
+                                source_dir="s3://caller-bucket/prefix/sourcedir.tar.gz",
+                                **kwargs,
+                            )
+                            trainer_kwargs = mock_trainer.call_args[1]
+
+        mock_save_model.assert_called_once()
+        return mock_save_model, trainer_kwargs
+
+    def test_s3_source_dir_staged_with_source_kms_key(self, mock_session, temp_entry_point):
+        """GH #6649: the staged s3:// source archive must be uploaded with the
+        configured KMS key, not the bucket default."""
+        key = "arn:aws:kms:us-east-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+
+        mock_save_model, trainer_kwargs = self._stage_s3_source(
+            mock_session, temp_entry_point, source_kms_key=key
+        )
+
+        assert mock_save_model.call_args[1]["kms_key"] == key
+        # consumed by the step, never forwarded to ModelTrainer
+        assert "source_kms_key" not in trainer_kwargs
+
+    def test_s3_source_dir_staged_without_kms_key_by_default(self, mock_session, temp_entry_point):
+        """Without source_kms_key the staged archive keeps the default encryption."""
+        mock_save_model, _ = self._stage_s3_source(mock_session, temp_entry_point)
+
+        assert mock_save_model.call_args[1]["kms_key"] is None
+
     def test_properties_returns_parent_properties(self, mock_session, temp_entry_point):
         """Test properties returns parent class properties."""
         with patch("sagemaker.mlops.workflow._utils.image_uris.retrieve") as mock_retrieve:
