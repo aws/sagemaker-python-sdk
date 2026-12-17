@@ -34,7 +34,7 @@ from sagemaker.core.telemetry import Feature, _telemetry_emitter
 )
 @dataclass(frozen=True)
 class FieldCollision:
-    """One input field that the selected labeling configuration would overwrite."""
+    """One input-field collision found before a labeling submission."""
 
     field: str
     producer: str
@@ -98,13 +98,11 @@ def _prediction_field_and_option_fields(options: "LabelingOptions") -> Tuple[str
 
     option_fields = {}
     confidence = getattr(options, "confidence", None)
-    if confidence is not None and getattr(confidence, "method", None) is not None:
-        option_fields.update(
-            {
-                field: "--confidence-method %s" % confidence.method
-                for field in _fields.STATED_CONFIDENCE_FIELDS
-            }
-        )
+    if confidence is not None:
+        if confidence.method == "stated":
+            option_fields.update(
+                {field: "stated confidence method" for field in _fields.STATED_CONFIDENCE_FIELDS}
+            )
         if confidence.method == "verbalized":
             option_fields.update(
                 {
@@ -141,9 +139,9 @@ def validate_labeling_inputs(
         text_fields: Fields selected for model input.
         options: A required typed :class:`LabelingOptions` instance. Its ``TYPE``
             selects the task's prediction field from the request contract. A
-            configured classification ``confidence.method`` reserves
-            ``stated_confidence`` and ``agreement_confidence``; ``verbalized``
-            and ``recalibration`` reserve their additional output fields.
+            configured classification ``confidence.method="stated"`` reserves
+            ``stated_confidence`` and ``agreement_confidence``. ``verbalized`` and
+            ``recalibration`` reserve their additional output fields.
         authoritative_schema: Whether ``input_fields`` represents the full schema.
 
     Returns:
@@ -163,7 +161,7 @@ def validate_labeling_inputs(
     text_conflicts = set(_fields.reserved_text_field_conflicts(selected_text, prediction_field))
     overwritten_fields = set(_fields.JOB_ROW_FIELDS) | {prediction_field}
     hidden_only_fields = (
-        set(_fields.BLIND_FIELD_SET) | set(_fields.CONTAINER_BLIND_FIELDS)
+        set(_fields.REVIEW_HIDDEN_FIELDS) | set(_fields.CONTAINER_BLIND_FIELDS)
     ) - overwritten_fields
     collisions = []
     for field in sorted(fields):
@@ -188,7 +186,9 @@ def validate_labeling_inputs(
         elif field in option_fields:
             collisions.append(
                 FieldCollision(
-                    field, option_fields[field], "the selected option writes it on output rows"
+                    field,
+                    option_fields[field],
+                    "the selected option writes it on output rows",
                 )
             )
         elif field in hidden_only_fields:
@@ -196,7 +196,7 @@ def validate_labeling_inputs(
                 FieldCollision(
                     field,
                     "review flow",
-                    "a model-output field hidden from reviewers",
+                    "a field hidden from reviewers",
                     severity="warning",
                 )
             )

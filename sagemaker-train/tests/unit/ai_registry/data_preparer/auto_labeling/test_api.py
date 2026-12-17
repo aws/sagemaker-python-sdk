@@ -77,8 +77,36 @@ def test_preflight_reports_typed_option_output_collisions():
     ]
 
 
-@pytest.mark.parametrize("method", ["agreement", "stated", "verbalized"])
-def test_preflight_reports_confidence_output_collisions_for_every_method(method):
+def test_preflight_reports_stated_confidence_output_collisions():
+    report = validate_labeling_inputs(
+        ["text", "stated_confidence", "agreement_confidence"],
+        text_fields=["text"],
+        options=ClassificationLabelingOptions(
+            text_fields=["text"], confidence=Confidence(method="stated")
+        ),
+    )
+
+    assert report.safe_to_submit is False
+    assert [
+        (item.field, item.producer, item.reason, item.severity) for item in report.collisions
+    ] == [
+        (
+            "agreement_confidence",
+            "stated confidence method",
+            "the selected option writes it on output rows",
+            "error",
+        ),
+        (
+            "stated_confidence",
+            "stated confidence method",
+            "the selected option writes it on output rows",
+            "error",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("method", ["agreement", "verbalized"])
+def test_preflight_warns_when_other_confidence_methods_hide_stated_fields(method):
     report = validate_labeling_inputs(
         ["text", "stated_confidence", "agreement_confidence"],
         text_fields=["text"],
@@ -87,10 +115,22 @@ def test_preflight_reports_confidence_output_collisions_for_every_method(method)
         ),
     )
 
-    assert report.safe_to_submit is False
-    assert [(item.field, item.producer, item.severity) for item in report.collisions] == [
-        ("agreement_confidence", "--confidence-method %s" % method, "error"),
-        ("stated_confidence", "--confidence-method %s" % method, "error"),
+    assert report.safe_to_submit is True
+    assert [
+        (item.field, item.producer, item.reason, item.severity) for item in report.collisions
+    ] == [
+        (
+            "agreement_confidence",
+            "review flow",
+            "a field hidden from reviewers",
+            "warning",
+        ),
+        (
+            "stated_confidence",
+            "review flow",
+            "a field hidden from reviewers",
+            "warning",
+        ),
     ]
 
 
@@ -142,6 +182,22 @@ def test_preflight_warns_for_reviewer_hidden_field():
     assert report.safe_to_submit is True
     assert [(item.field, item.severity) for item in report.collisions] == [
         ("jury_votes", "warning"),
+    ]
+
+
+def test_preflight_warns_for_non_text_review_hidden_fields():
+    report = validate_labeling_inputs(
+        ["id", "text", "split", "_review_reason"],
+        text_fields=["text"],
+        options=_classification_options(),
+    )
+
+    assert report.safe_to_submit is True
+    assert [
+        (item.field, item.producer, item.reason, item.severity) for item in report.collisions
+    ] == [
+        ("_review_reason", "review flow", "a field hidden from reviewers", "warning"),
+        ("split", "review flow", "a field hidden from reviewers", "warning"),
     ]
 
 
