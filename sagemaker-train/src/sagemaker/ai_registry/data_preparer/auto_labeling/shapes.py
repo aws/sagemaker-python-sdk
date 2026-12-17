@@ -258,6 +258,7 @@ MASKS_KEYS = (
     "Corrector",
     "ClassView",
     "DuplicateReview",
+    "ClassHintField",
 )
 MASK_FORMATS = ("png", "rle", "polygon")
 # "sam_agreement" (the container's labeling.mask_quality) is a mask quality model fitted on the
@@ -671,7 +672,10 @@ class Masks(_LabelingModel):
     classifies the marked object. ``overlay`` refuses ``optimizer``, ``trained_vote``,
     ``demos.image_retrieval`` and a ``confidence.estimator``, whose calls send images
     without the mask; the job also needs one image per row and sends a row whose mask
-    it cannot draw to review. Unset keys take the job's defaults and are not sent.
+    it cannot draw to review. ``class_hint_field`` names a row column with the class the
+    customer supplies for each mask (gold rows too): a row whose labeled class differs
+    from it goes to review, and the certificate scores the gold rows by the same rule.
+    Unset keys take the job's defaults and are not sent.
     """
 
     field: StrictStr
@@ -684,8 +688,9 @@ class Masks(_LabelingModel):
     corrector: Optional[StrictStr] = None
     class_view: Optional[StrictStr] = None
     duplicate_review: Optional[StrictBool] = None
+    class_hint_field: Optional[StrictStr] = None
 
-    @field_validator("field", "gold_field")
+    @field_validator("field", "gold_field", "class_hint_field")
     @classmethod
     def _named(cls, value: Optional[str], info: ValidationInfo) -> Optional[str]:
         """Hold a mask column to a non-blank name of at most the service's 128 characters."""
@@ -764,6 +769,8 @@ class Masks(_LabelingModel):
         """A gold row carries both the given and the true mask, in two fields."""
         if self.gold_field is not None and self.gold_field == self.field:
             raise ValueError("masks.gold_field must differ from masks.field")
+        if self.class_hint_field is not None and self.class_hint_field in (self.field, self.gold_field):
+            raise ValueError("masks.class_hint_field must be its own field, not the mask field or the gold mask field")
         if self.judge not in (None, "none") and self.gold_field is None:
             raise ValueError(
                 f"masks.judge {self.judge!r} is fitted on the gold rows' true masks: it needs masks.gold_field"
@@ -1450,7 +1457,11 @@ class ClassificationLabelingOptions(_ScoredLabelingOptions):
         if clashing:
             raise ValueError(f"masks cannot be combined with {', '.join(clashing)}")
         columns = list(self.text_fields) + [self.image_field.field]
-        for name, value in (("field", self.masks.field), ("gold_field", self.masks.gold_field)):
+        for name, value in (
+            ("field", self.masks.field),
+            ("gold_field", self.masks.gold_field),
+            ("class_hint_field", self.masks.class_hint_field),
+        ):
             if value in columns:
                 raise ValueError(
                     f"masks.{name} is also the image field or a text field; a mask is its own field"
@@ -1458,6 +1469,8 @@ class ClassificationLabelingOptions(_ScoredLabelingOptions):
         label_field = self.evaluation_data.label_field if self.evaluation_data is not None else None
         if label_field is not None and self.masks.field == label_field:
             raise ValueError("masks.field must differ from the evaluation data's label_field")
+        if label_field is not None and self.masks.class_hint_field == label_field:
+            raise ValueError("masks.class_hint_field must differ from the evaluation data's label_field")
         if self.masks.class_view == "overlay":
             self._check_mask_overlay()
         if self.masks.gold_field is None:

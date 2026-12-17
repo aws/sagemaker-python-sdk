@@ -1880,7 +1880,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
 
 
 def _mask_row_fields(masks) -> List[str]:
-    """``Config.Masks`` ``Field`` and ``GoldField``, the mask columns a gold row keeps.
+    """``Config.Masks`` ``Field``, ``GoldField`` and ``ClassHintField``, the mask columns a gold row keeps.
 
     ``masks`` is an object or its JSON text; a value the request builder refuses later
     gives none here.
@@ -1892,7 +1892,8 @@ def _mask_row_fields(masks) -> List[str]:
             return []
     if not isinstance(masks, dict):
         return []
-    return [f for f in (masks.get("Field"), masks.get("GoldField")) if isinstance(f, str) and f]
+    keys = ("Field", "GoldField", "ClassHintField")
+    return [f for f in (masks.get(k) for k in keys) if isinstance(f, str) and f]
 
 
 def submit_round(  # pylint: disable=too-many-branches

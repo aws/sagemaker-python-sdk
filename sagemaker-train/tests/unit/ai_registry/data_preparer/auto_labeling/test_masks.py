@@ -183,6 +183,15 @@ def test_the_given_mask_field_may_not_be_the_gold_class_field():
     assert no_gold.masks.field == "gt_label"
 
 
+def test_class_hint_field_is_sent_by_its_service_name_and_must_be_its_own_column():
+    opts = _options(_masks(gold_field="true_mask", class_hint_field="supplied_class"))
+    assert opts.to_dataset_options()["Config"]["Masks"]["ClassHintField"] == "supplied_class"
+    for other, match in (("mask", "class_hint_field must be its own field"), ("true_mask", "class_hint_field must be its own field"),
+                         ("gt_label", "class_hint_field must differ from the evaluation data's label_field"), ("image", "is also the image field")):
+        with pytest.raises(ValidationError, match=match):
+            _options(_masks(gold_field="true_mask", class_hint_field=other))
+
+
 # --- the request builder and the document round trip -----------------------------------------
 
 
@@ -314,6 +323,17 @@ def test_gold_rows_keep_the_mask_fields(kw, as_text):
     assert len(sent) == len(rows)
     for row, gold in zip(rows, sent):
         assert gold["mask"] == row["mask"] and gold["true_mask"] == "t" + row["mask"]
+
+
+def test_gold_rows_keep_the_supplied_class_field(kw):
+    # Masks.ClassHintField: the certificate reads each gold row's supplied class from the gold file it is sent.
+    rows = _with_true_masks(kw)
+    with open(kw["eval_data"], "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(dict(r, true_mask="t" + r["mask"], supplied="a")) + "\n" for r in rows)
+    given = {"Field": "mask", "Format": "png", "GoldField": "true_mask", "ClassHintField": "supplied"}
+    plan = R.prepare_round(**kw, image_quality="fixed", masks=given)
+    sent = [json.loads(line) for line in plan.gold_text.splitlines()]
+    assert len(sent) == len(rows) and all(g["supplied"] == "a" for g in sent)
 
 
 def test_gold_rows_without_masks_are_unchanged(kw):
