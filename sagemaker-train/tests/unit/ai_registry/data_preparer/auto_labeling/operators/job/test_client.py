@@ -511,6 +511,22 @@ class TestReadResults:
         )
         assert set(res["files"]) == {"Labels"} and res["review_dataset_arn"] == "arn:job-review"
 
+    def test_empty_artifact_selection_downloads_no_artifacts(self, tmp_path, monkeypatch):
+        s3 = _s3_with_job()
+        s = self._summary()
+        monkeypatch.setattr(
+            LabelingSummary, "from_dataset", classmethod(lambda cls, arn, sagemaker_session=None: s)
+        )
+        monkeypatch.setattr(J, "_region_bound_session", lambda region: None)
+        monkeypatch.setattr(_s3, "s3_client", lambda region: s3)
+
+        result = J.read_job_results(
+            region="us-west-2", dataset_arn=LABELED, dest_dir=str(tmp_path), names=()
+        )
+
+        assert result["files"] == {}
+        assert s3.downloads == []
+
     def _read(self, tmp_path, monkeypatch, s3):
         s = self._summary()
         monkeypatch.setattr(
