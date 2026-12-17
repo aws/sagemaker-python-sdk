@@ -128,6 +128,7 @@ class StepLog:
         self.history = []
 
     def record(self, status, **data):
+        """Record the step's status, add it to the history and log it."""
         self.status = status
         self.history.append({"status": getattr(status, "value", status)})
         _logger.info("step: %s", getattr(status, "value", status))
@@ -234,8 +235,10 @@ def _target_from_inputs(ctx, inputs):
 
 
 def group_prep(ctx, inputs, log=None):
-    """Check the split, call the target once, write APO's input, publish the initial
-    prompt and write its held-out eval dataset. Returns ``prep.json``."""
+    """Check the split, call the target once and write APO's input.
+
+    Also publish the initial prompt and write its held-out eval dataset. Returns ``prep.json``.
+    """
     from .apo_backend import write_apo_input
     from .grader_bridge import GraderBridge
     from .phases import prepare_data
@@ -301,9 +304,11 @@ def heldout_rows(ctx):
 
 
 def _prep_from_file(ctx, inputs, log):
-    """``Prepare`` for ``task="s3://..."``: check the caller's APO file, copy it into
-    the run prefix as is (no rendering), publish its ``promptTemplate`` as the
-    initial prompt and render the eval rows with that template."""
+    """``Prepare`` for ``task="s3://..."``: check the caller's APO file and copy it into the run prefix.
+
+    The file is copied as is (no rendering). Its ``promptTemplate`` is published as the initial
+    prompt, and the eval rows are rendered with that template.
+    """
     from .contract_rules import check_apo_file, check_file_eval_rows
 
     s3 = _s3_client(ctx)
@@ -354,9 +359,11 @@ def _prep_target(ctx, inputs, log):
 
 
 def _prep_component(ctx, inputs):
-    """``from_model_package``: create the run's ONE inference component on the
-    endpoint the deploy steps made, wait for InService and call it once. APO's
-    ``modelId`` is then the component ARN (not live-tested)."""
+    """``from_model_package``: create the run's ONE inference component on the deploy steps' endpoint.
+
+    Wait for InService and call it once. APO's ``modelId`` is then the component ARN (not
+    live-tested).
+    """
     from .phases import _preflight
     from .target import EndpointSource, TargetRef
     from .target_deploy import component_arn, deploy_component, deploy_name
@@ -381,9 +388,11 @@ def _prep_component(ctx, inputs):
 
 
 def group_optimize(ctx, inputs, log=None, s3=None, bedrock=None):
-    """``optimize``: the mock (echo the initial prompt as APO-shaped output, no Bedrock
-    call, Req 2.1) or, with ``--in-apo-mode container``, a real Bedrock APO job.
-    Returns ``optimize.json``."""
+    """``optimize``: the mock, or with ``--in-apo-mode container`` a real Bedrock APO job.
+
+    The mock echoes the initial prompt as APO-shaped output with no Bedrock call (Req 2.1). Returns
+    ``optimize.json``.
+    """
     from .apo_backend import EchoAPOBackend
 
     if not inputs.get("apo_input_s3"):
@@ -535,9 +544,11 @@ def _run_container_apo(ctx, inputs, output_uri, bedrock=None):
 
 
 def group_finalize(ctx, inputs, log=None, s3=None, sagemaker_client=None):
-    """Read the APO output, publish the optimized prompt, write its held-out eval
-    dataset and ``results.json`` at the run prefix, then the run's lineage (S18,
-    fail-soft). Returns ``summary.json``."""
+    """Read the APO output and publish the optimized prompt.
+
+    Also write its held-out eval dataset and ``results.json`` at the run prefix, then the run's
+    lineage (S18, fail-soft). Returns ``summary.json``.
+    """
     import hashlib
     import json
 
@@ -614,9 +625,11 @@ def _record_lineage(ctx, layout, optimized_text, sagemaker_client=None):
 
 
 def group_delete(ctx, inputs, log=None, sagemaker_client=None, lambda_client=None):
-    """Delete the run's endpoint, endpoint config and models (by the names the deploy
-    steps report) on the run's plane, and the grader Lambda the run made. Fails only
-    when the endpoint delete fails."""
+    """Delete the run's endpoint, endpoint config and models on the run's plane.
+
+    The names are the ones the deploy steps report. It also deletes the grader Lambda the run made.
+    Fails only when the endpoint delete fails.
+    """
     from .grader_bridge import delete_owned_grader
     from .target_deploy import _ctx_client, delete_by_names
 
