@@ -63,6 +63,7 @@ from sagemaker.serve.model_server.tensorflow_serving.prepare import (
 )
 from sagemaker.serve.model_server.smd.prepare import prepare_for_smd
 from sagemaker.serve.model_server.multi_model_server.prepare import prepare_for_mms
+from sagemaker.serve.validations.check_integrity import PICKLE_SHA256_ENV_VAR
 
 # MLflow imports
 from sagemaker.serve.model_format.mlflow.constants import MLFLOW_MODEL_PATH
@@ -193,7 +194,7 @@ class _ModelBuilderServers(object):
 
             # Prepare TorchServe artifacts for local container mode
             if self.mode == Mode.LOCAL_CONTAINER and self.model_path:
-                prepare_for_torchserve(
+                self.env_vars[PICKLE_SHA256_ENV_VAR] = prepare_for_torchserve(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,
@@ -202,7 +203,7 @@ class _ModelBuilderServers(object):
                     inference_spec=self.inference_spec,
                 )
             if self.mode == Mode.SAGEMAKER_ENDPOINT and self.model_path:
-                prepare_for_torchserve(
+                self.env_vars[PICKLE_SHA256_ENV_VAR] = prepare_for_torchserve(
                     model_path=self.model_path,
                     shared_libs=self.shared_libs,
                     dependencies=self.dependencies,
@@ -662,7 +663,7 @@ class _ModelBuilderServers(object):
             raise ValueError("image_uri is required for TensorFlow Serving deployment")
 
         # Prepare TensorFlow Serving artifacts for local container mode
-        prepare_for_tf_serving(
+        self.env_vars[PICKLE_SHA256_ENV_VAR] = prepare_for_tf_serving(
             model_path=self.model_path,
             shared_libs=self.shared_libs,
             dependencies=self.dependencies,

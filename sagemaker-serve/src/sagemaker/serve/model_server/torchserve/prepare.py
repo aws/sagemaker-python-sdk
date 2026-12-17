@@ -26,12 +26,15 @@ def prepare_for_torchserve(
     session: Session,
     image_uri: str,
     inference_spec: InferenceSpec = None,
-) -> None:
+) -> str:
     """This is a one-line summary of the function.
 
-    Nothing is returned: the SHA-256 digest of ``serve.pkl`` is recorded in
-    ``metadata.json`` and verified against it in the container, so there is no secret to
-    hand back to the caller.
+    The SHA-256 digest of ``serve.pkl`` is recorded in ``metadata.json`` and returned so the
+    caller can pin it in the container environment (``SAGEMAKER_SERVE_PICKLE_SHA256``), where
+    it is verified before ``serve.pkl`` is loaded. The digest is not a secret.
+
+    Returns:
+        str: The SHA-256 hex digest of ``serve.pkl``.
 
     Args:
         model_path (str) : Argument
@@ -73,3 +76,4 @@ def prepare_for_torchserve(
     hash_value = compute_hash(buffer=buffer)
     with open(str(code_dir.joinpath("metadata.json")), "wb") as metadata:
         metadata.write(_MetaData(hash_value).to_json())
+    return hash_value
