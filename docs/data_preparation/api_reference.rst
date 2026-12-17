@@ -53,6 +53,13 @@ LabelingSummary
    :members: from_dataset
    :undoc-members:
 
+Public auto-labeling helpers
+----------------------------
+
+.. automodule:: sagemaker.ai_registry.data_preparer.auto_labeling.api
+   :members:
+   :undoc-members:
+
 Exceptions
 ----------
 
