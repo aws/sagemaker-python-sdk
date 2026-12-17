@@ -96,6 +96,7 @@ class PipelineRunState:
     # --- clients ----------------------------------------------------------- #
     @property
     def sm(self):
+        """The SageMaker client for the run's plane, created on first use."""
         if self._sm is None:
             from .target_deploy import plane_sagemaker_client
 
@@ -106,6 +107,7 @@ class PipelineRunState:
 
     @property
     def s3(self):
+        """The S3 client, created on first use."""
         if self._s3 is None:
             from .aws_clients import client
 
@@ -114,6 +116,7 @@ class PipelineRunState:
 
     # --- execution --------------------------------------------------------- #
     def describe(self) -> Dict[str, Any]:
+        """``DescribePipelineExecution`` for this run's execution."""
         return self.sm.describe_pipeline_execution(PipelineExecutionArn=self.execution_arn)
 
     def status(self) -> str:
@@ -290,8 +293,10 @@ class PipelineRunState:
         return self.state_file(FINALIZE, "summary.json", steps=steps)
 
     def eval_job_arns(self, steps=None) -> Dict[str, str]:
-        """``{"initial": arn, "optimized": arn}`` from the eval steps' ``Job`` metadata
-        (only the eval steps the run has)."""
+        """``{"initial": arn, "optimized": arn}`` from the eval steps' ``Job`` metadata.
+
+        Only the eval steps the run has.
+        """
         steps = self.steps() if steps is None else steps
         out = {}
         for key, step_name in EVAL_STEPS.items():
@@ -302,8 +307,11 @@ class PipelineRunState:
         return out
 
     def eval_scores(self, primary_metric=None, steps=None) -> Dict[str, Dict[str, Any]]:
-        """Normalized held-out scores of each finished eval job, read the way
-        ``GenAIEvaluationJob.scores()`` reads them (the job's ``_scores.json``)."""
+        """Normalized held-out scores of each finished eval job.
+
+        They are read the way ``GenAIEvaluationJob.scores()`` reads them (the job's
+        ``_scores.json``).
+        """
         from .evaluation import GenAIEvaluationJob, normalize_scores
 
         scores = {}

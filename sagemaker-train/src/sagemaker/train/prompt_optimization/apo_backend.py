@@ -79,10 +79,12 @@ def apo_client_token(run_id: Optional[str], replaces: Optional[str] = None) -> s
 
 
 def create_apo_job(create, ctx, **request):
-    """``create(**request)`` with the managed policy's tags (the marker, the run id
-    and the project id, in Bedrock's ``[{key, value}]`` form). The policy requires
-    them on ``CreateAdvancedPromptOptimizationJob`` and admits no other key, so the
-    caller's tags stay off the job (they go on the SageMaker resources instead)."""
+    """``create(**request)`` with the managed policy's tags.
+
+    The tags are the marker, the run id and the project id, in Bedrock's ``[{key, value}]`` form.
+    The policy requires them on ``CreateAdvancedPromptOptimizationJob`` and admits no other key, so
+    the caller's tags stay off the job (they go on the SageMaker resources instead).
+    """
     from .tags import as_bedrock_list, policy_tags
 
     return create(**dict(request, tags=as_bedrock_list(policy_tags(ctx))))
@@ -201,9 +203,9 @@ class APOBackend(abc.ABC):
 
 
 class EchoAPOBackend(APOBackend):
-    """Mock backend: makes NO Bedrock ``CreateAdvancedPromptOptimizationJob`` call and
-    returns the initial prompt unchanged, so a downstream A/B evaluates the same
-    prompt twice.
+    """Mock backend: makes NO Bedrock ``CreateAdvancedPromptOptimizationJob`` call.
+
+    It returns the initial prompt unchanged, so a downstream A/B evaluates the same prompt twice.
 
     Used for end-to-end wiring tests where APO itself is out of scope (e.g. the model
     is not APO-eligible, or we only want to exercise provision -> publish -> gen-2
@@ -231,6 +233,7 @@ class EchoAPOBackend(APOBackend):
         return self._s3
 
     def optimize(self, ctx, on_submit=None) -> OptimizeResult:
+        """Return the initial prompt as the optimized one, without calling Bedrock."""
         region = ctx.region or "us-west-2"
         account = getattr(ctx, "account", None) or "000000000000"
         run_id = getattr(ctx, "run_id", None) or "run"
@@ -273,8 +276,9 @@ class EchoAPOBackend(APOBackend):
 
 
 class BedrockAPOBackend(APOBackend):
-    """Real backend: build input JSONL -> S3 -> CreateAdvancedPromptOptimizationJob
-    -> poll GetAdvancedPromptOptimizationJob -> read the output prefix.
+    """Real backend: build input JSONL -> S3 -> CreateAdvancedPromptOptimizationJob.
+
+    Then poll GetAdvancedPromptOptimizationJob and read the output prefix.
 
     The target modelId is ``ctx.target_ref.identifier`` when an endpoint/component
     was resolved (a SageMaker endpoint or inference-component ARN, which the prod
@@ -336,6 +340,7 @@ class BedrockAPOBackend(APOBackend):
         self.endpoint_url = endpoint_url
 
     def optimize(self, ctx, on_submit=None) -> OptimizeResult:
+        """Run one APO job end to end (needs ``poll=True``): submit it, wait for it and read the output."""
         if not self.poll:
             raise ValueError("[PySDK Error] inline optimize requires poll=True")
         import boto3  # lazy: keep the package import-light / offline
@@ -419,12 +424,13 @@ class BedrockAPOBackend(APOBackend):
         )
 
     def _await(self, bedrock, job_arn: str) -> str:
-        """Poll until the job is Completed or PartiallyCompleted and return that
-        status; raise on any other terminal state or on timeout (stopping the job).
-        APO emits no EventBridge events, so we poll with exponential backoff
-        (``interval_s`` growing to ``max_interval_s``). Status is compared
-        case-insensitively (the API returns ``Completed``; some callers saw
-        ``COMPLETED``)."""
+        """Poll until the job is Completed or PartiallyCompleted and return that status.
+
+        Raise on any other terminal state or on timeout (stopping the job). APO emits no EventBridge
+        events, so we poll with exponential backoff (``interval_s`` growing to ``max_interval_s``).
+        Status is compared case-insensitively (the API returns ``Completed``; some callers saw
+        ``COMPLETED``).
+        """
         deadline = time.time() + self.timeout_s
         transient = 0
         delay = self.interval_s

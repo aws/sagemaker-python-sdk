@@ -157,8 +157,10 @@ def associate(sm, source_arn: str, destination_arn: str, edge: str) -> None:
 
 
 def project_context_arn(sm, project_id: Optional[str]) -> Optional[str]:
-    """The project's lineage Context: ``<project id>-aws-project`` by name, else a
-    ``Project`` Context whose source names the project. None when not found."""
+    """The project's lineage Context: ``<project id>-aws-project`` by name.
+
+    Otherwise a ``Project`` Context whose source names the project. None when not found.
+    """
     if not project_id:
         return None
     try:
@@ -179,9 +181,11 @@ def project_context_arn(sm, project_id: Optional[str]) -> Optional[str]:
 
 
 def dataset_node_arn(sm, dataset_version: Optional[str]) -> Optional[str]:
-    """The Lineage service's node for a registered DataSet version (``SourceUri`` = its
-    hub-content ARN). None for any other handle (an S3 URI, an inline marker) or when
-    the service made no node; never created here."""
+    """The Lineage service's node for a registered DataSet version.
+
+    ``SourceUri`` is its hub-content ARN. None for any other handle (an S3 URI, an inline marker) or
+    when the service made no node; never created here.
+    """
     if not dataset_version or ":hub-content/" not in str(dataset_version):
         return None
     for summary in sm.list_artifacts(SourceUri=str(dataset_version)).get("ArtifactSummaries", []):
@@ -191,8 +195,11 @@ def dataset_node_arn(sm, dataset_version: Optional[str]) -> Optional[str]:
 
 
 def optimize_step_node_arn(sm, execution_arn: Optional[str]) -> Optional[str]:
-    """The ``PromptOptimization`` step's processing job, as the trial component the
-    Lineage service made for it. None outside a pipeline run or before the step ran."""
+    """The ``PromptOptimization`` step's processing job, as a trial component.
+
+    It is the trial component the Lineage service made for the job. None outside a pipeline run or
+    before the step ran.
+    """
     if not execution_arn:
         return None
     pages = sm.get_paginator("list_pipeline_execution_steps").paginate(
@@ -293,9 +300,11 @@ def record_lineage(
 
 
 def record_execution(sm, ctx, execution_arn: Optional[str]) -> Optional[str]:
-    """The pipeline run's node: a ``PipelineExecution`` Artifact (``SourceUri`` = the
-    execution ARN, no name, since names are account-unique) --ContributedTo--> the
-    project's Context. Returns the Artifact ARN. Fail-soft; skipped with no project.
+    """The pipeline run's node: a ``PipelineExecution`` Artifact.
+
+    ``SourceUri`` is the execution ARN, with no name since names are account-unique. It
+    --ContributedTo--> the project's Context. Returns the Artifact ARN. Fail-soft; skipped with no
+    project.
 
     A missing project Context is logged as a warning: the run is live and correct,
     but it is not listed in the project until it is associated.

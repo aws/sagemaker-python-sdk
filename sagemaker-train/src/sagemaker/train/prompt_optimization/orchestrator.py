@@ -199,6 +199,7 @@ class PipelineOrchestrator(Orchestrator):
         self._state = None
 
     def execute(self, ctx, manifest, resume=False):
+        """Start the pipeline, or resume (retry) the same execution when ``resume`` is set."""
         # No RunManifest (design 5.5): the run state is the execution. resume()
         # retries that same execution.
         if resume:
@@ -208,6 +209,7 @@ class PipelineOrchestrator(Orchestrator):
 
     @property
     def execution_arn(self) -> Optional[str]:
+        """The execution ARN: the one set here, else the execution object's ``arn``."""
         if self._execution_arn:
             return self._execution_arn
         return getattr(self._execution, "arn", None)
@@ -290,9 +292,11 @@ class PipelineOrchestrator(Orchestrator):
         self._record_execution(ctx)
 
     def _record_execution(self, ctx: RunContext) -> None:
-        """The run's node in the project's lineage, written here and not in a step: a
-        run that fails early would never reach a step (the reference pipelines skill's
-        rule). Fail-soft; offline runs skip it."""
+        """The run's node in the project's lineage, written here and not in a step.
+
+        A run that fails early would never reach a step (the reference pipelines skill's rule).
+        Fail-soft; offline runs skip it.
+        """
         if getattr(ctx, "offline", False) or not self._execution_arn:
             return
         from .lineage import record_execution
@@ -307,8 +311,9 @@ class PipelineOrchestrator(Orchestrator):
 
     @staticmethod
     def _target_model(ctx: RunContext) -> str:
-        """``TargetModel``: the Bedrock model id, the existing endpoint's ARN, or -- for
-        a run that deploys its own target -- the hub-content or model-package ARN.
+        """``TargetModel``: the Bedrock model id or the existing endpoint's ARN.
+
+        For a run that deploys its own target, it is the hub-content or model-package ARN.
 
         Never ''. ``StartPipelineExecution`` rejects an empty parameter value, so an
         empty ``TargetModel`` made every JumpStart and model-package run fail to
@@ -330,8 +335,9 @@ class PipelineOrchestrator(Orchestrator):
 
     @staticmethod
     def _pipeline_tags(ctx: RunContext) -> List[Dict[str, str]]:
-        """The tags upserted onto the project's SHARED pipeline: ``sagemaker:project-id``
-        only (S3).
+        """The tags upserted onto the project's SHARED pipeline.
+
+        Only ``sagemaker:project-id`` (S3).
 
         Upsert merges a pipeline's old tags with the new ones, so per-run values
         (the caller's ``tags``, the run's Leaderboard) would pile up across runs and,
@@ -344,8 +350,9 @@ class PipelineOrchestrator(Orchestrator):
 
     @staticmethod
     def _provenance_tags(ctx: RunContext) -> List[Dict[str, str]]:
-        """Project-provenance tags of each of the run's step jobs (not the pipeline:
-        see :meth:`_pipeline_tags`).
+        """Project-provenance tags of each of the run's step jobs.
+
+        These are not pipeline tags: see :meth:`_pipeline_tags`.
 
         The execution cannot carry tags (AddTags on it is rejected); it stays
         attributable through the step jobs' auto-applied
@@ -456,8 +463,10 @@ class PipelineOrchestrator(Orchestrator):
         )
 
     def _pipeline_name(self, ctx: RunContext) -> str:
-        """``apo-<project_id>`` (name-safe, at most 82 characters) when the run names a
-        project, else ``apo-<project_name>``: one pipeline per project (Req 6.3)."""
+        """``apo-<project_id>`` (name-safe, at most 82 characters) when the run names a project.
+
+        Else ``apo-<project_name>``: one pipeline per project (Req 6.3).
+        """
         if self.pipeline_name:
             return self.pipeline_name[:256]
         project_id = getattr(ctx, "project_id", None)
@@ -510,7 +519,7 @@ class PipelineOrchestrator(Orchestrator):
         return self._state
 
     def status(self, ctx: Optional[RunContext] = None) -> str:
-        """The execution status (``DescribePipelineExecution``)."""
+        """The execution's status, as ``DescribePipelineExecution`` reports it."""
         return self._run_state(ctx).status()
 
     def wait(self, manifest: Optional[RunManifest] = None) -> None:

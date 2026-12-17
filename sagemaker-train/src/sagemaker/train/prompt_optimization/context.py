@@ -47,8 +47,10 @@ def preflight_max_tokens(ctx) -> int:
 
 
 def eval_inference_params(ctx) -> Dict[str, str]:
-    """``GenAIEvaluator`` ``inference_params`` for the eval jobs: only what the caller
-    set, as strings (unset => no key, so the model default applies)."""
+    """``GenAIEvaluator`` ``inference_params`` for the eval jobs.
+
+    Only what the caller set, as strings (unset => no key, so the model default applies).
+    """
     params: Dict[str, str] = {}
     if getattr(ctx, "max_tokens", None) is not None:
         params["max_tokens"] = str(int(ctx.max_tokens))

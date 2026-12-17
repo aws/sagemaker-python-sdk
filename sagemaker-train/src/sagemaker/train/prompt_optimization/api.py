@@ -10,8 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""Builds a prompt optimization run: ``optimize_prompt`` (internal; callers use
-``PromptOptimizer``).
+"""Builds a prompt optimization run: ``optimize_prompt`` (internal; callers use ``PromptOptimizer``).
 
 This builds (but does not start) a run. It defaults to the REAL backends: with
 ``offline=False`` (the default) it resolves the caller's account via STS and wires
@@ -68,8 +67,10 @@ def _normalize_endpoint(endpoint: Any) -> Optional[str]:
 
 
 def _resolve_region_account(region: Optional[str], sagemaker_session: Any = None):
-    """Resolve the effective region and the caller's account id via STS, from the
-    caller's boto session when given (D10), else the default session."""
+    """Resolve the effective region and the caller's account id via STS.
+
+    Uses the caller's boto session when given (D10), else the default session.
+    """
     import boto3
 
     from .aws_clients import boto_session, client

@@ -115,8 +115,11 @@ def check_tags(tags: Optional[List[Any]], project_id: Optional[str] = None) -> L
 
 
 def run_tags(ctx) -> List[Tag]:
-    """``sagemaker:project-id`` (when known) plus the caller's tags, for the SageMaker
-    resources the run creates (never for Bedrock or Lambda ones: :func:`policy_tags`)."""
+    """``sagemaker:project-id`` (when known) plus the caller's tags.
+
+    They go on the SageMaker resources the run creates (never on Bedrock or Lambda ones:
+    :func:`policy_tags`).
+    """
     tags: List[Tag] = []
     project_id = getattr(ctx, "project_id", None)
     if project_id:
@@ -128,9 +131,11 @@ def run_tags(ctx) -> List[Tag]:
 
 
 def policy_tags(ctx) -> List[Tag]:
-    """The tags for a Bedrock prompt, prompt version, APO job or grader Lambda: the
-    managed policy's marker, the run id (when known) and the project id (when known).
-    Exactly the keys the policy's allowlist admits; the caller's tags are left out."""
+    """The tags for a Bedrock prompt, prompt version, APO job or grader Lambda.
+
+    They are the managed policy's marker, the run id (when known) and the project id (when known):
+    exactly the keys the policy's allowlist admits. The caller's tags are left out.
+    """
     tags: List[Tag] = [{"Key": MANAGED_TAG, "Value": "true"}]
     run_id = getattr(ctx, "run_id", None)
     if run_id:
@@ -157,9 +162,11 @@ BASE_MODEL_ID_KEY = "sagemaker:base-model-id"
 
 
 def base_model_id(ctx) -> Optional[str]:
-    """The target's base model id for the leaderboard: a hub model's id, or a Bedrock
-    model id. ``None`` when the run knows only an endpoint or a model package; the
-    caller can pass ``sagemaker:base-model-id`` in ``tags`` then."""
+    """The target's base model id for the leaderboard.
+
+    A hub model's id, or a Bedrock model id. ``None`` when the run knows only an endpoint or a model
+    package; the caller can pass ``sagemaker:base-model-id`` in ``tags`` then.
+    """
     from .target_deploy import is_model_package_arn, parse_hub_model_arn
 
     model = str(getattr(ctx, "model", None) or "")
@@ -179,7 +186,8 @@ def base_model_label(base: str, prompt: Optional[str]) -> str:
     them apart (the leaderboard team's suggestion until a caller display name is
     supported). Live on prod, an endpoint candidate keeps this value as sent; a
     Bedrock candidate's label is the model id whatever the tag says. The base is cut
-    so the value stays inside the 256-character tag limit."""
+    so the value stays inside the 256-character tag limit.
+    """
     if not prompt:
         return base
     suffix = " - %s prompt" % prompt
@@ -192,7 +200,8 @@ def leaderboard_label_tags(ctx, prompt: Optional[str] = None) -> List[Tag]:
     ``prompt`` (``initial`` / ``optimized``) suffixes the base model, so the two
     rows of a run differ. The caller's own ``sagemaker:base-model-id`` is the base
     when given, and is suffixed the same way; any other key the caller set wins
-    and is left out here."""
+    and is left out here.
+    """
     own = {t["Key"]: t["Value"] for t in caller_tags(ctx)}
     labels = [{"Key": AUGMENTATION_TECHNIQUE_KEY, "Value": AUGMENTATION_TECHNIQUE}]
     model_id = own.get(BASE_MODEL_ID_KEY) or base_model_id(ctx)
@@ -202,6 +211,7 @@ def leaderboard_label_tags(ctx, prompt: Optional[str] = None) -> List[Tag]:
 
 
 def as_map(tags: List[Tag]) -> Dict[str, str]:
+    """Convert ``[{Key, Value}]`` tags to a ``{key: value}`` dict."""
     return {t["Key"]: t["Value"] for t in tags}
 
 
