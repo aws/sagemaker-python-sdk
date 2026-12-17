@@ -21,7 +21,14 @@ from __future__ import absolute_import
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Tuple
 
+from sagemaker.core.experimental import experimental
+from sagemaker.core.telemetry import Feature, _telemetry_emitter
 
+
+@experimental(
+    since="3.33.0",
+    note="The preflight collision checks and report fields may change based on labeling workflows.",
+)
 @dataclass(frozen=True)
 class FieldCollision:
     """One input field that the selected labeling configuration would overwrite."""
@@ -32,6 +39,10 @@ class FieldCollision:
     severity: str = "error"
 
 
+@experimental(
+    since="3.33.0",
+    note="The preflight collision checks and report fields may change based on labeling workflows.",
+)
 @dataclass(frozen=True)
 class LabelingPreflightReport:
     """The deterministic input-field safety result before a labeling submission."""
@@ -79,6 +90,11 @@ def _enabled_option_flags(options: Optional[Any]) -> set:
     return flags
 
 
+@experimental(
+    since="3.33.0",
+    note="The preflight collision checks and report fields may change based on labeling workflows.",
+)
+@_telemetry_emitter(feature=Feature.DATA_PREPARATION, func_name="validate_labeling_inputs")
 def validate_labeling_inputs(
     input_fields: Iterable[str],
     *,
