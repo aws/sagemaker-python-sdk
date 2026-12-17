@@ -27,10 +27,8 @@ from sagemaker.train.rft.models import RolloutMetadata
 
 logger = logging.getLogger(__name__)
 
-# The token is a SigV4 presign made with temporary credentials, so it stops verifying when
-# those credentials expire, whatever its own expiry. botocore refreshes credentials that
-# expire within 10 minutes before handing them out, so regenerating every 5 minutes keeps
-# at least about 5 minutes of validity on the token in use.
+# The RFT Runtime Service rejects a token about 15 minutes after it is signed, so regenerating
+# every 5 minutes keeps the token in use well inside that.
 _TOKEN_REFRESH_SECONDS = 300
 
 _HOP_BY_HOP_HEADERS = frozenset(
