@@ -18,9 +18,12 @@ the US the one direct call the operators make (spec induction, :mod:`._bedrock`)
 own geography profile (``eu.<model>`` from eu-west-2, ``jp.<model>`` from ap-northeast-1, ...); in a
 US region the id is called exactly as named.
 
-The tables are explicit, from ``aws bedrock list-inference-profiles`` in each region listed,
-2026-12-10, because the profile list differs inside one geography. The unit tests check them
-against ``inference_profiles.json``. A region or model the tables do not name is
+The tables are explicit, from ``aws bedrock list-inference-profiles`` in each region listed, on
+the date in ``TABLES_AS_OF``, because the profile list differs inside one geography. They are a
+snapshot: Bedrock adds profiles and regions over time. To refresh, run
+``tests/unit/ai_registry/data_preparer/auto_labeling/refresh_inference_profiles.py --write``,
+copy its changes here, and run ``test_profiles.py``, which checks these tables against
+``inference_profiles.json``. A region or model the tables do not name is
 refused before any call, never guessed. ``apac.`` holds none of these models, so
 ap-northeast-2 and ap-southeast-1 are not mapped; Claude Sonnet 4.5 (regional calls refused as a legacy
 model) is left out.
@@ -29,6 +32,9 @@ model) is left out.
 from __future__ import absolute_import
 
 from typing import Dict, FrozenSet, Optional
+
+# The date the tables below were last read from the live API (matches ``as_of`` in the fixture).
+TABLES_AS_OF = "2026-12-18"
 
 # The US regions: a ``us.`` id is called unchanged there.
 US_REGIONS: FrozenSet[str] = frozenset({"us-east-1", "us-east-2", "us-west-1", "us-west-2"})
@@ -61,7 +67,7 @@ _IN: FrozenSet[str] = frozenset({"ap-south-1"})
 # models, which have ``global.`` ones only).
 INFERENCE_PROFILE_SOURCE_REGIONS: Dict[str, Dict[str, FrozenSet[str]]] = {
     "anthropic.claude-haiku-4-5-20251001-v1:0": {"eu": _EU5, "jp": _JP, "au": _AU, "in": _IN},
-    "anthropic.claude-haiku-5-5": {"eu": _EU5, "jp": _JP, "au": _AU},
+    "anthropic.claude-haiku-5-5": {"eu": _EU5, "jp": _JP, "au": _AU, "in": _IN},
     "anthropic.claude-sonnet-4-6": {"eu": _EU5, "jp": _JP, "au": _AU},
     "anthropic.claude-sonnet-5": {"eu": _EU5, "au": _AU, "in": _IN},
     "anthropic.claude-opus-4-6-v1": {"eu": _EU5, "au": _AU},
