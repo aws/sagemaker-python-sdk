@@ -33,6 +33,13 @@ class _Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append({"path": self.path, "headers": self.headers, "body": body})
+        if self.headers["Authorization"] in self.server.rejected:
+            response = b'{"error": {"code": "access_denied"}}'
+            self.send_response(403)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+            return
         self.send_response(200)
         if body.get("stream"):
             self.send_header("Content-Type", "text/event-stream")
@@ -56,6 +63,7 @@ class _Upstream(BaseHTTPRequestHandler):
 def upstream(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     server.received = []
+    server.rejected = set()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("RFT_RUNTIME_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
     yield server
@@ -173,3 +181,17 @@ def test_regenerates_token_after_5_minutes(upstream, tokens, monkeypatch):
 
     sent = [received["headers"]["Authorization"] for received in upstream.received]
     assert sent == ["Bearer token-1", "Bearer token-1", "Bearer token-2"]
+
+
+def test_retries_once_with_a_new_token_after_an_auth_failure(upstream, tokens):
+    set_rollout_context(METADATA)
+    proxy = get_inference_proxy()
+
+    upstream.rejected = {"Bearer token-1"}
+    assert _complete(proxy).status_code == 200
+    # A second rejection is passed through instead of retried again.
+    upstream.rejected = {"Bearer token-2", "Bearer token-3"}
+    assert _complete(proxy).status_code == 403
+
+    sent = [received["headers"]["Authorization"] for received in upstream.received]
+    assert sent == ["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]

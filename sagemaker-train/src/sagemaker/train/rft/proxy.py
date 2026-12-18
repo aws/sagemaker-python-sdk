@@ -128,9 +128,9 @@ class _InferenceProxy:
         self._server.shutdown()
         self._server.server_close()
 
-    def _bearer(self) -> str:
+    def _bearer(self, force_refresh: bool = False) -> str:
         with self._token_lock:
-            if time.monotonic() - self._token_time > _TOKEN_REFRESH_SECONDS:
+            if force_refresh or time.monotonic() - self._token_time > _TOKEN_REFRESH_SECONDS:
                 self._token = generate_token(region=self._region)
                 self._token_time = time.monotonic()
             return f"Bearer {self._token}"
@@ -188,9 +188,10 @@ def _handler_class(proxy: _InferenceProxy) -> type[BaseHTTPRequestHandler]:
                 if name.lower() not in _DROPPED_REQUEST_HEADERS
             }
             headers.update(proxy._headers)
-            headers["Authorization"] = proxy._bearer()
-            try:
-                upstream = requests.request(
+
+            def send(force_refresh: bool = False) -> requests.Response:
+                headers["Authorization"] = proxy._bearer(force_refresh)
+                return requests.request(
                     self.command,
                     proxy._endpoint + self.path,
                     data=body,
@@ -199,6 +200,13 @@ def _handler_class(proxy: _InferenceProxy) -> type[BaseHTTPRequestHandler]:
                     timeout=(30, None),
                     allow_redirects=False,
                 )
+
+            try:
+                upstream = send()
+                if upstream.status_code in (401, 403):
+                    # Rejected: send once more with a newly signed token.
+                    upstream.close()
+                    upstream = send(force_refresh=True)
             except requests.RequestException as e:
                 return self._error(502, f"RFT Runtime Service unreachable: {e}")
             with upstream:
