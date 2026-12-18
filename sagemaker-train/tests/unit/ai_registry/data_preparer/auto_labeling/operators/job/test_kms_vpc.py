@@ -78,6 +78,52 @@ def test_the_key_and_vpc_reach_the_request_and_the_job_config():
     assert cfg.model_extra["output_data_config"]["KmsKeyId"] == KEY
 
 
+_SCHEMA_PROPS = {
+    "DatasetName": {"type": "string"},
+    "GenerationConfig": {"type": "object"},
+    "OutputDataConfig": {
+        "type": "object",
+        "properties": {"S3OutputPath": {"type": "string"}, "KmsKeyId": {"type": "string"}},
+    },
+}
+_VPC_PROP = {
+    "type": "object",
+    "properties": {
+        "Subnets": {"type": "array", "items": {"type": "string"}},
+        "SecurityGroupIds": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+
+@pytest.mark.parametrize("schema_has_vpc", [False, True])
+def test_the_key_and_vpc_reach_the_serialized_create_job_document(schema_has_vpc):
+    """VpcConfig and KmsKeyId survive validation and key normalization into the wire document."""
+    import json
+    from unittest.mock import MagicMock, patch
+
+    props = dict(_SCHEMA_PROPS, **({"VpcConfig": _VPC_PROP} if schema_has_vpc else {}))
+    schema = {"properties": props, "required": ["DatasetName"]}
+    from sagemaker.ai_registry.data_preparer.constants import JobCategory
+
+    cfg = LR.to_dataset_job_config(_request(kms_key_id=KEY, vpc_config=VPC))
+    cfg.job_category = JobCategory.SYNTHETIC_DATA_GENERATION  # DataPreparer.generate sets this
+    session = MagicMock()
+    session.boto_region_name = "us-west-2"
+    configs = "sagemaker.ai_registry.data_preparer.configs"
+    with (
+        patch(f"{configs}._SchemaResolver.get_schema", return_value=("2.0.0", schema)),
+        patch(
+            f"{configs}.DataPreparerDefaults.resolve_into_payload", side_effect=lambda p, *a, **k: p
+        ),
+        patch(f"{configs}.AIRHub.get_hub_name", return_value="hub"),
+    ):
+        cfg._resolve_and_validate(sagemaker_session=session, config_mgr=MagicMock())
+    document = json.loads(cfg._serialized_document)
+    assert document["VpcConfig"] == VPC
+    assert document["OutputDataConfig"]["KmsKeyId"] == KEY
+    assert "vpc_config" not in document
+
+
 @pytest.mark.parametrize("key", ["", "has space", "x" * 2049, 7])
 def test_a_bad_key_is_refused_by_name(key):
     with pytest.raises(LR.LabelingRequestError, match="KmsKeyId"):
