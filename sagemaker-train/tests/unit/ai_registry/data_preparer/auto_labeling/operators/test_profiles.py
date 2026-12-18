@@ -47,6 +47,7 @@ class _Client:
 
 def test_the_tables_match_the_shared_fixture():
     fixture = json.loads(FIXTURE.read_text())
+    assert fixture["as_of"] == P.TABLES_AS_OF
     assert fixture["us_regions"] == sorted(P.US_REGIONS)
     assert fixture["region_profile_geography"] == P.REGION_PROFILE_GEOGRAPHY
     assert fixture["source_regions"] == {
