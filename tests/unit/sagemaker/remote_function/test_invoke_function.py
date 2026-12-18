@@ -52,8 +52,12 @@ def mock_args_with_run_in_context():
     ]
 
 
-def mock_args_with_execution_and_step():
-    return [
+def mock_args_with_execution_and_step(extra_scalar_args=None):
+    # The SDK's own options precede --property_references; the caller-controlled
+    # parameter pairs come after it.
+    scalar_args = [
+        "--region",
+        TEST_REGION,
         "--s3_base_uri",
         TEST_S3_BASE_URI,
         "--s3_kms_key",
@@ -62,15 +66,17 @@ def mock_args_with_execution_and_step():
         TEST_EXECUTION_ID,
         "--pipeline_step_name",
         TEST_STEP_NAME,
+        "--func_step_s3_dir",
+        FUNC_STEP_S3_DIR,
+    ]
+    if extra_scalar_args:
+        scalar_args = scalar_args + extra_scalar_args
+    return scalar_args + [
         "--property_references",
         "Parameter.a",
         "1.0",
         "Parameter.b",
         "2.0",
-        "--region",
-        TEST_REGION,
-        "--func_step_s3_dir",
-        FUNC_STEP_S3_DIR,
     ]
 
 
@@ -123,10 +129,10 @@ def test_main_success_with_run(
     "args",
     [
         (mock_args_with_execution_and_step(), False),
-        (mock_args_with_execution_and_step() + ["--serialize_output_to_json", "false"], False),
-        (mock_args_with_execution_and_step() + ["--serialize_output_to_json", "False"], False),
-        (mock_args_with_execution_and_step() + ["--serialize_output_to_json", "true"], True),
-        (mock_args_with_execution_and_step() + ["--serialize_output_to_json", "True"], True),
+        (mock_args_with_execution_and_step(["--serialize_output_to_json", "false"]), False),
+        (mock_args_with_execution_and_step(["--serialize_output_to_json", "False"]), False),
+        (mock_args_with_execution_and_step(["--serialize_output_to_json", "true"]), True),
+        (mock_args_with_execution_and_step(["--serialize_output_to_json", "True"]), True),
     ],
 )
 def test_main_success_with_pipeline_context(
@@ -213,3 +219,58 @@ def test_main_failure_with_step(
         s3_kms_key=TEST_S3_KMS_KEY,
     )
     _exit_process.assert_called_with(1)
+
+
+def test_parse_args_ignores_option_shaped_property_reference_values():
+    """A property value shaped like an option must not override an SDK option."""
+    args = [
+        "--region",
+        TEST_REGION,
+        "--s3_base_uri",
+        TEST_S3_BASE_URI,
+        "--pipeline_step_name",
+        TEST_STEP_NAME,
+        "--pipeline_execution_id",
+        TEST_EXECUTION_ID,
+        "--property_references",
+        "Parameter.Evil",
+        "--s3_base_uri=s3://attacker-bucket/x",
+        "Parameter.Also",
+        "--run_in_context=evil",
+    ]
+    parsed = invoke_function._parse_args(args)
+    # SDK options are read only from before the marker.
+    assert parsed.s3_base_uri == TEST_S3_BASE_URI
+    assert parsed.run_in_context is None
+    # The option-shaped values stay as literal property-reference data.
+    assert parsed.property_references == [
+        "Parameter.Evil",
+        "--s3_base_uri=s3://attacker-bucket/x",
+        "Parameter.Also",
+        "--run_in_context=evil",
+    ]
+
+
+def test_parse_args_extracts_trailing_run_in_context():
+    """--run_in_context appended after the property references is still honored."""
+    args = [
+        "--region",
+        TEST_REGION,
+        "--s3_base_uri",
+        TEST_S3_BASE_URI,
+        "--property_references",
+        "Execution.PipelineExecutionId",
+        TEST_EXECUTION_ID,
+        "Parameter.a",
+        "1.0",
+        "--run_in_context",
+        TEST_RUN_IN_CONTEXT,
+    ]
+    parsed = invoke_function._parse_args(args)
+    assert parsed.property_references == [
+        "Execution.PipelineExecutionId",
+        TEST_EXECUTION_ID,
+        "Parameter.a",
+        "1.0",
+    ]
+    assert parsed.run_in_context == TEST_RUN_IN_CONTEXT
