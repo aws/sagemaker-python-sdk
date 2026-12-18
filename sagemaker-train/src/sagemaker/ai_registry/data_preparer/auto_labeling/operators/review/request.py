@@ -706,6 +706,10 @@ class GoldChain:
     keeps a caller from building batch k+1's gold from the first batch's gold (which would drop every batch
     verified in between). ``advance`` returns the count of rows still unverified; ``sizes`` lists the gold size
     the first batch and after each batch.
+
+    ``label_field`` and ``text_field`` name the columns of the appended gold rows. They must be the job's own
+    ``label_field`` and the input column the spec labels from (for an image job, the image field); the defaults
+    ``label`` and ``text`` suit only a job that uses those names, and a mismatch is not detected here.
     """
 
     def __init__(self, gold_rows, label_field="label", text_field="text"):

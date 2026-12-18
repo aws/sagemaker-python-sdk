@@ -114,7 +114,7 @@ _DETECT = {"task": "detection", "eval_data": None, "confirm_no_seed": True}
     [
         ({"image_s3_prefix": None}, "s3_prefix"),
         ({"image_s3_prefix": "s3://b/images"}, "ending in '/'"),
-        ({"image_field": "nope"}, "not on the first row"),
+        ({"image_field": "nope"}, r"^image_field 'nope' is not on the first row"),
         ({"text_fields": "image"}, "also a TextFields entry"),
         ({"task": "ner", "label_field": "gt_label"}, "supported for"),
         ({"match_iou": 0.7}, "labeling.detection only"),

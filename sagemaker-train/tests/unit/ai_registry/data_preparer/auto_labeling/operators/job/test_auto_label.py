@@ -270,3 +270,29 @@ def test_image_flow_passes_the_group_field_and_writes_it_on_gold_and_queue(tmp_p
     )
     assert seen["eval_data"].endswith("gold.jsonl")
     assert out.certified is False and out.row_counts["near_copy_groups"] == 19
+
+
+def test_check_fractions_accepts_three_positive_shares_summing_to_one():
+    AL._check_fractions((0.3, 0.2, 0.5))
+    for bad in ((0.5, 0.5), (0.5, 0.5, 0.5), (0.6, 0.4, 0.0), (1.2, -0.1, -0.1)):
+        with pytest.raises(DataPreparerOperatorError, match="three positive shares"):
+            AL._check_fractions(bad)
+
+
+def test_read_rows_numbers_missing_ids_and_stringifies_the_rest(tmp_path):
+    rows = AL._read_rows([{"text": "a"}, {"id": 7, "text": "b"}, {"id": None, "text": "c"}])
+    assert [r["id"] for r in rows] == ["0", "7", "2"]
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"text": "a"}\n\n{"id": "x", "text": "b"}\n', encoding="utf-8")
+    assert [r["id"] for r in AL._read_rows(str(path))] == ["0", "x"]
+
+
+def test_read_rows_copies_its_input_and_refuses_empty_non_object_and_duplicate_ids():
+    src = [{"text": "a"}]
+    AL._read_rows(src)
+    assert "id" not in src[0]
+    for bad in ([], [1, 2]):
+        with pytest.raises(DataPreparerOperatorError, match="JSONL path or a list"):
+            AL._read_rows(bad)
+    with pytest.raises(DataPreparerOperatorError, match="share an id"):
+        AL._read_rows([{"id": 1}, {"id": "1"}])

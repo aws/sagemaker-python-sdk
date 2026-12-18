@@ -116,7 +116,7 @@ def _read_rows(dataset: Union[str, Sequence[Mapping[str, Any]]]) -> List[Dict[st
         with open(dataset, encoding="utf-8") as fh:
             rows = [json.loads(line) for line in fh if line.strip()]
     else:
-        rows = [dict(r) for r in dataset]
+        rows = [dict(r) if isinstance(r, Mapping) else r for r in dataset]
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise DataPreparerOperatorError("dataset: pass a JSONL path or a list of row objects")
     for i, r in enumerate(rows):

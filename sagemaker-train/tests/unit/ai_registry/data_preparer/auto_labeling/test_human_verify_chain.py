@@ -291,3 +291,11 @@ def test_prepare_round_forwards_confirm_order_to_the_request_and_the_invocation(
     )
     assert IO._cfg(plan)["Routing"]["ConfirmOrder"] == "TrainedVoteDoubt"
     assert plan.invocation["confirm_order"] == "TrainedVoteDoubt"
+
+
+def test_gold_chain_appends_rows_under_the_field_names_it_was_given():
+    chain = RV.GoldChain([{"id": "g0", "image": "a.png", "gt": "a"}], "gt", "image")
+    lines = [{"auto-label-review": {"id": "r1"}, "source": "b.png"}]
+    assert chain.advance(lines, {"r1": "b"}) == 0
+    assert chain.rows[-1] == {"id": "r1", "image": "b.png", "gt": "b"}
+    assert chain.sizes == [1, 2]
