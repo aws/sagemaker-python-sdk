@@ -590,6 +590,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     run_id=None,
     extra_doc=None,
     allow_append=False,
+    kms_key_id=None,
 ):
     """Upload labeled rows to a per-run S3 prefix and import them as ``<name>-labeled``.
 
@@ -628,6 +629,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         run_id: The run's id; a timestamp plus a random suffix when ``None``.
         extra_doc: Further HubContentDocument fields (v4 schema only).
         allow_append: Consent to add a version to an existing ``<name>-labeled``.
+        kms_key_id: Customer KMS key; the uploads are SSE-KMS under it (default: the bucket's).
 
     Returns:
         ``{"labels_s3_uri", "report_s3_uri", "report_json_s3_uri", "report_html_s3_uri",
@@ -661,15 +663,16 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     # 1) bytes first: per-run prefix so a re-register never overwrites a prior version
     base = s3_prefix.rstrip("/") + f"/labeled/{name}/{run_id}"
     labels_uri = base + "/labels.jsonl"
-    _s3.upload_file(labels_path, labels_uri, region)
+    kms = {"kms_key_id": kms_key_id} if kms_key_id else {}  # SSE-KMS under the customer key
+    _s3.upload_file(labels_path, labels_uri, region, **kms)
     report_json_uri = None
     if report_path:
         report_json_uri = base + "/held_out_report.json"
-        _s3.upload_file(report_path, report_json_uri, region)
+        _s3.upload_file(report_path, report_json_uri, region, **kms)
     report_html_uri = None
     if report_html_path:
         report_html_uri = base + "/report.html"
-        _s3.upload_file(report_html_path, report_html_uri, region)
+        _s3.upload_file(report_html_path, report_html_uri, region, **kms)
     report_uri = report_html_uri or report_json_uri  # HTML preferred for the pointer
     result: Dict[str, Any] = {
         "labels_s3_uri": labels_uri,

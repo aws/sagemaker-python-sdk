@@ -124,8 +124,10 @@ def _region_bound_session(region):
     return Session(boto_session=boto3.Session(region_name=_s3.resolve_region(region)))
 
 
-def upload_text(text, s3_uri, region, *, field, max_bytes=None):
+def upload_text(text, s3_uri, region, *, field, max_bytes=None, kms_key_id=None):
     """Upload ``text`` to ``s3_uri`` after checking its size against ``max_bytes``.
+
+    With ``kms_key_id`` the object is written with SSE-KMS under that key.
 
     Example::
 
@@ -142,7 +144,10 @@ def upload_text(text, s3_uri, region, *, field, max_bytes=None):
         raise LabelingRequestError(
             f"{field} is {len(data):,} bytes; the service takes at most {max_bytes:,}"
         )
-    _s3.put_object(s3_uri, data, region)
+    if kms_key_id:
+        _s3.put_object(s3_uri, data, region, kms_key_id=kms_key_id)
+    else:
+        _s3.put_object(s3_uri, data, region)
     return s3_uri
 
 

@@ -318,6 +318,36 @@ def _check_s3_uri(value, field):
     return value
 
 
+_KMS_KEY_RE = re.compile(r"^[-/:_a-zA-Z0-9]{1,2048}$")  # the service schema's KmsKeyId pattern
+_VPC_ID_RE = re.compile(r"^[-0-9a-zA-Z]{1,32}$")
+
+
+def _check_kms_key_id(value):
+    if not isinstance(value, str) or not _KMS_KEY_RE.match(value):
+        raise LabelingRequestError(
+            f"OutputDataConfig.KmsKeyId must be a KMS key id, ARN or alias, got {value!r}"
+        )
+    return value
+
+
+def _check_vpc_config(value):
+    """The ``VpcConfig`` object, checked against the service schema's limits."""
+    limits = {"Subnets": 16, "SecurityGroupIds": 5}
+    if not isinstance(value, dict) or set(value) != set(limits):
+        raise LabelingRequestError("VpcConfig needs exactly the keys Subnets and SecurityGroupIds")
+    for key, most in limits.items():
+        ids = value[key]
+        if (
+            not isinstance(ids, (list, tuple))
+            or not 1 <= len(ids) <= most
+            or not all(isinstance(i, str) and _VPC_ID_RE.match(i) for i in ids)
+        ):
+            raise LabelingRequestError(
+                f"VpcConfig.{key} must list 1 to {most} ids of letters, digits and dashes"
+            )
+    return {key: list(value[key]) for key in limits}
+
+
 def _check_dataset_arn(value, field):
     if not isinstance(value, str) or not DATASET_ARN_RE.match(value):
         raise LabelingRequestError(
@@ -626,6 +656,8 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     review_dataset_name=None,
     graders=None,
     hub_name=None,
+    kms_key_id=None,
+    vpc_config=None,
     review_split=None,
     human_verify=None,
     review_contradicted_labels=None,
@@ -686,6 +718,11 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             ``dataset_name``).
         graders: Summarization only: grader model ids or ``{ModelId, ReasoningEffort?}``.
         hub_name: ``OutputDataConfig.HubName``.
+        kms_key_id: Opt-in: ``OutputDataConfig.KmsKeyId``, the customer KMS key (id, ARN, alias
+            or alias ARN) the service encrypts the job's output and staged inputs with.
+        vpc_config: Opt-in: the job's ``VpcConfig``, ``{"Subnets": [...], "SecurityGroupIds":
+            [...]}`` (1 to 16 subnets, 1 to 5 security groups). The subnets need S3, Bedrock and
+            ECR endpoints, since the job has no internet route.
         review_split: ``Routing.Split`` (opt-in): ``"ConflictFirst"`` also writes two review
             manifests, conflict rows and rows to confirm. Needs ``review_dataset_name``.
         human_verify: ``Routing.HumanVerify`` (opt-in): ``True`` makes the job accept no queue row;
@@ -1065,21 +1102,29 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     output_data_config = {output_field_name: output_s3_uri}
     if hub_name:
         output_data_config["HubName"] = hub_name
-    return {
+    if kms_key_id is not None:
+        output_data_config["KmsKeyId"] = _check_kms_key_id(kms_key_id)
+    document = {
         "DatasetName": dataset_name,
         "GenerationConfig": generation_config,
         "OutputDataConfig": output_data_config,
     }
+    if vpc_config is not None:
+        document["VpcConfig"] = _check_vpc_config(vpc_config)
+    return document
 
 
 def to_job_config_kwargs(document):
     """The DatasetJobConfig keyword arguments for a request document."""
-    return {
+    kwargs = {
         "dataset_name": document["DatasetName"],
         "generation_config": document["GenerationConfig"],
         "output_data_config": document["OutputDataConfig"],
         "schema_version": LABELING_SCHEMA_VERSION,
     }
+    if "VpcConfig" in document:
+        kwargs["vpc_config"] = document["VpcConfig"]
+    return kwargs
 
 
 def request_summary(document):
@@ -1397,6 +1442,8 @@ def to_dataset_job_config(document: Dict[str, Any], sagemaker_session=None) -> D
         "schema_version": LABELING_SCHEMA_VERSION,
         "dataset_options": labeling_options_from_document(document),
     }
+    if "VpcConfig" in document:
+        kwargs["vpc_config"] = document["VpcConfig"]
     if sagemaker_session is not None:
         kwargs["sagemaker_session"] = sagemaker_session
     return DatasetJobConfig(**kwargs)
