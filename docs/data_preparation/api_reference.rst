@@ -53,6 +53,28 @@ LabelingSummary
    :members: from_dataset
    :undoc-members:
 
+Job-code lint
+-------------
+
+Check SyntheticDataGeneration code artifacts (``kind="sdg"``) and DataTransformation
+custom code modules (``kind="byoc"``) before upload. Also a command line:
+``python -m sagemaker.ai_registry.data_preparer.code_lint --kind sdg generation.py verifiers.py``.
+
+.. automodule:: sagemaker.ai_registry.data_preparer.code_lint.lint
+   :members: lint_job_code, module_lists, CodeLintResult, FileFindings, JobFindings, Finding, KINDS
+
+SDG spec check
+--------------
+
+Check a SyntheticDataGeneration spec's structure before upload. Also a command line:
+``python -m sagemaker.ai_registry.data_preparer.sdg.spec_check SPEC.md --no-input-data``.
+
+.. automodule:: sagemaker.ai_registry.data_preparer.sdg.spec
+   :members: check_spec, SpecCheckResult, SpecFinding
+
+.. automodule:: sagemaker.ai_registry.data_preparer.sdg.formats
+   :members: SUPPORTED_OUTPUT_FORMATS
+
 Exceptions
 ----------
 
