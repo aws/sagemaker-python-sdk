@@ -5,9 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
-from typing import Any, List, Optional, Union
-from urllib.parse import urlparse
+from typing import Any, List, Mapping, Optional, Union
 
 import requests as req_lib
 
@@ -41,40 +39,24 @@ def _build_endpoint(region: str, stage: str = "") -> str:
     return f"https://{prefix}sagemaker.{region}.api.aws"
 
 
-def _resolve_endpoint(metadata: dict[str, Any]) -> tuple[str, str]:
-    """Return the RFT Runtime Service ``(endpoint, region)`` for rollout metadata."""
-    region = metadata.get("region") or os.environ.get("AWS_REGION") or "us-west-2"
+def _runtime_region(metadata: Mapping[str, Any]) -> str:
+    """Return ``metadata.region``, else ``AWS_REGION``, else ``us-west-2``."""
+    return metadata.get("region") or os.environ.get("AWS_REGION") or "us-west-2"
+
+
+def _runtime_endpoint(metadata: Mapping[str, Any], region: str) -> str:
+    """Return the RFT Runtime endpoint, without a trailing slash.
+
+    ``metadata.endpoint``, else ``RFT_RUNTIME_ENDPOINT``, else the regional
+    endpoint ``https://job-runtime.sagemaker.<region>.api.aws`` (with the
+    ``RFT_STAGE`` prefix for non-prod stages).
+    """
     endpoint = (
         metadata.get("endpoint")
         or os.environ.get("RFT_RUNTIME_ENDPOINT")
         or _build_endpoint(region, os.environ.get("RFT_STAGE", ""))
     )
-    return endpoint.rstrip("/"), region
-
-
-_RUNTIME_HOST_PATTERN = re.compile(
-    r"^job-runtime\.(?:[a-z0-9-]+\.)?sagemaker(?:-fips)?\.[a-z0-9-]+\.api\.aws$"
-)
-
-
-def _validate_runtime_endpoint(endpoint: str) -> str:
-    """Return ``endpoint`` if it is an RFT Runtime Service URL, else raise ValueError.
-
-    A bearer token is sent to this URL, so a value taken from rollout metadata must be
-    an https URL on the runtime service domain.
-    """
-    parsed = urlparse(endpoint)
-    if (
-        parsed.scheme != "https"
-        or parsed.username is not None
-        or parsed.password is not None
-        or not _RUNTIME_HOST_PATTERN.match(parsed.hostname or "")
-    ):
-        raise ValueError(
-            "Invalid RFT Runtime Service endpoint in rollout metadata: expected an https URL "
-            "like https://job-runtime.sagemaker.<region>.api.aws"
-        )
-    return endpoint
+    return endpoint.rstrip("/")
 
 
 class RolloutFeedbackClient:
@@ -97,7 +79,8 @@ class RolloutFeedbackClient:
                 f"metadata must be a dict or RolloutMetadata, got {type(metadata).__name__}."
             )
 
-        self._endpoint, self._region = _resolve_endpoint(metadata)
+        self._region = _runtime_region(metadata)
+        self._endpoint = _runtime_endpoint(metadata, self._region)
         self._job_arn = metadata.get("job_arn") or metadata.get("jobArn") or ""
         self._trajectory_id = (
             metadata.get("trajectory_id")

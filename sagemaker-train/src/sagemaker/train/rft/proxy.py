@@ -21,7 +21,7 @@ import requests
 from sagemaker.core.experimental import experimental
 from sagemaker.core.token_generator import generate_token
 from sagemaker.train.rft.context import _inference_proxy, get_inference_params, get_rollout_context
-from sagemaker.train.rft.feedback import _resolve_endpoint, _validate_runtime_endpoint
+from sagemaker.train.rft.feedback import _runtime_endpoint, _runtime_region
 from sagemaker.train.rft.headers import make_inference_headers
 from sagemaker.train.rft.models import RolloutMetadata
 
@@ -87,8 +87,6 @@ def get_inference_proxy() -> _InferenceProxy:
 
     Raises:
         RuntimeError: If called outside a rollout, or no token can be generated.
-        ValueError: If the rollout metadata names an endpoint outside the RFT Runtime
-            Service.
     """
     metadata = get_rollout_context()
     if metadata is None:
@@ -110,9 +108,8 @@ class _InferenceProxy:
     ) -> None:
         if isinstance(metadata, RolloutMetadata):
             metadata = metadata.model_dump()
-        if metadata.get("endpoint"):
-            _validate_runtime_endpoint(metadata["endpoint"])
-        self._endpoint, self._region = _resolve_endpoint(metadata)
+        self._region = _runtime_region(metadata)
+        self._endpoint = _runtime_endpoint(metadata, self._region)
         self._headers = make_inference_headers(metadata)
         self._sampling = _sampling_params(inference_params)
         self._token_lock = threading.Lock()
