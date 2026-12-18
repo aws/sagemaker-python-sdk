@@ -18,6 +18,8 @@ Not part of the public API surface.
 from __future__ import annotations
 
 import logging
+import math
+import numbers
 import warnings
 import weakref
 from typing import Any, Dict, List, Optional
@@ -1009,8 +1011,9 @@ def tokenize_to_datum(
     ``lossFnInputs`` is only included when ``loss_fn_inputs`` is provided.
     The service rejects an auto-generated ``labels`` entry. The accepted keys
     depend on the loss function (e.g. ``advantages``, ``weights``,
-    ``target_tokens``, ``logprobs``, ``ref_log_prob``), so the caller supplies
-    the inputs appropriate for their loss function.
+    ``target_tokens``, ``logprobs``, ``ref_log_prob``, and
+    ``dpo_boundary_offset`` for ``dpo_sigmoid``), so the caller supplies the
+    inputs appropriate for their loss function.
     """
     datum: dict[str, Any] = {
         "modelInput": {"chunks": [{"tokens": token_ids, "type": chunk_type}]},
@@ -1143,7 +1146,24 @@ _LOSS_FN_INPUT_KEYS = {
     "importance_sampling": ("target_tokens", "weights", "logprobs", "advantages"),
     "ppo": ("target_tokens", "weights", "logprobs", "advantages"),
     "cispo": ("target_tokens", "weights", "logprobs", "advantages"),
+    # ref_log_prob is required too unless reference_free is set, which only the
+    # loss config says; _validate_dpo_inputs checks it.
+    "dpo_sigmoid": ("target_tokens", "weights", "dpo_boundary_offset"),
 }
+
+#: How to supply a loss's inputs, for the error naming the missing ones. Losses
+#: not listed take only per-token inputs, which the default describes.
+_LOSS_FN_INPUT_HINTS = {
+    "dpo_sigmoid": (
+        "Pass them per datum: target_tokens and weights hold one value per token "
+        "of the packed pair, and dpo_boundary_offset holds one value, the index in "
+        "modelInput where the rejected sequence starts."
+    ),
+}
+_DEFAULT_LOSS_FN_INPUT_HINT = (
+    "Pass them per datum, or for the whole batch with loss_fn_inputs={...}; each is "
+    "one value per token of the datum, the prompt included."
+)
 
 
 def _validate_loss_fn_inputs(datums: list[dict[str, Any]], loss_fn_name: str) -> None:
@@ -1168,9 +1188,7 @@ def _validate_loss_fn_inputs(datums: list[dict[str, Any]], loss_fn_name: str) ->
             f"datum[{index}]: loss function {loss_fn_name!r} requires "
             f"{', '.join(required)} in its loss inputs, and "
             f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing. "
-            f"Pass them per datum, or for the whole batch with "
-            f"loss_fn_inputs={{...}}; each is one value per token of the datum, "
-            f"the prompt included."
+            + _LOSS_FN_INPUT_HINTS.get(loss_fn_name, _DEFAULT_LOSS_FN_INPUT_HINT)
         )
 
 
@@ -1207,12 +1225,102 @@ def _validate_datum_lengths(datums: list[dict[str, Any]]) -> None:
             )
 
 
+#: ``lossFnInputs`` keys the DPO check reads.
+_DPO_BOUNDARY_KEY = "dpo_boundary_offset"
+_DPO_REF_KEY = "ref_log_prob"
+
+
+def _is_whole_number(value: Any) -> bool:
+    """True for an integer, or a finite float with no fractional part (``4.0``)."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    return isinstance(value, numbers.Integral) or (
+        math.isfinite(value) and float(value).is_integer()
+    )
+
+
+def _validate_dpo_boundary(index: int, value: Any, length: int | None) -> None:
+    """Check one datum's ``dpo_boundary_offset``: one whole number inside the datum."""
+    if isinstance(value, dict):
+        values, dtype = value.get("data"), value.get("dtype")
+    else:
+        values, dtype = value, None
+    if not isinstance(values, list):
+        return
+    if len(values) != 1:
+        raise ValueError(
+            f"datum[{index}]: lossFnInputs[{_DPO_BOUNDARY_KEY!r}] has {len(values)} "
+            f"values, but it holds exactly one: the index in modelInput where the "
+            f"rejected sequence starts."
+        )
+    offset = values[0]
+    if (dtype is not None and dtype != "int64") or not _is_whole_number(offset):
+        shown = f"{offset!r} with dtype {dtype}" if dtype is not None else repr(offset)
+        raise ValueError(
+            f"datum[{index}]: lossFnInputs[{_DPO_BOUNDARY_KEY!r}] must be a whole "
+            f"number sent as int64, got {shown}. Pass a list holding one int, "
+            f"e.g. [4]."
+        )
+    if length is not None and not 0 < offset < length:
+        raise ValueError(
+            f"datum[{index}]: lossFnInputs[{_DPO_BOUNDARY_KEY!r}] is {int(offset)}, "
+            f"but it must be greater than 0 and less than modelInput's {length} "
+            f"tokens. It is the index where the rejected sequence starts, which is "
+            f"len(prompt) + len(chosen) - 1 when each sequence is shifted on its own."
+        )
+
+
+def _validate_dpo_inputs(
+    datums: list[dict[str, Any]], loss_fn_config: dict[str, Any] | None
+) -> None:
+    """Check the ``dpo_sigmoid`` inputs the service would otherwise refuse later.
+
+    Each datum packs one preference pair, the chosen sequence then the rejected
+    one, so ``dpo_boundary_offset`` must hold one index strictly inside the
+    datum. ``ref_log_prob`` is required unless ``loss_fn_config`` sets
+    ``reference_free``, and whenever present holds one value per token of
+    ``modelInput``. The loss config's own values are left to the service.
+    """
+    reference_free = bool((loss_fn_config or {}).get("reference_free"))
+    for index, datum in enumerate(datums):
+        if not isinstance(datum, dict):
+            continue
+        loss_fn_inputs = datum.get("lossFnInputs")
+        if not isinstance(loss_fn_inputs, dict):
+            continue
+        length = _wire_model_input_length(datum)
+        if _DPO_BOUNDARY_KEY in loss_fn_inputs:
+            _validate_dpo_boundary(index, loss_fn_inputs[_DPO_BOUNDARY_KEY], length)
+        if _DPO_REF_KEY not in loss_fn_inputs:
+            if reference_free:
+                continue
+            raise ValueError(
+                f"datum[{index}]: loss function 'dpo_sigmoid' requires "
+                f"{_DPO_REF_KEY} in its loss inputs unless "
+                f"loss_fn_config['reference_free'] is true. It holds the reference "
+                f"model's log-prob of each token of modelInput. Compute it before "
+                f"the first optim_step with forward(loss_fn='dpo_sigmoid', "
+                f"loss_fn_config={{'reference_free': True}}) on this training "
+                f"client; the module README shows how to split the result per datum."
+            )
+        actual = _wire_value_length(loss_fn_inputs[_DPO_REF_KEY])
+        if length is None or actual is None or actual == length:
+            continue
+        raise ValueError(
+            f"datum[{index}]: lossFnInputs[{_DPO_REF_KEY!r}] has {actual} values but "
+            f"modelInput has {length} tokens. It holds one reference log-prob per "
+            f"target token, for the chosen and rejected sequences together, prompts "
+            f"included."
+        )
+
+
 def batch_to_datum_list(
     batch: Any,
     tokenizer: Any = None,
     loss_fn_inputs: dict[str, Any] | None = None,
     tokenizer_loader: Any = None,
     loss_fn_name: str | None = None,
+    loss_fn_config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert a user-provided batch to a list of Datum dicts.
 
@@ -1233,16 +1341,23 @@ def batch_to_datum_list(
         loss_fn_name: The loss function the batch will be sent with. Given, every
             datum is checked for the keys that loss needs. Omitted, only the
             lengths are checked.
+        loss_fn_config: The loss function configuration the batch will be sent
+            with. Read only for ``dpo_sigmoid``, whose ``reference_free`` setting
+            decides whether ``ref_log_prob`` is required.
 
     Raises:
-        ValueError: A datum is missing a loss input ``loss_fn_name`` needs, or a
+        ValueError: A datum is missing a loss input ``loss_fn_name`` needs, a
             per-token ``lossFnInputs`` entry is not the same length as the
-            datum's ``modelInput``.
+            datum's ``modelInput``, or a ``dpo_sigmoid`` datum has a
+            ``dpo_boundary_offset`` that is not one index inside the datum, or a
+            missing or mis-sized ``ref_log_prob``.
     """
     datums = _coerce_batch_to_datum_list(batch, tokenizer, loss_fn_inputs, tokenizer_loader)
     if loss_fn_name is not None:
         _validate_loss_fn_inputs(datums, loss_fn_name)
     _validate_datum_lengths(datums)
+    if loss_fn_name == "dpo_sigmoid":
+        _validate_dpo_inputs(datums, loss_fn_config)
     return datums
 
 
@@ -1344,7 +1459,9 @@ MAX_CHUNK_LEN = 1024
 #: chunked batch splits the count, so the whole-batch value is the total and
 #: not an average. Named explicitly: an unrecognized metric is treated as a
 #: per-datum quantity, which is the common case but still an assumption.
-SUMMED_METRICS = frozenset({"global_token_num"})
+#: ``dpo/num_pairs`` counts preference pairs; the other ``dpo/*`` metrics are
+#: means over pairs, and one datum is one pair, so the weighted mean suits them.
+SUMMED_METRICS = frozenset({"global_token_num", "dpo/num_pairs"})
 
 #: Approximate serialized-byte budget per chunk (leaves headroom under the
 #: runtime request-size limit for envelope + signing overhead).

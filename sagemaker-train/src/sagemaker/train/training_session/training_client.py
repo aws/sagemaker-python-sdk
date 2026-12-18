@@ -31,7 +31,7 @@ import functools
 import logging
 import threading
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, Union
 
 from sagemaker.train.training_session.exceptions import TrainingSessionError
 from sagemaker.train.training_session._utils import (
@@ -239,7 +239,7 @@ class TrainingClient:
         batch: Any,
         loss_fn: "LossFunction | str" = "cross_entropy",
         loss_fn_inputs: Optional[Dict[str, Any]] = None,
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Submit a forward-backward pass; returns an :class:`APIFuture`.
 
@@ -260,12 +260,17 @@ class TrainingClient:
                 checked before the request leaves.
             loss_fn_config: Optional loss function configuration (e.g.
                 ``{"clip_low_threshold": 0.2, "clip_high_threshold": 5.0}``
-                for CISPO/PPO clipping).
+                for CISPO/PPO clipping). For ``dpo_sigmoid`` it takes
+                ``beta`` (default 0.1), ``label_smoothing``, ``sft_weight`` and
+                the boolean ``reference_free``, e.g.
+                ``{"beta": 0.1, "reference_free": False}``; the service checks
+                their ranges.
 
         Raises:
             ValueError: A per-token ``lossFnInputs`` entry is not the same length
-                as its datum's ``modelInput``. Raised before the request is sent,
-                naming the datum and the key.
+                as its datum's ``modelInput``, or a ``dpo_sigmoid`` datum's
+                ``dpo_boundary_offset`` or ``ref_log_prob`` is malformed. Raised
+                before the request is sent, naming the datum and the key.
 
         A batch too large to send in one request is split into chunks (bounded
         by datum count and estimated size) submitted as consecutive
@@ -282,6 +287,7 @@ class TrainingClient:
             loss_fn_inputs=loss_fn_inputs,
             tokenizer_loader=self.get_tokenizer,
             loss_fn_name=loss_fn.value,
+            loss_fn_config=loss_fn_config,
         )
         chunks = chunk_datum_list(datum_list)
         # 0 chunks (empty batch) or 1 chunk: submit exactly one op.
@@ -316,7 +322,7 @@ class TrainingClient:
         batch: Any,
         loss_fn: "LossFunction | str" = "cross_entropy",
         loss_fn_inputs: Optional[Dict[str, Any]] = None,
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Coroutine twin of :meth:`forward_backward` for async code.
 
@@ -330,7 +336,7 @@ class TrainingClient:
         self,
         loss_fn_name: str,
         datum_list: List[Dict[str, Any]],
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Submit one forwardBackward op for an already-built datum list."""
         fb_config: Dict[str, Any] = {
@@ -559,7 +565,7 @@ class TrainingClient:
         batch: Any,
         loss_fn: "LossFunction | str" = "cross_entropy",
         loss_fn_inputs: Optional[Dict[str, Any]] = None,
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Submit a forward-only pass (no gradient); returns an :class:`APIFuture`.
 
@@ -573,15 +579,26 @@ class TrainingClient:
             loss_fn: Loss function name or :class:`LossFunction` enum.
             loss_fn_inputs: Optional loss inputs applied to each datum.
             loss_fn_config: Optional loss function configuration (e.g.
-                ``{"clip_low_threshold": 0.2, "clip_high_threshold": 5.0}``).
+                ``{"clip_low_threshold": 0.2, "clip_high_threshold": 5.0}``,
+                or ``{"beta": 0.1, "reference_free": False}`` for
+                ``dpo_sigmoid``), as for :meth:`forward_backward`.
 
         Raises:
             ValueError: A per-token ``lossFnInputs`` entry is not the same length
-                as its datum's ``modelInput``, as for :meth:`forward_backward`.
+                as its datum's ``modelInput``, or a ``dpo_sigmoid`` input is
+                malformed, as for :meth:`forward_backward`.
 
         A batch too large to send in one request is chunked as it is for
         :meth:`forward_backward`, and the returned future resolves to a single
-        combined :class:`ForwardBackwardOutput`.
+        combined :class:`ForwardBackwardOutput`, whose ``loss_fn_outputs`` is
+        every request's entries joined in request order.
+
+        For ``dpo_sigmoid``, ``forward`` with ``reference_free`` true is how to
+        compute ``ref_log_prob`` on this training client, before the first
+        :meth:`optim_step`. The log-probs are under ``logprobs`` in request
+        order: join every entry's ``logprobs``, then give each datum the first
+        ``len(model_input)`` of its ``len(model_input) + 1`` values. The module
+        README shows the code.
         """
         loss_fn = LossFunction(loss_fn)
         datum_list = batch_to_datum_list(
@@ -590,6 +607,7 @@ class TrainingClient:
             loss_fn_inputs=loss_fn_inputs,
             tokenizer_loader=self.get_tokenizer,
             loss_fn_name=loss_fn.value,
+            loss_fn_config=loss_fn_config,
         )
         chunks = chunk_datum_list(datum_list)
         if len(chunks) <= 1:
@@ -619,7 +637,7 @@ class TrainingClient:
         self,
         loss_fn_name: str,
         datum_list: List[Dict[str, Any]],
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Submit one forward op for an already-built datum list."""
         fwd_config: Dict[str, Any] = {
@@ -636,7 +654,7 @@ class TrainingClient:
         batch: Any,
         loss_fn: "LossFunction | str" = "cross_entropy",
         loss_fn_inputs: Optional[Dict[str, Any]] = None,
-        loss_fn_config: Optional[Dict[str, float]] = None,
+        loss_fn_config: Optional[Dict[str, Union[float, int, bool]]] = None,
     ) -> APIFuture[ForwardBackwardOutput]:
         """Coroutine twin of :meth:`forward` for async code."""
         return self.forward(batch, loss_fn, loss_fn_inputs, loss_fn_config=loss_fn_config)
