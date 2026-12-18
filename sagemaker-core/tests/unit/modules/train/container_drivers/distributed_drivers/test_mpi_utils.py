@@ -357,6 +357,34 @@ class TestWriteEnvVarsToFile:
         mock_open_func.assert_called_once_with("/etc/environment", "a", encoding="utf-8")
         assert mock_file.write.called
 
+    @patch("builtins.open", create=True)
+    @patch.dict(
+        os.environ,
+        {"SINGLE_LINE": "value", "MULTI_LINE": "first\nSECOND=two", "CR_LINE": "a\rb"},
+        clear=True,
+    )
+    def test_write_env_vars_to_file_skips_multiline_values(self, mock_open_func):
+        """Values that span more than one line are not written."""
+        mock_file = MagicMock()
+        mock_open_func.return_value.__enter__.return_value = mock_file
+
+        write_env_vars_to_file()
+
+        written = "".join(call.args[0] for call in mock_file.write.call_args_list)
+        assert written == "SINGLE_LINE=value\n"
+
+    @patch("builtins.open", create=True)
+    @patch.dict(os.environ, {"VALID_NAME": "ok", "BAD-NAME": "x", "1BAD": "y"}, clear=True)
+    def test_write_env_vars_to_file_skips_invalid_names(self, mock_open_func):
+        """Variables whose name is not a valid identifier are not written."""
+        mock_file = MagicMock()
+        mock_open_func.return_value.__enter__.return_value = mock_file
+
+        write_env_vars_to_file()
+
+        written = "".join(call.args[0] for call in mock_file.write.call_args_list)
+        assert written == "VALID_NAME=ok\n"
+
 
 class TestGetMpirunCommand:
     """Test get_mpirun_command function."""
