@@ -823,6 +823,46 @@ class TrainingClient:
         # Stopped, so a later garbage collection would only repeat the call.
         self._handle.disarm()
 
+    def run_pilot(self, dataset: Any, **kwargs: Any) -> Any:
+        """Sample the planned loop on this session to measure its cost, without training.
+
+        One ``sample`` call per prompt for the first ``pilot_samples`` prompts of ``dataset``, each capped at
+        ``max_tokens``. Nothing is trained, so the session continues from where it was. Pass the result to
+        :meth:`estimate_cost` as ``pilot=``.
+
+        Args:
+            dataset: Rows to sample prompts from, in the order the loop would draw them.
+            **kwargs: ``pilot_samples`` and ``max_tokens`` (required), plus ``sequences_per_call``,
+                ``prompt_fn`` (render a row exactly as the loop does) and the other options of
+                :func:`sagemaker.train.budget.run_pilot`.
+
+        Returns:
+            sagemaker.train.budget.PilotRun: the measured prompt and response tokens.
+        """
+        from sagemaker.train.budget import session as _budget_session
+
+        return _budget_session.run_session_pilot(self, dataset, **kwargs)
+
+    def estimate_cost(self, **kwargs: Any) -> Any:
+        """Estimate this session's training run.
+
+        State the loop once: ``prompts_per_step``, ``rollouts_per_prompt``, ``steps`` and ``max_tokens``.
+        Then pass one of:
+        ``dataset`` for the most the run can bill before training, ``pilot`` (from :meth:`run_pilot`) for a range,
+        or ``steps_done`` after real steps for a range from this session's billed tokens.
+
+        Args:
+            **kwargs: The loop shape above, ``dataset`` / ``pilot`` / ``steps_done``, ``max_turns`` and
+                ``context_limit`` for an agent loop, ``max_budget_usd``, and pricing options of
+                :func:`sagemaker.train.budget.estimate_cost`.
+
+        Returns:
+            sagemaker.train.budget.Estimate
+        """
+        from sagemaker.train.budget import session as _budget_session
+
+        return _budget_session.estimate_session_cost(self, **kwargs)
+
     def delete(self, *, stop_if_active: bool = False) -> None:
         """Delete this client's training session.
 

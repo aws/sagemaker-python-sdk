@@ -189,6 +189,9 @@ REVIEW_FILENAME = "review_rows.jsonl"
 REVIEW_MODEL_OUTPUT_FILENAME = "review_rows.model_output.jsonl"
 SPEC_FILENAME = "spec.md"
 REPORT_HTML_FILENAME = "report.html"
+# The job's Bedrock token usage, at the job output root (beside report.json, one level above
+# labeling/index.json); not an index artifact, so its URI is derived from the index's.
+TOKEN_USAGE_FILENAME = "token_usage_report.json"
 # index.json "Artifacts" key -> the local file name the skill keeps it under
 INDEX_ARTIFACTS = {
     "LabelingSummary": SUMMARY_FILENAME,

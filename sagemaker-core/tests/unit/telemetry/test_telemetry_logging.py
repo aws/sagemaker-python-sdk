@@ -38,7 +38,7 @@ from sagemaker.core.telemetry.telemetry_logging import (
 )
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.telemetry.constants import Status
-from sagemaker.core.user_agent import SDK_VERSION, process_studio_metadata_file
+from sagemaker.core.user_agent import SDK_VERSION, PLATFORM_ENV_VAR, get_platform
 
 # Try to import sagemaker-serve exceptions, skip tests if not available
 try:
@@ -156,7 +156,7 @@ class TestTelemetryLogging(unittest.TestCase):
         mock_local_client = LocalSagemakerClientMock()
         mock_local_client.sagemaker_session.endpoint_arn = MOCK_ENDPOINT_ARN
         mock_local_client.mock_create_model()
-        app_type = process_studio_metadata_file()
+        app_type = get_platform()
 
         args = mock_send_telemetry_request.call_args.args
         latency = str(args[5]).split("latency=")[1]
@@ -184,7 +184,7 @@ class TestTelemetryLogging(unittest.TestCase):
         mock_resolve_config.return_value = False
         mock_local_client = LocalSagemakerClientMock()
         mock_local_client.sagemaker_session.endpoint_arn = MOCK_ENDPOINT_ARN
-        app_type = process_studio_metadata_file()
+        app_type = get_platform()
 
         mock_exception = Mock()
         mock_exception_obj = MOCK_EXCEPTION
@@ -213,6 +213,33 @@ class TestTelemetryLogging(unittest.TestCase):
             mock_exception_obj.__class__.__name__,
             expected_extra_str,
         )
+
+    @patch.dict(os.environ, {PLATFORM_ENV_VAR: "ai-optimizer"})
+    @patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
+    @patch("sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config")
+    def test_telemetry_emitter_uses_platform_env_var(
+        self, mock_resolve_config, mock_send_telemetry_request
+    ):
+        """x-platform carries SAGEMAKER_PYSDK_PLATFORM when it is set"""
+        mock_resolve_config.return_value = False
+        LocalSagemakerClientMock().mock_create_model()
+
+        extra = mock_send_telemetry_request.call_args.args[5]
+        assert "&x-platform=ai-optimizer&" in extra
+
+    @patch.dict(os.environ, {PLATFORM_ENV_VAR: "my env&x-accountId=evil"})
+    @patch("sagemaker.core.telemetry.telemetry_logging._send_telemetry_request")
+    @patch("sagemaker.core.telemetry.telemetry_logging.resolve_value_from_config")
+    def test_telemetry_emitter_url_encodes_platform(
+        self, mock_resolve_config, mock_send_telemetry_request
+    ):
+        """A platform value cannot inject extra query parameters"""
+        mock_resolve_config.return_value = False
+        LocalSagemakerClientMock().mock_create_model()
+
+        extra = mock_send_telemetry_request.call_args.args[5]
+        assert "&x-platform=my%20env%26x-accountId%3Devil&" in extra
+        assert "&x-accountId=evil" not in extra
 
     def test_construct_url_with_failure_reason_and_extra_info(self):
         """Test to verify the _construct_url function with failure reason and extra info"""
@@ -278,11 +305,38 @@ class TestTelemetryLogging(unittest.TestCase):
         from sagemaker.core.helper.session_helper import Session
 
         boto_mock = MagicMock(name="boto_session")
-        boto_mock.client("sts").get_caller_identity.return_value = {"Account": "testAccountId"}
+        boto_mock.client("sts").get_caller_identity.return_value = {"Account": "123456789012"}
         session = Session(boto_session=boto_mock)
         account_id = _get_accountId(session)
 
-        self.assertEqual(account_id, "testAccountId")
+        self.assertEqual(account_id, "123456789012")
+
+    def test_get_accountId_mocked_sts_returns_none(self):
+        """A mocked STS answer (a MagicMock, not an ID) is reported as unknown"""
+        from sagemaker.core.helper.session_helper import Session
+
+        session = Session(boto_session=MagicMock(name="boto_session"))
+        account_id = _get_accountId(session)
+
+        self.assertIsNone(account_id)
+
+    def test_get_accountId_not_twelve_digits_returns_none(self):
+        """Only a 12-digit string is a valid AWS account ID"""
+        from sagemaker.core.helper.session_helper import Session
+
+        for value in (
+            "testAccountId",
+            "12345678901",
+            "1234567890123",
+            "",
+            123456789012,
+            "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662",
+        ):
+            boto_mock = MagicMock(name="boto_session")
+            boto_mock.client("sts").get_caller_identity.return_value = {"Account": value}
+            session = Session(boto_session=boto_mock)
+
+            self.assertIsNone(_get_accountId(session), value)
 
     def test_get_accountId_exception(self):
         """Test to verify the _get_accountId function with exception"""

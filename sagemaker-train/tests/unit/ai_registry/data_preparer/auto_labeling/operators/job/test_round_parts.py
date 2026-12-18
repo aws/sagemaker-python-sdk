@@ -484,11 +484,10 @@ def test_s3_paths_and_manifest():
         card["description"]
         == "SDG labeling job (corpus) over 5 rows for task 'classification': the jury, routed to review"
     )
-    assert (
-        card["dataset_arn"] == "arn:d"
-        and card["review_dataset_arn"] == "arn:r"
-        and card["tokens"] is None
-    )
+    assert card["dataset_arn"] == "arn:d" and card["review_dataset_arn"] == "arn:r"
+    # no token report in the results: the token keys are there, all None, and no cost
+    assert (card["tokens"], card["per_model"], card["token_usage_report"]) == (None, None, None)
+    assert "cost_usd" not in card
     assert [p["name"] for p in card["s3_paths"]] == [
         "Labeling spec",
         "Input data",
@@ -538,6 +537,56 @@ def test_s3_paths_and_manifest():
         scratch["jobs"][0]["description"].endswith("for task 'ner': one model")
         and scratch["job_summary"] == {}
     )
+
+
+def test_manifest_job_card_carries_the_jobs_token_report():
+    usage = {
+        "aggregate": {"input_tokens": 4710693, "output_tokens": 153083, "total_tokens": 4863776},
+        "per_model": [
+            {
+                "region": "us-west-2",
+                "model_id": "us.anthropic.claude-sonnet-4-6",
+                "input_tokens": 4710693,
+                "output_tokens": 153083,
+            }
+        ],
+    }
+    uri = "s3://b/out/job/2026-11-26T015702.740Z/token_usage_report.json"
+    m = L.build_job_manifest(
+        task="classification",
+        n_rows=5,
+        stage="corpus",
+        region="us-west-2",
+        job={"job_arn": "arn:j", "job_name": "j", "output_s3_uri": "s3://b/out/"},
+        results={
+            "summary": {},
+            "index_uri": "s3://b/out/job/2026-11-26T015702.740Z/labeling/index.json",
+            "artifact_uris": {},
+            "token_usage": usage,
+            "token_usage_uri": uri,
+        },
+        request={"models": ["m1"]},
+        labels_path="out.jsonl",
+        spec_uri="s3://b/spec.md",
+        input_ref="s3://b/in",
+        eval_uri=None,
+        demos_uri=None,
+        scratch=False,
+    )
+    (card,) = m["jobs"]
+    assert card["tokens"] == usage["aggregate"] and card["per_model"] == usage["per_model"]
+    assert card["token_usage_report"] == uri and "cost_usd" not in card
+    keys = list(card)
+    assert keys[keys.index("job_name") :] == [
+        "job_name",
+        "tokens",
+        "per_model",
+        "token_usage_report",
+        "s3_paths",
+    ]
+    # the run report's paths are unchanged: the token report is a job-card field
+    assert [p["name"] for p in m["report_s3_paths"]][-1] == "Labeled dataset"
+    assert all(p["path"] != uri for p in m["report_s3_paths"])
 
 
 def test_request_sha256(tmp_path):

@@ -34,6 +34,17 @@ from unittest.mock import patch
 
 import pytest
 
+from sagemaker.core.utils.utils import SageMakerClient
+
+
+@pytest.fixture(autouse=True)
+def _reset_sagemaker_client_cache():
+    """Keep SageMakerClient's process-wide cache from leaking clients between tests."""
+    SageMakerClient.reset()
+    yield
+    SageMakerClient.reset()
+
+
 # Stands in for "the caller's own identity role", which the real resolver obtains
 # from sts:GetCallerIdentity.
 DEFAULT_UNIT_TEST_ROLE = "arn:aws:iam::123456789012:role/UnitTestExecutionRole"

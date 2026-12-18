@@ -18,6 +18,7 @@ import yaml
 
 from sagemaker.core.helper.pipeline_variable import PipelineVariable
 from sagemaker.core.helper.session_helper import Session
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.training.configs import (
     Tag,
     Networking,
@@ -480,7 +481,7 @@ class BaseTrainer(ABC):
 
         region = session.boto_region_name
         s3 = s3_client or session.boto_session.client("s3")
-        sm = sm_client or session.boto_session.client("sagemaker")
+        sm = sm_client or SageMakerClient(session=session.boto_session).sagemaker_client
         job_role = role or TrainDefaults.get_role(sagemaker_session=session)
 
         run_id = uuid.uuid4().hex[:12]
@@ -981,6 +982,40 @@ class BaseTrainer(ABC):
             final_hyperparameters[k] = str(v) if not isinstance(v, str) else v
 
         return final_hyperparameters
+
+    def estimate_cost(self, **kwargs):
+        """Estimate this training run's cost from the trainer's own model, dataset and hyperparameters.
+
+        Before :meth:`train`, an SFT trainer returns the exact cost and an RL trainer returns the most the run
+        can bill if every response reaches the sampling cap. After ``train()`` on a
+        :class:`MultiTurnRLTrainer`, it returns a range read from the job's billed tokens.
+
+        Supported: :class:`SFTTrainer` and :class:`MultiTurnRLTrainer`. RLVR jobs are billed per hour of
+        training, not per token, so :class:`RLVRTrainer` raises ``NotImplementedError``.
+
+        Args:
+            dataset: Rows to estimate from, instead of reading ``training_dataset``.
+            max_rows: Read at most this many rows of the training dataset.
+            job: The job (or its name) to read billed usage from; defaults to the last job ``train()`` started.
+            max_turns: For :class:`MultiTurnRLTrainer` before launch: the most model calls the agent makes per
+                rollout (``1`` for a single-turn agent). The job config does not record it.
+            context_limit: For a multi-turn agent, the context window to price each call at; read from the
+                tokenizer when omitted.
+            max_budget_usd: Sets ``fits_budget`` on the result.
+            price_per_1m: Optional. Your own prices (for example private pricing) as USD per 1M tokens for
+                ``prefill``, ``sample`` and ``train``, used instead of the list price.
+            **kwargs: Hyperparameter overrides (``prompts_per_step``, ``rollouts_per_prompt``, ``steps``,
+                ``max_tokens``,
+                ``epochs``) and pricing or tokenizer options passed to
+                :func:`sagemaker.train.budget.estimate_cost`.
+
+        Returns:
+            sagemaker.train.budget.Estimate: ``summary()`` gives one line, for example
+            ``Max $6.99 at list price if every response reaches max_tokens=8192. ...``.
+        """
+        from sagemaker.train.budget.trainer import estimate_trainer_cost
+
+        return estimate_trainer_cost(self, **kwargs)
 
     @_telemetry_emitter(
         feature=Feature.MODEL_CUSTOMIZATION,

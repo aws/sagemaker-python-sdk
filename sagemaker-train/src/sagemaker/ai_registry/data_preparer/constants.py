@@ -60,6 +60,7 @@ class JobCategory(str, Enum):
 
     SYNTHETIC_DATA_GENERATION = "SyntheticDataGeneration"
     DATA_QUALITY_EVALUATION = "DataQualityEvaluation"
+    GAP_ANALYSIS = "GapAnalysis"
     DATA_TRANSFORMATION = "DataTransformation"
 
 
@@ -80,10 +81,15 @@ class JobCategory(str, Enum):
 # plural list so a v1-style single-model caller survives the bump. Explicit
 # schema_version="1.0.0" pins still resolve to v1.
 #
-# DataTransformation only publishes a v1 schema, so it stays at 1.
+# GapAnalysis and DataTransformation only publish a v1 schema, so they stay at 1.
+# GapAnalysis's request shape (KeyMetrics items as {MetricName,
+# RunToRunVariation?}, ContextualEvaluationJobArns,
+# HealthCheckReferenceEvaluationJobArn) is carried in that v1 schema, which the
+# SDK fetches at run time, so the shape needs no ceiling change.
 SCHEMA_VERSION_CEILING = {
     JobCategory.SYNTHETIC_DATA_GENERATION: 2,
     JobCategory.DATA_QUALITY_EVALUATION: 3,
+    JobCategory.GAP_ANALYSIS: 1,
     JobCategory.DATA_TRANSFORMATION: 1,
 }
 

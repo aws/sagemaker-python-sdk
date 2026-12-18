@@ -32,6 +32,18 @@ TEST_PRESIGNED_URL = (
 )
 TEST_TRAINING_JOB = "testjob"
 
+
+@pytest.fixture(autouse=True)
+def _stub_sagemaker_client():
+    """BaseInteractiveApp builds its client via SageMakerClient; keep it off real boto3.
+
+    Several tests patch ``os.path.isfile``, which stops botocore from loading its own
+    data files, so a real client cannot be built inside them.
+    """
+    with patch("sagemaker.core.interactive_apps.base_interactive_app.SageMakerClient"):
+        yield
+
+
 BASE_URL_STUDIO_FORMAT = "https://{}.studio.{}.sagemaker.aws/tensorboard/default"
 REDIRECT_STUDIO_FORMAT = (
     "/data/plugin/sagemaker_data_manager/add_folder_or_job?Redirect=True&Name={}"

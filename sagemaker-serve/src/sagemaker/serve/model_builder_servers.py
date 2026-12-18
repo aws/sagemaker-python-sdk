@@ -1029,7 +1029,8 @@ class _ModelBuilderServers(object):
             Model: Configured model ready for JumpStart deployment.
 
         Raises:
-            ValueError: If the JumpStart image URI is not supported.
+            ValueError: If no JumpStart image URI resolves for the instance type, or it is not
+                supported.
         """
         from sagemaker.core.jumpstart.factory.utils import get_init_kwargs
 
@@ -1054,6 +1055,10 @@ class _ModelBuilderServers(object):
             hub_content_name = getattr(self, "hub_content_name", None)
             if hub_content_name:
                 init_kwargs_params["model_id"] = hub_content_name
+        if self.image_uri:
+            # The caller's image is used as is, so JumpStart need not publish one for the
+            # instance type.
+            init_kwargs_params["image_uri"] = self.image_uri
         init_kwargs = get_init_kwargs(**init_kwargs_params)
 
         # Configure image URI and environment variables
@@ -1064,6 +1069,15 @@ class _ModelBuilderServers(object):
 
             validate_hub_ecr_address(init_kwargs.image_uri)
         self.image_uri = self.image_uri or init_kwargs.image_uri
+        if not self.image_uri:
+            instance_type = getattr(init_kwargs, "instance_type", None) or self.instance_type
+            config_name = getattr(init_kwargs, "config_name", None)
+            config_detail = f" in deployment config '{config_name}'" if config_name else ""
+            raise ValueError(
+                f"JumpStart model '{self.model}' has no inference image for instance type "
+                f"'{instance_type}'{config_detail}. Choose an instance type the config publishes "
+                "an image for, or pass image_uri."
+            )
 
         if hasattr(init_kwargs, "env") and init_kwargs.env:
             self.env_vars.update(init_kwargs.env)

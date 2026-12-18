@@ -272,6 +272,12 @@ def _write_failure_reason_file(failure_msg):
 
 def _parse_args(sys_args):
     """Parses CLI arguments."""
+    # Everything from "--property_references" onward is pipeline parameter data supplied
+    # by whoever starts the execution, not bootstrap options. Parsing it as options lets
+    # an option-shaped value (e.g. "--job_conda_env=...") override a bootstrap setting, so
+    # drop that tail before parsing.
+    if sys_args and "--property_references" in sys_args:
+        sys_args = sys_args[: sys_args.index("--property_references")]
     parser = argparse.ArgumentParser()
     parser.add_argument("--job_conda_env", type=str)
     parser.add_argument("--client_python_version", type=str)

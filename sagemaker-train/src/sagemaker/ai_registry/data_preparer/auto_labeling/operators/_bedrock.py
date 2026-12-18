@@ -39,29 +39,14 @@ _RETRY_CODES = frozenset(
 )
 
 
-def _set_telemetry_attribution() -> None:
-    """Tag the process's SageMaker telemetry as the SageMaker agent plugin's (usage attribution).
-
-    Best-effort and process-global, as the command line had it: the operators are the
-    agent plugin's code paths, so :func:`make_client` and the labeling job client
-    (:mod:`~sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.client`) set it
-    before their first model or service call.
-    """
-    try:
-        from sagemaker.core import Attribution, set_attribution
-
-        set_attribution(Attribution.SAGEMAKER_AGENT_PLUGIN)
-    except Exception:  # noqa: BLE001 - attribution is best-effort
-        pass
-
-
 def make_client(region: Optional[str], read_timeout: int = 120, connect_timeout: int = 10):
     """A boto3 ``bedrock-runtime`` client for ``region``.
 
-    It tags the process as the SageMaker agent plugin (telemetry attribution) before any
-    model call. Adaptive rate limiting is on and boto3's own retries are off
-    (``max_attempts=1``), so retries live in exactly one place: the backoff loop in
-    :func:`invoke`.
+    Adaptive rate limiting is on and boto3's own retries are off (``max_attempts=1``),
+    so retries live in exactly one place: the backoff loop in :func:`invoke`.
+
+    It does not set telemetry attribution. Attribution is process-global, so only the
+    caller (for example a script an agent generated) may set it.
 
     Args:
         region: The Bedrock region.
@@ -76,7 +61,6 @@ def make_client(region: Optional[str], read_timeout: int = 120, connect_timeout:
     import boto3
     from botocore.config import Config
 
-    _set_telemetry_attribution()
     cfg = Config(
         retries={"mode": "adaptive", "max_attempts": 1},
         read_timeout=read_timeout,

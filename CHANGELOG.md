@@ -1,5 +1,41 @@
 # Changelog
 
+## v3.33.0 (2026-12-16)
+
+### New Features
+
+- feature: add DetailedObservabilityConfig to ModelTrainer (#6651)
+- change: update platform telemetry to support sandbox (#6645)
+
+### Bug Fixes
+
+- fix(train): validate symlinks stay within source root when staging to S3 (#6570)
+- fix(jumpstart): clear error for hub models with no image (#6631)
+- fix(ai_registry): record lineage on promoted human-corrected versions (#6644)
+- fix(auto-labeling): Read a Label Set written as plain bullets (#6636)
+- fix: prevent remote function bootstrap arg injection via pipeline parameters (#6611)
+- fix(telemetry): tag all SDK SageMaker calls with the PySDK user agent (#6635)
+
+
+## v3.32.0 (2026-12-09)
+
+### New Features
+
+- feat(data_preparer): add DataPreparer.analyze() for GapAnalysis jobs (#6629)
+- feat(train): add budget controls for training sessions and AgentRFT jobs (#6621)
+- feat: add Text Embeddings Inference (TEI) 1.9.3 and 1.9.4 image URI configs (#6624)
+
+### Bug Fixes
+
+- fix(serve): pin default TEI image version to 1.8.2 so ModelBuilder TEI auto-detection stays deployable (#6639)
+- fix(train): use budget wait defaults in AgentRFTJob.wait (#6626)
+- fix(auto-labeling): record and report the labeling job's Bedrock tokens (#6613)
+- fix(auto-labeling): row estimate, BYOC overlay check, resumable partial review (#6608)
+- fix(telemetry): flush telemetry on process exit (#6615)
+- fix(telemetry): change HPO feature code from 25 to 26 (#6617)
+- fix(telemetry): stop DataPreparer and unit tests from polluting usage telemetry (#6623)
+
+
 ## v3.31.0 (2026-11-29)
 
 ### New Features

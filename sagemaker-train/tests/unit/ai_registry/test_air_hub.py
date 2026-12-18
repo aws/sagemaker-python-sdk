@@ -68,18 +68,19 @@ class TestAIRHubLazyClients:
         ), f"import failed without a region (issue #6542):\n{result.stderr}"
         assert "OK" in result.stdout
 
-    @patch("sagemaker.ai_registry.air_hub.boto3")
-    def test_get_sagemaker_client_created_lazily_and_cached(self, mock_boto3):
+    @patch("sagemaker.ai_registry.air_hub.SageMakerClient")
+    def test_get_sagemaker_client_created_lazily_and_cached(self, mock_sagemaker_client):
         AIRHub._sagemaker_client = None
         sentinel = MagicMock()
-        mock_boto3.client.return_value = sentinel
+        mock_sagemaker_client.return_value.sagemaker_client = sentinel
 
         first = AIRHub._get_sagemaker_client()
         second = AIRHub._get_sagemaker_client()
 
         assert first is sentinel
         assert second is sentinel
-        mock_boto3.client.assert_called_once_with("sagemaker")
+        # Built through the SDK's shared factory, so requests carry the SDK user agent.
+        mock_sagemaker_client.assert_called_once_with()
 
     @patch("sagemaker.ai_registry.air_hub.boto3")
     def test_get_s3_client_created_lazily_and_cached(self, mock_boto3):

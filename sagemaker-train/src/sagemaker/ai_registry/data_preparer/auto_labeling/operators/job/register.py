@@ -70,8 +70,20 @@ _SERVICE_FIELDS = ("ValidationManifest", "DatasetType")
 # is returned by both describe and list. Search keywords forbid uppercase, so an ARN
 # cannot be one.
 _DESC_PREFIX = "auto-labeled"
-_DESC_SOURCE_RE = re.compile(r"source=([^;]+)")
-_DESC_LABELS_RE = re.compile(r"labels-sha256=([0-9a-f]+)")
+# The HubContentDescription length limit of ImportHubContent.
+_DESC_MAX_LENGTH = 1023
+# The description fields that name the source dataset and the label-set digest.
+_DESC_SOURCE_FIELD = "source"
+_DESC_LABELS_FIELD = "labels-sha256"
+# The marker of a version that promote_transform_output added from human corrections:
+# the first word of its description, and one of its keywords. When the version it was
+# built on started with _DESC_PREFIX (this module registered it), the promoted
+# description starts with _PROMOTED_DESC_PREFIX and carries that version's
+# _DESC_SOURCE_FIELD and _DESC_LABELS_FIELD.
+_HUMAN_CORRECTED_MARKER = "human-corrected"
+_PROMOTED_DESC_PREFIX = f"{_HUMAN_CORRECTED_MARKER}; {_DESC_PREFIX}"
+_DESC_SOURCE_RE = re.compile(rf"{_DESC_SOURCE_FIELD}=([^;]+)")
+_DESC_LABELS_RE = re.compile(rf"{_DESC_LABELS_FIELD}=([0-9a-f]+)")
 _HUB_NAME_RE = re.compile(r"^[a-zA-Z0-9](-*[a-zA-Z0-9])*$")
 
 
@@ -102,9 +114,9 @@ def _not_found(e):
 
 
 def _sm_client(region):
-    import boto3
+    from sagemaker.core.utils.utils import SageMakerClient
 
-    return boto3.client("sagemaker", region_name=region)
+    return SageMakerClient(region_name=region).sagemaker_client
 
 
 def ai_registry_hub_name(account_id, region):
@@ -441,11 +453,11 @@ def _label_set_digest(label_set):
 def _build_description(source_arn, label_digest, run_id):
     parts = [_DESC_PREFIX]
     if source_arn:
-        parts.append(f"source={source_arn}")
+        parts.append(f"{_DESC_SOURCE_FIELD}={source_arn}")
     if label_digest:
-        parts.append(f"labels-sha256={label_digest}")
+        parts.append(f"{_DESC_LABELS_FIELD}={label_digest}")
     parts.append(f"run-id={run_id}")
-    return "; ".join(parts)[:1023]
+    return "; ".join(parts)[:_DESC_MAX_LENGTH]
 
 
 def _normalize_source(arn):
@@ -466,8 +478,9 @@ def _normalize_source(arn):
 def _append_guard(client, hub, content_name, source_arn, label_digest):
     """The lineage check before appending to an existing content name.
 
-    Its latest version's description must carry the auto-labeled marker, the same source
-    and the same label-set digest when both are known.
+    Its latest version's description must start with the auto-labeled marker, or with
+    ``human-corrected; auto-labeled`` for a version promote_transform_output added on top of
+    one, and carry the same source and the same label-set digest when both are known.
 
     Returns:
         ``("new", None)`` or ``("append", <latest version>)``.
@@ -483,7 +496,7 @@ def _append_guard(client, hub, content_name, source_arn, label_digest):
             return "new", None
         raise
     desc = resp.get("HubContentDescription") or ""
-    if not desc.startswith(_DESC_PREFIX):
+    if not desc.startswith((_DESC_PREFIX, _PROMOTED_DESC_PREFIX)):
         raise DataPreparerOperatorError(
             f"'{content_name}' already exists but was not registered by this "
             f"skill (no auto-labeled provenance marker); registering this run "

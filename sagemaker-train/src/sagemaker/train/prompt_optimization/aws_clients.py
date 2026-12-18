@@ -60,6 +60,10 @@ def client(source: Any, service: str, region: Optional[str] = None, **kwargs):
     if region:
         kwargs["region_name"] = region
     session = boto_session(source)
+    if service == "sagemaker":
+        from sagemaker.core.utils.utils import SageMakerClient
+
+        return SageMakerClient(session=session, **kwargs).sagemaker_client
     if session is not None:
         return session.client(service, **kwargs)
     import boto3  # lazy: keep the package import-light / offline

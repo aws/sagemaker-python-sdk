@@ -162,4 +162,23 @@ def __getattr__(name):
         from sagemaker.train.training_session import SamplingClient
 
         return SamplingClient
+    elif name in _BUDGET_EXPORTS:
+        from sagemaker.train import budget
+
+        return getattr(budget, name)
     raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+
+
+_BUDGET_EXPORTS = frozenset(
+    {
+        "estimate_cost",
+        "RunConfig",
+        "Estimate",
+        "run_pilot",
+        "PilotRun",
+        "project_cost",
+        "BudgetGuard",
+        "SpendLogger",
+        "BudgetExceededError",
+    }
+)

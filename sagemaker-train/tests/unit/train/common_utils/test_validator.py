@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import Mock
+from unittest.mock import Mock, ANY
 
 from sagemaker.train.common_utils.validator import validate_hyperpod_compute
 
@@ -409,7 +409,10 @@ class TestValidateHyperpodCompute:
 
         validate_hyperpod_compute(compute, session, is_nova=False)
 
-        session.boto_session.client.assert_called_once_with("sagemaker", region_name="eu-west-1")
+        # Built through SageMakerClient on the session's own boto session and region.
+        session.boto_session.client.assert_any_call(
+            "sagemaker", region_name="eu-west-1", config=ANY
+        )
 
     # --- is_nova flag behavior ---
 

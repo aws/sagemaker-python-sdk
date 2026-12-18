@@ -3508,9 +3508,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         self.role_arn = execution_role
 
         if self.mode == Mode.LOCAL_CONTAINER:
-            from sagemaker.core.local.local_session import LocalSession
-
-            local_session = LocalSession()
+            local_session = self._get_local_session()
 
             primary_container = self._prepare_container_def()
             local_session.sagemaker_client.create_model(
@@ -3932,10 +3930,13 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             os.makedirs(self.model_path, exist_ok=True)
             self.sagemaker_session.settings._local_download_dir = self.model_path
 
-        client = self.sagemaker_session.sagemaker_client
-        client._user_agent_creator.to_string = self._user_agent_decorator(
-            self.sagemaker_session.sagemaker_client._user_agent_creator.to_string
+        # LocalSagemakerClient (used by LocalSession) is not a botocore client and
+        # has no _user_agent_creator, so only decorate clients that provide one.
+        user_agent_creator = getattr(
+            self.sagemaker_session.sagemaker_client, "_user_agent_creator", None
         )
+        if user_agent_creator is not None:
+            user_agent_creator.to_string = self._user_agent_decorator(user_agent_creator.to_string)
 
         self._is_custom_image_uri = self.image_uri is not None
 
@@ -4048,6 +4049,20 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         self._tags.extend(jumpstart_tags)
 
+    def _get_local_session(self):
+        """Return the LocalSession to use for local container operations.
+
+        Reuses ``self.sagemaker_session`` when it is already a ``LocalSession``, so the
+        caller's boto session, region, clients and default bucket are kept. Otherwise
+        builds a ``LocalSession`` on the configured boto session, leaving
+        ``self.sagemaker_session`` unchanged.
+        """
+        from sagemaker.core.local.local_session import LocalSession
+
+        if isinstance(self.sagemaker_session, LocalSession):
+            return self.sagemaker_session
+        return LocalSession(boto_session=getattr(self.sagemaker_session, "boto_session", None))
+
     def _deploy_local_endpoint(self, **kwargs):
         """Deploy the built model to a local endpoint."""
 
@@ -4060,9 +4075,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         endpoint_name = endpoint_name or self.endpoint_name
 
-        from sagemaker.core.local.local_session import LocalSession
-
-        local_session = LocalSession()
+        local_session = self._get_local_session()
         endpoint_exists = False
 
         try:
@@ -4292,8 +4305,12 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             overrides[instance_type] = model.model_name
         return overrides
 
-    def _jumpstart_init_kwargs(self, instance_type: str):
-        """Return JumpStart's model init kwargs for ``instance_type``, as build reads them."""
+    def _jumpstart_init_kwargs(self, instance_type: str, image_uri: Optional[str] = None):
+        """Return JumpStart's model init kwargs for ``instance_type``, as build reads them.
+
+        ``image_uri`` is the caller's image, if any. JumpStart keeps it as is, so it need not
+        publish an image for ``instance_type``.
+        """
         from sagemaker.core.jumpstart.factory.utils import get_init_kwargs
 
         init_kwargs_params = dict(
@@ -4313,6 +4330,8 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             hub_content_name = getattr(self, "hub_content_name", None)
             if hub_content_name:
                 init_kwargs_params["model_id"] = hub_content_name
+        if image_uri:
+            init_kwargs_params["image_uri"] = image_uri
         return get_init_kwargs(**init_kwargs_params)
 
     def _resolve_jumpstart_fallbacks(self, instance_type: str):
@@ -4322,11 +4341,26 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             Tuple: ``(primary_container, fallback_containers)``, the ``(image, environment)``
                 arguments of :meth:`_create_instance_pool_models`, for the variant's
                 ``instance_type`` and each fallback.
+
+        Raises:
+            ValueError: If the caller gave no image and JumpStart resolves none for a fallback
+                instance type.
         """
-        primary = self._jumpstart_init_kwargs(instance_type)
+        # build() records whether the caller gave the image, before _build_for_jumpstart sets
+        # JumpStart's. A caller's image is kept on every pool.
+        image_uri = self.image_uri if getattr(self, "_is_custom_image_uri", False) else None
+        primary = self._jumpstart_init_kwargs(instance_type, image_uri)
         fallback_containers = {}
         for fallback in self._fallback_instance_types:
-            init_kwargs = self._jumpstart_init_kwargs(fallback)
+            init_kwargs = self._jumpstart_init_kwargs(fallback, image_uri)
+            if not init_kwargs.image_uri:
+                config_name = getattr(init_kwargs, "config_name", None)
+                config_detail = f" in deployment config '{config_name}'" if config_name else ""
+                raise ValueError(
+                    f"JumpStart model '{self.model}' has no inference image for fallback "
+                    f"instance type '{fallback}'{config_detail}. Remove it from "
+                    "fallback_instance_types or choose one the config publishes an image for."
+                )
             fallback_containers[fallback] = (init_kwargs.image_uri, init_kwargs.env or {})
         return (primary.image_uri, primary.env or {}), fallback_containers
 

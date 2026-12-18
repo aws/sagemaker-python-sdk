@@ -17,10 +17,24 @@ from __future__ import absolute_import
 import pytest
 from unittest.mock import Mock, PropertyMock
 
+from sagemaker.core.utils.utils import SageMakerClient
+
 _ROLE = "arn:aws:iam::012345678901:role/SageMakerRole"
 _REGION = "us-west-2"
 _DEFAULT_BUCKET = "my-test-bucket"
 _ACCOUNT_ID = "012345678901"
+
+
+@pytest.fixture(autouse=True)
+def _reset_sagemaker_client_cache():
+    """Keep SageMakerClient's process-wide cache from leaking clients between tests.
+
+    The first instance created becomes the default for argument-less calls, so a
+    client built on one test's mock session would otherwise serve later tests.
+    """
+    SageMakerClient.reset()
+    yield
+    SageMakerClient.reset()
 
 
 @pytest.fixture(scope="session")

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.33.0 (2026-12-16)
+
+### Bug Fixes
+
+- fix(jumpstart): clear error for hub models with no image (#6631)
+
+
+## v1.32.0 (2026-12-09)
+
+### Bug Fixes
+
+- fix(serve): pin default TEI image version to 1.8.2 so ModelBuilder TEI auto-detection stays deployable (#6639)
+
+
 ## v1.31.0 (2026-11-29)
 
 ### New Features

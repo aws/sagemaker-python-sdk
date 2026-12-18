@@ -406,6 +406,30 @@ class TestTags:
         call_kwargs = mock_job_cls.create.call_args[1]
         assert call_kwargs["tags"] == tags
 
+    @patch("sagemaker.ai_registry.data_preparer.preparer._get_job_resource")
+    def test_analyze_threads_tags_to_create_job(self, mock_get_job, mock_session):
+        from sagemaker.core.shapes import Tag
+
+        cfg = DatasetJobConfig(
+            job_category=JobCategory.GAP_ANALYSIS,
+        )
+        cfg._resolved_schema_version = "1.0.0"
+        cfg._resolved_schema = {"properties": {}}
+        cfg._dynamic_model = MagicMock()
+        cfg._validated_payload = {}
+        cfg._serialized_document = json.dumps({})
+
+        mock_job_cls = MagicMock()
+        mock_get_job.return_value = mock_job_cls
+        mock_job_cls.create.return_value = MagicMock()
+        dc = DataPreparer(sagemaker_session=mock_session, role="arn:role")
+
+        tags = [Tag(key="team", value="ml-ops")]
+        dc.analyze(cfg, tags=tags, wait=False)
+
+        call_kwargs = mock_job_cls.create.call_args[1]
+        assert call_kwargs["tags"] == tags
+
     def test_tags_reach_boto_client_create_job(self, mock_session):
         """Deeper test: verify tags are serialized and reach client.create_job (boto layer).
 

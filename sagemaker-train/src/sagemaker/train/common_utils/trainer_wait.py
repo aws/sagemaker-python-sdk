@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Optional, Tuple
 
 from sagemaker.core.resources import TrainingJob
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.core.utils.exceptions import FailedStatusError, TimeoutExceededError
 
 from sagemaker.train.common_utils.mlflow_metrics_util import _MLflowMetricsUtil
@@ -39,8 +40,6 @@ def _setup_mlflow_integration(
         Tuple containing mlflow_url, mlflow_server, metrics_util, and mlflow_run_name.
     """
     try:
-        import boto3
-
         # Check if mlflow_config exists and is assigned
         if not hasattr(training_job, "mlflow_config") or _is_unassigned_attribute(
             training_job.mlflow_config
@@ -53,7 +52,7 @@ def _setup_mlflow_integration(
         ):
             return None, None, None
 
-        sm_client = boto3.client("sagemaker")
+        sm_client = SageMakerClient().sagemaker_client
         mlflow_arn = training_job.mlflow_config.mlflow_resource_arn
 
         response = sm_client.create_presigned_mlflow_app_url(Arn=mlflow_arn)
