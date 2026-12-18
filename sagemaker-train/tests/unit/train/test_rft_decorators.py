@@ -153,3 +153,42 @@ def test_reward_feedback(result, status, rewards, is_async):
         else []
     )
     assert calls == expected
+
+
+_METADATA = {"job_arn": "arn:aws:sagemaker:us-west-2:123456789012:job/j", "trajectory_id": "t"}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://job-runtime.sagemaker.us-west-2.api.aws",
+        "https://job-runtime.sagemaker.us-west-2.api.aws/",
+        "https://job-runtime.gamma.sagemaker.us-east-1.api.aws",
+        "https://job-runtime.sagemaker-fips.us-east-1.api.aws",
+    ],
+)
+def test_feedback_client_accepts_runtime_endpoint(endpoint):
+    client = RolloutFeedbackClient({**_METADATA, "endpoint": endpoint})
+    assert client._endpoint == endpoint.rstrip("/")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://job-runtime.sagemaker.us-west-2.api.aws",
+        "https://attacker.example.com",
+        "https://job-runtime.sagemaker.us-west-2.api.aws.attacker.example.com",
+        "https://attacker.example.com/job-runtime.sagemaker.us-west-2.api.aws",
+        "https://job-runtime.sagemaker.us-west-2.api.aws@attacker.example.com",
+        "https://user:pw@job-runtime.sagemaker.us-west-2.api.aws",
+        "file:///etc/passwd",
+    ],
+)
+def test_feedback_client_rejects_untrusted_endpoint(endpoint):
+    with pytest.raises(ValueError, match="Invalid RFT Runtime Service endpoint"):
+        RolloutFeedbackClient({**_METADATA, "endpoint": endpoint})
+
+
+def test_feedback_client_env_endpoint_is_not_restricted(monkeypatch):
+    monkeypatch.setenv("RFT_RUNTIME_ENDPOINT", "http://localhost:8080")
+    assert RolloutFeedbackClient(_METADATA)._endpoint == "http://localhost:8080"
