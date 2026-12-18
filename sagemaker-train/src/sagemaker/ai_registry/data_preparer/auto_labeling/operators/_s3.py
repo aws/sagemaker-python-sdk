@@ -79,16 +79,16 @@ def kms_args(kms_key_id: Optional[str]) -> Dict[str, str]:
     return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id}
 
 
-def upload_file(local, s3_uri: str, region: Optional[str], kms_key_id: Optional[str] = None) -> None:
+def upload_file(
+    local, s3_uri: str, region: Optional[str], kms_key_id: Optional[str] = None
+) -> None:
     """Upload the local file at ``local`` to ``s3_uri`` byte for byte, without reading it.
 
     With ``kms_key_id`` the object is written with SSE-KMS under that key.
     """
     bucket, key = split_s3_uri(s3_uri)
     if kms_key_id:
-        s3_client(region).upload_file(
-            str(local), bucket, key, ExtraArgs=kms_args(kms_key_id)
-        )
+        s3_client(region).upload_file(str(local), bucket, key, ExtraArgs=kms_args(kms_key_id))
     else:
         s3_client(region).upload_file(str(local), bucket, key)
 

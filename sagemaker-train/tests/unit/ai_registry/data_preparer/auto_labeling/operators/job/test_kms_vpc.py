@@ -165,12 +165,21 @@ class _KmsFake(_Fake):
 def test_a_round_sends_the_key_and_vpc_and_writes_every_upload_under_the_key(tmp_path, monkeypatch):
     proj = _Proj(tmp_path)
     fake = _KmsFake().install(monkeypatch)
-    plan = R.prepare_round(**proj.dev_kw(demos=proj.dev, demos_per_class=1, kms_key_id=KEY, vpc_config=VPC))
-    assert plan.document["OutputDataConfig"]["KmsKeyId"] == KEY and plan.document["VpcConfig"] == VPC
+    plan = R.prepare_round(
+        **proj.dev_kw(demos=proj.dev, demos_per_class=1, kms_key_id=KEY, vpc_config=VPC)
+    )
+    assert (
+        plan.document["OutputDataConfig"]["KmsKeyId"] == KEY and plan.document["VpcConfig"] == VPC
+    )
     assert plan.invocation["kms_key_id"] == KEY and plan.invocation["vpc_config"] == VPC
     R.submit_round(plan, **_shim(plan))
     assert fake.submits[0]["document"]["VpcConfig"] == VPC
-    assert set(fake.keys) == {"DatasetSpecification.SpecS3Uri", "Demos", "EvaluationData", "InputDataS3Uri"}
+    assert set(fake.keys) == {
+        "DatasetSpecification.SpecS3Uri",
+        "Demos",
+        "EvaluationData",
+        "InputDataS3Uri",
+    }
     assert set(fake.keys.values()) == {KEY}
 
 
