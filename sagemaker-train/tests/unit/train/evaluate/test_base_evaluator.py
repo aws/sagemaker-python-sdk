@@ -994,6 +994,21 @@ class TestTemplateRendering:
         rendered = evaluator._render_pipeline_definition(template_str, context)
         assert rendered == f"Role: {DEFAULT_ROLE_ARN}, Output: {DEFAULT_S3_OUTPUT}"
 
+    @pytest.mark.parametrize("value", [0.9, 1, "1.0", " 0.5 ", "-1", "8192", "", None])
+    def test_render_pipeline_definition_accepts_numeric_values(self, value):
+        """Numeric eval fields accept numbers and numeric strings."""
+        rendered = BaseEvaluator._render_pipeline_definition(
+            '{"top_p": "{{ top_p }}"}', {"top_p": value}
+        )
+        assert rendered.startswith('{"top_p": ')
+
+    @pytest.mark.parametrize("key", ["top_p", "top_k", "temperature", "max_new_tokens"])
+    @pytest.mark.parametrize("value", ["{{ other_value }}", "abc", "1.2.3", True, ["1"]])
+    def test_render_pipeline_definition_rejects_non_numeric_values(self, key, value):
+        """Numeric eval fields reject values that are not numbers."""
+        with pytest.raises(ValueError, match=f"Invalid value for '{key}'"):
+            BaseEvaluator._render_pipeline_definition("{}", {key: value})
+
 
 class TestBaseTemplateContext:
     """Tests for base template context building."""
