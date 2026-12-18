@@ -272,6 +272,172 @@ def test_image_flow_passes_the_group_field_and_writes_it_on_gold_and_queue(tmp_p
     assert out.certified is False and out.row_counts["near_copy_groups"] == 19
 
 
+SHIFT = {
+    "Mode": "Withhold",
+    "Ran": True,
+    "Flag": False,
+    "GoldRows": 250,
+    "QueueRows": 152,
+    "RowsEach": 152,
+    "CertificateWithheld": False,
+}
+
+
+def _image_rows():
+    return [
+        {
+            "id": r["id"],
+            "image": f"{r['id']}.png",
+            **({"label": r["label"]} if "label" in r else {}),
+        }
+        for r in _rows()
+    ]
+
+
+def _run_image(tmp_path, monkeypatch, summary, **extra):
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
+
+    seen = {}
+
+    def fake_corpus(project_dir, data, **kw):
+        seen.update(kw)
+        return SimpleNamespace(
+            run_id=kw["run_id"],
+            accuracy=0.92,
+            lower_bound_95=0.89,
+            dataset_arn=None,
+            review_dataset_arn=None,
+            held_out_report=None,
+            summary=summary,
+            warnings=[],
+        )
+
+    monkeypatch.setattr(AL, "near_copy_groups", lambda rows, *a, **k: {})
+    monkeypatch.setattr(round_mod, "label_corpus", fake_corpus)
+    monkeypatch.setattr(render, "write_report", lambda *a, **k: {"paths": []})
+    out = AL.auto_label(
+        _image_rows(),
+        CLASSES,
+        0.9,
+        image_field="image",
+        image_s3_prefix="s3://b/i/",
+        **dict(KW, project_dir=str(tmp_path / "p")),
+        **extra,
+    )
+    return seen, out
+
+
+def test_image_flow_asks_for_the_shift_check_and_returns_it_with_kept_row_accuracy(
+    tmp_path, monkeypatch
+):
+    summary = {
+        "Status": "Certified",
+        "ShiftCheck": SHIFT,
+        "AcceptedHeldOutAccuracy": 0.964,
+        "AcceptedLowerBound95": 0.907,
+        "AcceptedHeldOutRows": 223,
+    }
+    seen, out = _run_image(tmp_path, monkeypatch, summary)
+    assert seen["image_shift_check"] == "Withhold"
+    assert out.shift_check == SHIFT and out.shift_check_passed is True
+    assert (out.kept_accuracy, out.kept_lower_bound_95, out.kept_rows) == (0.964, 0.907, 223)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"Flag": True}, {"Ran": False}, {"RowsEach": 92}],
+    ids=["flagged", "did_not_run", "under_100_rows_a_side"],
+)
+def test_shift_check_passed_is_false_unless_it_ran_on_enough_rows_and_did_not_flag(
+    tmp_path, monkeypatch, change
+):
+    summary = {"Status": "NotCertified", "ShiftCheck": dict(SHIFT, **change)}
+    _, out = _run_image(tmp_path, monkeypatch, summary)
+    assert out.shift_check_passed is False
+
+
+def test_the_caller_can_opt_out_of_the_withhold_default(tmp_path, monkeypatch):
+    seen, _ = _run_image(tmp_path, monkeypatch, {}, image_shift_check="Warn")
+    assert seen["image_shift_check"] == "Warn"
+
+
+def test_text_flow_sends_no_shift_check_and_reports_none(tmp_path, monkeypatch):
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec import induce
+
+    seen = {}
+
+    def fake_corpus(project_dir, data, **kw):
+        seen.update(kw)
+        return SimpleNamespace(
+            run_id=kw["run_id"],
+            accuracy=0.93,
+            lower_bound_95=0.9,
+            dataset_arn=None,
+            review_dataset_arn=None,
+            held_out_report=None,
+            summary={"Status": "Certified", "AcceptedHeldOutAccuracy": 0.99},
+            warnings=[],
+        )
+
+    monkeypatch.setattr(
+        induce, "draft_labeling_spec", lambda *a, **k: SimpleNamespace(spec="# spec\n")
+    )
+    monkeypatch.setattr(round_mod, "label_corpus", fake_corpus)
+    monkeypatch.setattr(render, "write_report", lambda *a, **k: {"paths": []})
+    out = AL.auto_label(
+        _rows(), CLASSES, 0.9, text_field="text", **dict(KW, project_dir=str(tmp_path / "p"))
+    )
+    assert "image_shift_check" not in seen
+    assert out.shift_check is None and out.shift_check_passed is None
+    assert out.kept_accuracy == 0.99
+
+
+def test_image_options_make_the_request_prepare_round_makes_for_the_same_options(
+    tmp_path, monkeypatch
+):
+    """What auto_label hands the round is what a direct caller would write for the same options."""
+    from sagemaker.ai_registry.data_preparer.auto_labeling import shapes as S
+
+    seen, _ = _run_image(tmp_path, monkeypatch, {})
+    seen["image_s3_prefix"] = "s3://bkt/images/"  # the fake run's "s3://b/" is not a valid bucket
+    rows = [
+        {"id": f"d{i}", "image": f"i{i}.png", AL.GROUP_FIELD: f"g{i // 2}", "gt_label": "ab"[i % 2]}
+        for i in range(6)
+    ]
+    gold = tmp_path / "gold.jsonl"
+    gold.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\nLabel `a` or `b`.\n## Label Set\n- a\n- b\n", encoding="utf-8")
+    base = dict(
+        spec=str(spec),
+        input_data=str(gold),
+        out=str(tmp_path / "work" / "labeled_dataset.json"),
+        project_dir=str(tmp_path),
+        stage="corpus",
+        generation_model_id="us.anthropic.claude-sonnet-4-6",
+        task="classification",
+        text_fields="",
+        eval_data=str(gold),
+        label_field="gt_label",
+        jury_models="us.anthropic.claude-haiku-5-5,us.anthropic.claude-sonnet-4-6",
+        review_dataset_name="review",
+        target=0.9,
+        s3_prefix="s3://bkt/p/",
+        region="us-west-2",
+        role_arn="arn:aws:iam::123456789012:role/r",
+        run_id="run-1",
+    )
+    options = {
+        k: seen[k] for k in ("image_field", "image_s3_prefix", "group_field", "image_shift_check")
+    }
+    plan = round_mod.prepare_round(**base, **options)
+    config = plan.document["GenerationConfig"]["DatasetOptions"]["Config"]
+    typed = S.ImageEmbedding(group_field=AL.GROUP_FIELD, shift_check="Withhold")
+    assert config["ImageEmbedding"] == {"GroupField": AL.GROUP_FIELD, "ShiftCheck": "Withhold"}
+    assert config["ImageEmbedding"] == typed.model_dump(by_alias=True, exclude_none=True)
+
+
 def test_check_fractions_accepts_three_positive_shares_summing_to_one():
     AL._check_fractions((0.3, 0.2, 0.5))
     for bad in ((0.5, 0.5), (0.5, 0.5, 0.5), (0.6, 0.4, 0.0), (1.2, -0.1, -0.1)):

@@ -37,14 +37,20 @@ from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorE
 
 DEFAULT_SPLIT_FRACTIONS = (0.3, 0.2, 0.5)  # dev, val, test of the gold rows
 MIN_GOLD_PER_CLASS = 5
+MIN_SHIFT_ROWS = 100  # rows a side the container's shift check needs to clear a certificate
 
 
 class AutoLabelResult(OperatorResult):
     """What :func:`auto_label` left in ``project_dir``.
 
     ``certified`` is the job's own certificate on the held-out gold; ``accuracy`` and
-    ``lower_bound_95`` are its figures. ``review_dataset_arn`` is the queue rows the job
-    did not keep. ``val`` is the optional val round's accuracy, report-only.
+    ``lower_bound_95`` are its figures. ``kept_accuracy``, ``kept_lower_bound_95`` and
+    ``kept_rows`` are the same on the held-out gold rows the job would keep (accept), the
+    accuracy a customer sees on kept rows. ``shift_check`` is the job's gold-versus-queue
+    shift check (its summary block) and ``shift_check_passed`` is true when it ran on at
+    least ``MIN_SHIFT_ROWS`` rows a side and did not flag; both are ``None`` for text rows,
+    where the container has no shift check. ``review_dataset_arn`` is the queue rows the
+    job did not keep. ``val`` is the optional val round's accuracy, report-only.
     """
 
     project_dir: str
@@ -56,6 +62,11 @@ class AutoLabelResult(OperatorResult):
     lower_bound_95: Optional[float] = None
     dataset_arn: Optional[str] = None
     review_dataset_arn: Optional[str] = None
+    kept_accuracy: Optional[float] = None
+    kept_lower_bound_95: Optional[float] = None
+    kept_rows: Optional[int] = None
+    shift_check: Optional[Dict[str, Any]] = None
+    shift_check_passed: Optional[bool] = None
     val: Optional[float] = None
     held_out_report: Optional[str] = None
     report_paths: List[str] = []
@@ -444,6 +455,7 @@ def auto_label(  # noqa: C901 pylint: disable=too-many-locals,too-many-arguments
     options = dict(model)
     if image:
         options.update(image_field=image_field, image_s3_prefix=image_s3_prefix)
+        options["image_shift_check"] = "Withhold"
     options.update(round_options)
     result = _round.label_corpus(
         project_dir,
@@ -475,6 +487,14 @@ def auto_label(  # noqa: C901 pylint: disable=too-many-locals,too-many-arguments
     except DataPreparerOperatorError as e:  # the labels exist; say why the report did not
         result.warnings.append(f"report not written: {e}")
     summary = result.summary or {}
+    shift = summary.get("ShiftCheck")
+    passed = None
+    if shift is not None:
+        passed = bool(
+            shift.get("Ran")
+            and not shift.get("Flag")
+            and (shift.get("RowsEach") or 0) >= MIN_SHIFT_ROWS
+        )
     return AutoLabelResult(
         project_dir=project_dir,
         spec=spec_path,
@@ -485,6 +505,11 @@ def auto_label(  # noqa: C901 pylint: disable=too-many-locals,too-many-arguments
         lower_bound_95=result.lower_bound_95,
         dataset_arn=result.dataset_arn,
         review_dataset_arn=result.review_dataset_arn,
+        kept_accuracy=summary.get("AcceptedHeldOutAccuracy"),
+        kept_lower_bound_95=summary.get("AcceptedLowerBound95"),
+        kept_rows=summary.get("AcceptedHeldOutRows"),
+        shift_check=shift,
+        shift_check_passed=passed,
         val=val_accuracy,
         held_out_report=result.held_out_report,
         report_paths=report_paths,
