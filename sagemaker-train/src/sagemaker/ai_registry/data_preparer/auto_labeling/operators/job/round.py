@@ -1070,7 +1070,13 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         raise DataPreparerOperatorError(
             f"cannot read the first row of --input {input_ref!r}: {e}"
         ) from None
-    missing_fields = [f for f in row_fields if f not in first_row]
+    if image_field and image_field not in first_row:
+        raise DataPreparerOperatorError(
+            f"image_field {image_field!r} is not on the first row of --input "
+            f"(fields: {', '.join(first_row)}); a row missing its image fails the job "
+            "before any model call"
+        )
+    missing_fields = [f for f in text_fields if f not in first_row]
     if missing_fields:
         raise DataPreparerOperatorError(
             f"--text-fields {', '.join(missing_fields)} not on the first row of --input "

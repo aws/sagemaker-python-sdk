@@ -293,6 +293,10 @@ def review_hidden_fields(pred_field: Optional[str] = None, trained_vote: bool = 
     """``REVIEW_HIDDEN_FIELDS`` plus the task's prediction field, sorted.
 
     With ``trained_vote`` (a Config.TrainedVote job), ``TRAINED_VOTE_ROW_FIELDS`` too.
+
+    shortcut: no SDK code calls this yet, so ``trained_vote`` is set only by callers and tests.
+    The review export that builds a review row's hidden columns should pass it for a TrainedVote
+    job when that export reads this list.
     """
     extra = set(TRAINED_VOTE_ROW_FIELDS) if trained_vote else set()
     return sorted(REVIEW_HIDDEN_FIELDS | extra | ({pred_field} if pred_field else set()))
