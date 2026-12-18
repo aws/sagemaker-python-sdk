@@ -33,9 +33,12 @@ scale) live here too.
 
 from __future__ import absolute_import
 
+import json
 import math
 import re
 from typing import Any, Dict
+
+from pydantic import ValidationError
 
 from sagemaker.ai_registry.data_preparer.auto_labeling import shapes as S
 from sagemaker.ai_registry.data_preparer.configs import DatasetJobConfig
@@ -67,6 +70,7 @@ PREDICTION_FIELDS = {
     "ordinal": "score",
     "llm_judge": "judge_score",
     "summarization": "summary",
+    "detection": "objects",
 }
 LABELING_TASKS = tuple(PREDICTION_FIELDS)
 # task -> the gold field the skill's seeds carry (input-output-contract.md, Inputs)
@@ -77,10 +81,13 @@ GOLD_FIELDS = {
     "ordinal": "gt_score",
     "llm_judge": "gt_score",
     "summarization": "gt_summary",
+    "detection": "gt_objects",
 }
 # Confidence mechanism per task (design section 4): a vote across the jury, or one
 # model resampled; summarization has neither and is graded by Scoring.Graders.
-VOTE_TASKS = frozenset({"classification", "ner", "qa"})
+VOTE_TASKS = frozenset({"classification", "ner", "qa", "detection"})
+# The tasks whose input is an image (Config.ImageField); detection requires it.
+IMAGE_TASKS = frozenset({"classification", "detection"})
 RESAMPLE_TASKS = frozenset({"ordinal", "llm_judge"})
 CERTIFIABLE_TASKS = VOTE_TASKS
 NO_PROMISE_TASKS = ("ordinal", "llm_judge", "summarization")
@@ -310,6 +317,36 @@ def _check_s3_uri(value, field):
     return value
 
 
+_KMS_KEY_RE = re.compile(r"^[-/:_a-zA-Z0-9]{1,2048}$")  # the service schema's KmsKeyId pattern
+_VPC_ID_RE = re.compile(r"^[-0-9a-zA-Z]{1,32}$")
+
+
+def _check_kms_key_id(value):
+    if not isinstance(value, str) or not _KMS_KEY_RE.match(value):
+        raise LabelingRequestError(
+            f"OutputDataConfig.KmsKeyId must be a KMS key id, ARN or alias, got {value!r}"
+        )
+    return value
+
+
+def _check_vpc_config(value):
+    """The ``VpcConfig`` object, checked against the service schema's limits."""
+    limits = {"Subnets": 16, "SecurityGroupIds": 5}
+    if not isinstance(value, dict) or set(value) != set(limits):
+        raise LabelingRequestError("VpcConfig needs exactly the keys Subnets and SecurityGroupIds")
+    for key, most in limits.items():
+        ids = value[key]
+        if (
+            not isinstance(ids, (list, tuple))
+            or not 1 <= len(ids) <= most
+            or not all(isinstance(i, str) and _VPC_ID_RE.match(i) for i in ids)
+        ):
+            raise LabelingRequestError(
+                f"VpcConfig.{key} must list 1 to {most} ids of letters, digits and dashes"
+            )
+    return {key: list(value[key]) for key in limits}
+
+
 def _check_dataset_arn(value, field):
     if not isinstance(value, str) or not DATASET_ARN_RE.match(value):
         raise LabelingRequestError(
@@ -335,6 +372,223 @@ def _graders_config(graders):
     return [{"ModelId": g} if isinstance(g, str) else dict(g or {}) for g in graders] or None
 
 
+def _image_config(  # pylint: disable=too-many-arguments
+    *, task, image_field, image_s3_prefix, match_iou, confidence_method, confidence_estimator
+):
+    """``{"ImageField": {...}[, "Detection": {...}]}`` for an image request; ``{}`` for text.
+
+    The rules are those of :class:`~.shapes.ImageField` and :class:`~.shapes.Detection`,
+    raised here as :class:`LabelingRequestError` naming the request field.
+    """
+    if not (image_field or image_s3_prefix or match_iou is not None or task == "detection"):
+        return {}
+    if task not in IMAGE_TASKS:
+        raise LabelingRequestError(
+            f"ImageField and Detection are supported for {', '.join(sorted(IMAGE_TASKS))} only, "
+            f"not labeling.{task}"
+        )
+    if not image_field:
+        raise LabelingRequestError(
+            "labeling.detection needs ImageField: its input is the image"
+            if task == "detection"
+            else "Detection and ImageField options need ImageField (image_field, image_s3_prefix)"
+        )
+    try:
+        S.ImageField(field=image_field, s3_prefix=image_s3_prefix or "")
+    except ValueError as e:
+        msg = e.errors()[0]["msg"] if hasattr(e, "errors") else str(e)
+        raise LabelingRequestError(msg.removeprefix("Value error, ")) from None
+    out = {"ImageField": {"Field": image_field, "S3Prefix": image_s3_prefix}}
+    if match_iou is not None:
+        if task != "detection":
+            raise LabelingRequestError(
+                "Detection.MatchIoU is supported for labeling.detection only"
+            )
+        if (
+            isinstance(match_iou, bool)
+            or not isinstance(match_iou, (int, float))
+            or not S.MIN_MATCH_IOU <= match_iou <= S.MAX_MATCH_IOU
+        ):
+            raise LabelingRequestError(
+                f"Detection.MatchIoU must be a number from {S.MIN_MATCH_IOU} to "
+                f"{S.MAX_MATCH_IOU}, got {match_iou!r}"
+            )
+        out["Detection"] = {"MatchIoU": float(match_iou)}
+    if task == "detection" and (
+        confidence_method not in (None,) + S.BOX_CONFIDENCE_METHODS or confidence_estimator
+    ):
+        raise LabelingRequestError(
+            "labeling.detection takes only Confidence.Method stated: one model states a "
+            "confidence for each box"
+        )
+    if confidence_estimator:
+        raise LabelingRequestError(
+            "Confidence.Estimator cannot be combined with Config.ImageField: its calls do "
+            "not carry the image"
+        )
+    return out
+
+
+def _image_features_config(  # pylint: disable=too-many-arguments
+    *,
+    image_quality,
+    image_demos_per_class,
+    image_embedding_model,
+    trained_vote,
+    group_field,
+    image_shift_check=None,
+):
+    """The image keys of ``Config`` from plain values; ``{}`` when none is set.
+
+    The keys are ``ImageQuality``, ``ImageEmbedding``, ``TrainedVote`` and the
+    ``ImageRetrieval`` demos source.
+
+    Only the value shapes are checked here; the combination rules are those of the typed
+    options (:func:`_check_typed_options` runs them on the built document).
+    """
+    out = {}
+    if image_quality is not None:
+        if image_quality not in S.IMAGE_QUALITY_GATES:
+            raise LabelingRequestError(
+                f"ImageQuality.Gate must be one of {', '.join(S.IMAGE_QUALITY_GATES)}, "
+                f"got {image_quality!r}"
+            )
+        out["ImageQuality"] = {"Gate": image_quality}
+    if image_demos_per_class == "auto":
+        out["Demos"] = {"ImageRetrieval": {}}  # the job picks PerClass
+    elif image_demos_per_class is not None:
+        if (
+            isinstance(image_demos_per_class, bool)
+            or not isinstance(image_demos_per_class, int)
+            or not S.MIN_RETRIEVAL_PER_CLASS <= image_demos_per_class <= S.MAX_RETRIEVAL_PER_CLASS
+        ):
+            raise LabelingRequestError(
+                f'Demos.ImageRetrieval.PerClass must be "auto" or an integer from '
+                f"{S.MIN_RETRIEVAL_PER_CLASS} to {S.MAX_RETRIEVAL_PER_CLASS}, got "
+                f"{image_demos_per_class!r}"
+            )
+        out["Demos"] = {"ImageRetrieval": {"PerClass": image_demos_per_class}}
+    embedding = {}
+    for key, value in (("ModelId", image_embedding_model), ("GroupField", group_field)):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip() or value != value.strip():
+            raise LabelingRequestError(
+                f"ImageEmbedding.{key} must be a non-blank string with no leading or "
+                "trailing space"
+            )
+        embedding[key] = value
+    if image_shift_check is not None:
+        if image_shift_check not in S.IMAGE_SHIFT_CHECK_MODES:
+            raise LabelingRequestError(
+                f"ImageEmbedding.ShiftCheck must be one of {', '.join(S.IMAGE_SHIFT_CHECK_MODES)}, "
+                f"got {image_shift_check!r}"
+            )
+        embedding["ShiftCheck"] = image_shift_check
+    if embedding:
+        out["ImageEmbedding"] = embedding
+    if trained_vote is not None:
+        out["TrainedVote"] = _trained_vote_config(trained_vote)
+    return out
+
+
+def _ner_config(ner):
+    """``Config.Ner`` from an object or its JSON text, as given; the typed options check it."""
+    if isinstance(ner, S.Ner):
+        return ner.model_dump(by_alias=True, exclude_none=True)
+    if isinstance(ner, str):
+        try:
+            ner = json.loads(ner)
+        except ValueError as e:
+            raise LabelingRequestError(f"Ner is not valid JSON: {e}") from None
+    if not isinstance(ner, dict):
+        raise LabelingRequestError("Ner is an object of Offsets, AllowOverlap and MultiType")
+    unknown = sorted(set(ner) - set(S.NER_KEYS))
+    if unknown:
+        raise LabelingRequestError(
+            f"Ner has unknown keys {unknown}; expected some of {list(S.NER_KEYS)}"
+        )
+    nulls = sorted(k for k, v in ner.items() if v is None)
+    if nulls:
+        # The service refuses an explicit null; omit a switch to take its default.
+        raise LabelingRequestError(f"Ner.{nulls[0]} must be true or false; omit it for the default")
+    return dict(ner)
+
+
+def _object_config(value, name):
+    """A Config object from a dict, a pydantic model or its JSON text; the typed options check its keys."""
+    if hasattr(value, "model_dump"):
+        return value.model_dump(by_alias=True, exclude_none=True)
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as e:
+            raise LabelingRequestError(f"{name} is not valid JSON: {e}") from None
+    if not isinstance(value, dict):
+        raise LabelingRequestError(f"{name} is an object")
+    return dict(value)
+
+
+def _masks_config(masks):
+    """``Config.Masks`` from an object or its JSON text, as given; the typed options check it."""
+    if isinstance(masks, str):
+        try:
+            masks = json.loads(masks)
+        except ValueError as e:
+            raise LabelingRequestError(f"Masks is not valid JSON: {e}") from None
+    if not isinstance(masks, dict) or not {"Field", "Format"} <= set(masks):
+        raise LabelingRequestError("Masks is an object with at least Field and Format")
+    unknown = sorted(set(masks) - set(S.MASKS_KEYS))
+    if unknown:
+        raise LabelingRequestError(
+            f"Masks has unknown keys {unknown}; expected some of {list(S.MASKS_KEYS)}"
+        )
+    return dict(masks)
+
+
+def _trained_vote_config(trained_vote):
+    """``Config.TrainedVote`` from a role name or a ``{Role?, MinGoldRows?, JuryOn?}`` object.
+
+    Role and MinGoldRows are always written (the defaults when unset), so the request says
+    what ran. JuryOn is opt-in: written only when given.
+    """
+    if isinstance(trained_vote, str):
+        trained_vote = {"Role": trained_vote}
+    if not isinstance(trained_vote, dict) or set(trained_vote) - {"Role", "MinGoldRows", "JuryOn"}:
+        raise LabelingRequestError(
+            "TrainedVote is a role name (cascade, agree or classifier) or an object with "
+            "Role, MinGoldRows and JuryOn"
+        )
+    role = trained_vote.get("Role", S.DEFAULT_TRAINED_VOTE_ROLE)
+    rows = trained_vote.get("MinGoldRows", S.DEFAULT_TRAINED_VOTE_GOLD_ROWS)
+    if role not in S.TRAINED_VOTE_ROLES:
+        raise LabelingRequestError(
+            f"TrainedVote.Role must be one of {', '.join(S.TRAINED_VOTE_ROLES)}, got {role!r}"
+        )
+    if (
+        isinstance(rows, bool)
+        or not isinstance(rows, int)
+        or not S.MIN_TRAINED_VOTE_GOLD_ROWS <= rows <= S.MAX_TRAINED_VOTE_GOLD_ROWS
+    ):
+        raise LabelingRequestError(
+            f"TrainedVote.MinGoldRows must be an integer from {S.MIN_TRAINED_VOTE_GOLD_ROWS} "
+            f"to {S.MAX_TRAINED_VOTE_GOLD_ROWS}, got {rows!r}"
+        )
+    out = {"Role": role, "MinGoldRows": rows}
+    if "JuryOn" in trained_vote:
+        jury_on = trained_vote["JuryOn"]
+        if jury_on not in S.TRAINED_VOTE_JURY_ON:
+            raise LabelingRequestError(
+                f"TrainedVote.JuryOn must be one of {', '.join(S.TRAINED_VOTE_JURY_ON)}, got {jury_on!r}"
+            )
+        if jury_on == "uncertain" and role == "classifier":
+            raise LabelingRequestError(
+                'TrainedVote.JuryOn "uncertain" needs Role cascade or agree; Role classifier asks no jury'
+            )
+        out["JuryOn"] = jury_on
+    return out
+
+
 def build_labeling_request(  # pylint: disable=too-many-statements,too-many-locals,too-many-branches
     *,
     task,
@@ -353,12 +607,31 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     review_dataset_name=None,
     graders=None,
     hub_name=None,
+    kms_key_id=None,
+    vpc_config=None,
+    review_split=None,
+    human_verify=None,
+    review_contradicted_labels=None,
+    split_template=None,
+    source_agreement=None,
+    confirm_order=None,
     confidence_method=None,
     confidence_estimator=None,
     judge_models=None,
     confidence_recalibration=None,
     optimizer=None,
     confidence_floor_bypass=False,
+    image_field=None,
+    image_s3_prefix=None,
+    match_iou=None,
+    image_quality=None,
+    image_demos_per_class=None,
+    image_embedding_model=None,
+    trained_vote=None,
+    group_field=None,
+    image_shift_check=None,
+    masks=None,
+    ner=None,
     output_field_name: str = "OutputS3Uri",
 ):
     """The labeling ``CreateJob`` document, checked before anything is uploaded or spent.
@@ -394,12 +667,68 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             ``dataset_name``).
         graders: Summarization only: grader model ids or ``{ModelId, ReasoningEffort?}``.
         hub_name: ``OutputDataConfig.HubName``.
+        kms_key_id: Opt-in: ``OutputDataConfig.KmsKeyId``, the customer KMS key (id, ARN, alias
+            or alias ARN) the service encrypts the job's output and staged inputs with.
+        vpc_config: Opt-in: the job's ``VpcConfig``, ``{"Subnets": [...], "SecurityGroupIds":
+            [...]}`` (1 to 16 subnets, 1 to 5 security groups). The subnets need S3, Bedrock and
+            ECR endpoints, since the job has no internet route.
+        review_split: ``Routing.Split`` (opt-in): ``"ConflictFirst"`` also writes two review
+            manifests, conflict rows and rows to confirm. Needs ``review_dataset_name``.
+        human_verify: ``Routing.HumanVerify`` (opt-in): ``True`` makes the job accept no queue row;
+            every row goes to a review manifest for a person to verify. Needs ``review_split``.
+        confirm_order: ``Routing.ConfirmOrder`` (opt-in): ``"TrainedVoteDoubt"`` puts the confirm
+            manifest's rows the trained classifier doubts most first. Needs ``review_split`` and a
+            trained vote (``target``).
         confidence_method: ``agreement``, ``stated`` or ``verbalized`` (opt-in).
         confidence_estimator: ``judge`` or ``panel`` (needs ``confidence_method``).
         judge_models: The estimator's models.
         confidence_recalibration: ``platt``.
         optimizer: The in-job search (``{"Mode": "protegi", ...}``), refine rounds only.
         confidence_floor_bypass: Route on the stated confidence alone.
+        image_field: Opt-in, ``classification`` and ``detection`` only: the row field naming
+            each row's image file (or a list of up to four); ``text_fields`` may then be
+            empty. Needs ``image_s3_prefix``; refuses a judge or panel
+            ``confidence_estimator``. ``detection`` requires it.
+        image_s3_prefix: The ``s3://bucket/prefix/`` folder the image files sit in.
+        match_iou: ``detection`` only: ``Config.Detection.MatchIoU``, 0.5 to 0.9.
+        image_quality: Opt-in, needs ``image_field``: ``Config.ImageQuality.Gate``,
+            ``fixed`` or ``learned`` (``learned`` needs evaluation data).
+        image_demos_per_class: Opt-in, classification with ``image_field`` and evaluation
+            data: ``Config.Demos.ImageRetrieval.PerClass`` (1 to 4, or ``"auto"`` for
+            the job's default, which fits the per-call image cap), example images
+            picked per row from the gold rows; never with ``demos_s3_uri`` or
+            ``optimizer``.
+        image_embedding_model: ``Config.ImageEmbedding.ModelId``, the Bedrock embedding
+            model for ``trained_vote`` and ``image_demos_per_class`` (the job's default
+            when unset).
+        trained_vote: Opt-in, an image classification corpus run with evaluation data and
+            ``target``: ``Config.TrainedVote``, a role (``cascade``, ``agree``,
+            ``classifier``) or ``{"Role", "MinGoldRows"}``; never with a confidence
+            option or ``optimizer``.
+        group_field: ``Config.ImageEmbedding.GroupField``, the row column naming each row's
+            subject (patient, plant, device), kept in one fold.
+        image_shift_check: Config.ImageEmbedding.ShiftCheck, Withhold (the job's
+            default), Warn or Off: what the job does when its gold images differ
+            from its queue images.
+        masks: Opt-in, image ``classification``: ``Config.Masks`` as an object or
+            its JSON text (``Field`` and ``Format`` required; ``shapes.Masks``).
+            Each row's given mask is kept, changed or sent to review. ``ClassView``
+            ``overlay`` shows the jury the row image with the given mask drawn on it.
+        review_contradicted_labels: Opt-in, ``classification`` with gold rows and a target:
+            ``Config.Routing.ReviewContradictedLabels`` as an object (``{}`` takes the container's
+            defaults) or its JSON text, keys ``Share``, ``MinRows``, ``MinCalls``, ``Folds``
+            (``shapes.ReviewContradictedLabels``). A row whose call the gold rows contradict goes to
+            review. Needs ``review_dataset_name``.
+        split_template: Opt-in, ``ner`` only, needs ``review_split``: ``Config.Routing.SplitTemplate``,
+            ``EntityForm`` or ``EntityLayers``, the page of the NER review manifests.
+        source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement`` as an object or
+            its JSON text, keys ``Neighbours``, ``MinShare``, ``MinPrecision``
+            (``shapes.SourceAgreement``). An accepted row whose nearest gold images carry another
+            label goes to review. Needs routing, gold rows and a target.
+        ner: Opt-in, ``ner`` only: ``Config.Ner`` as an object or its JSON text, keys
+            ``Offsets``, ``AllowOverlap`` and ``MultiType``, each true or false
+            (``shapes.Ner``). ``Offsets`` true gives each entity ``start`` and ``end`` in
+            Unicode code points, ``end`` excluded, and needs exactly one text field.
 
     Returns:
         ``{"DatasetName", "GenerationConfig", "OutputDataConfig"}`` in the schema 2.0.0
@@ -429,7 +758,15 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     validate_dataset_name(dataset_name)
     # TextFields: non-empty, non-blank, distinct, and no name the output or the review
     # file reserves (the container rejects those; reviewers would never see such a column).
-    if not isinstance(text_fields, (list, tuple)) or not text_fields:
+    image = _image_config(
+        task=task,
+        image_field=image_field,
+        image_s3_prefix=image_s3_prefix,
+        match_iou=match_iou,
+        confidence_method=confidence_method,
+        confidence_estimator=confidence_estimator,
+    )
+    if not isinstance(text_fields, (list, tuple)) or (not text_fields and not image):
         raise LabelingRequestError("TextFields is required: the input field(s) to label from")
     fields = []
     for f in text_fields:
@@ -438,6 +775,10 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         if f in fields:
             raise LabelingRequestError(f"TextFields repeats {f!r}")
         fields.append(f)
+    if image and image["ImageField"]["Field"] in fields:
+        raise LabelingRequestError(
+            f"ImageField.Field {image['ImageField']['Field']!r} is also a TextFields entry"
+        )
     clash = reserved_text_field_conflicts(fields, PREDICTION_FIELDS[task])
     if clash:
         why = "; ".join(f"{f}: {reserved_field_reason(f, PREDICTION_FIELDS[task])}" for f in clash)
@@ -473,6 +814,28 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     if len(set(models)) != len(models):
         raise LabelingRequestError("ModelConfig.SampleGenerationModelConfigs repeats a model id")
     routing = review_dataset_name is not None
+    if review_split is not None and (not routing or review_split not in S.ROUTING_SPLIT_MODES):
+        raise LabelingRequestError(
+            f"Routing.Split must be one of {list(S.ROUTING_SPLIT_MODES)} and needs "
+            f"review_dataset_name, got {review_split!r}"
+        )
+    if (split_template is not None or review_contradicted_labels is not None) and not routing:
+        raise LabelingRequestError(
+            "Routing.SplitTemplate and Routing.ReviewContradictedLabels need review_dataset_name"
+        )
+    if human_verify is not None and (
+        not isinstance(human_verify, bool) or (human_verify and review_split is None)
+    ):
+        raise LabelingRequestError(
+            f"Routing.HumanVerify must be true or false and needs review_split, got {human_verify!r}"
+        )
+    if confirm_order is not None and (
+        confirm_order not in S.ROUTING_CONFIRM_ORDERS or review_split is None
+    ):
+        raise LabelingRequestError(
+            f"Routing.ConfirmOrder must be one of {list(S.ROUTING_CONFIRM_ORDERS)} and needs "
+            f"review_split, got {confirm_order!r}"
+        )
     if routing:
         validate_dataset_name(review_dataset_name, "Routing.ReviewDatasetName")
         # Compared case-insensitively, as the control plane's labeling validation does
@@ -482,7 +845,13 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
                 "Routing.ReviewDatasetName must differ from DatasetName (ignoring case): the "
                 "job registers two DataSets, so it needs two names"
             )
-        if task in VOTE_TASKS and (confidence_method == VERBALIZED or confidence_estimator):
+        if task == "detection" and confidence_method in S.BOX_CONFIDENCE_METHODS:
+            if len(models) != 1:
+                raise LabelingRequestError(
+                    f"labeling.detection with Confidence.Method stated labels a corpus run "
+                    f"(Routing) with one model, no jury; got {len(models)} (--jury-models)"
+                )
+        elif task in VOTE_TASKS and (confidence_method == VERBALIZED or confidence_estimator):
             if len(models) != 1:
                 raise LabelingRequestError(
                     f"Confidence.Method verbalized and a judge or panel Estimator label a "
@@ -520,10 +889,10 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     if has_eval:
         if not isinstance(label_field, str) or not label_field.strip():
             raise LabelingRequestError("EvaluationData.LabelField is required with evaluation data")
-        if label_field in fields:
+        if label_field in fields or (image and label_field == image["ImageField"]["Field"]):
             raise LabelingRequestError(
-                f"EvaluationData.LabelField {label_field!r} is also a TextFields entry; "
-                "gold must not be an input the labeler reads"
+                f"EvaluationData.LabelField {label_field!r} is also a TextFields or ImageField "
+                "entry; gold must not be an input the labeler reads"
             )
         if eval_s3_uri:
             _check_s3_uri(eval_s3_uri, "EvaluationData.S3Uri")
@@ -548,6 +917,38 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         _check_s3_uri(demos_s3_uri, "Demos.S3Uri")
 
     config = {"TextFields": fields}
+    if image:
+        config.update(image)
+    features = _image_features_config(
+        image_quality=image_quality,
+        image_demos_per_class=image_demos_per_class,
+        image_embedding_model=image_embedding_model,
+        trained_vote=trained_vote,
+        group_field=group_field,
+        image_shift_check=image_shift_check,
+    )
+    if masks is not None:
+        features["Masks"] = _masks_config(masks)
+    if source_agreement is not None:
+        features["SourceAgreement"] = _object_config(source_agreement, "SourceAgreement")
+    gold_features = sorted(set(features) - {"ImageQuality"})
+    if gold_features and task != "classification":
+        raise LabelingRequestError(
+            f"{', '.join(gold_features)} are supported for labeling.classification only, not "
+            f"labeling.{task}"
+        )
+    if ner is not None:
+        if task != "ner":
+            raise LabelingRequestError(
+                f"Ner is supported for labeling.ner only, not labeling.{task}"
+            )
+        config["Ner"] = _ner_config(ner)
+        _check_typed_options(type_value, config)
+    if demos_s3_uri and "Demos" in features:
+        raise LabelingRequestError(
+            "Demos takes one source: S3Uri (a demos file) or ImageRetrieval "
+            "(image_demos_per_class), not both"
+        )
     if demos_s3_uri:
         config["Demos"] = {"S3Uri": demos_s3_uri}
     if has_eval:
@@ -571,6 +972,13 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             "Confidence.Estimator, Models, Recalibration and FloorBypass need "
             "Confidence.Method (--confidence-method)"
         )
+    if task == "detection" and (
+        judge_models or confidence_recalibration or confidence_floor_bypass
+    ):
+        raise LabelingRequestError(
+            "labeling.detection takes only Confidence.Method stated: one model states a "
+            "confidence for each box"
+        )
     if optimizer is not None and (not isinstance(optimizer, dict) or routing):
         raise LabelingRequestError(
             "Config.Optimizer is an object (Mode protegi) on a refine " "round, never with Routing"
@@ -589,6 +997,31 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         config["Optimizer"] = dict(optimizer)
     if routing:
         config["Routing"] = {"ReviewDatasetName": review_dataset_name}
+        if review_split is not None:
+            config["Routing"]["Split"] = review_split
+        if human_verify:
+            config["Routing"]["HumanVerify"] = True
+        if split_template is not None:
+            config["Routing"]["SplitTemplate"] = split_template
+        if review_contradicted_labels is not None:
+            config["Routing"]["ReviewContradictedLabels"] = _object_config(
+                review_contradicted_labels, "ReviewContradictedLabels"
+            )
+        if confirm_order is not None:
+            if "TrainedVote" not in features:
+                raise LabelingRequestError(
+                    "Routing.ConfirmOrder needs a trained vote: the doubt is the trained classifier's"
+                )
+            config["Routing"]["ConfirmOrder"] = confirm_order
+    group = (features.get("ImageEmbedding") or {}).get("GroupField")
+    if group and reserved_text_field_conflicts([group], PREDICTION_FIELDS[task]):
+        raise LabelingRequestError(
+            f"ImageEmbedding.GroupField {group!r} is a reserved column name "
+            f"({reserved_field_reason(group, PREDICTION_FIELDS[task])})"
+        )
+    if features or split_template is not None or review_contradicted_labels is not None:
+        config.update(features)
+        _check_typed_options(type_value, config)
     generation_config = {
         "DatasetSpecification": {"SpecS3Uri": spec_s3_uri},
         "DatasetOptions": {"Type": type_value, "Config": config},
@@ -601,21 +1034,29 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     output_data_config = {output_field_name: output_s3_uri}
     if hub_name:
         output_data_config["HubName"] = hub_name
-    return {
+    if kms_key_id is not None:
+        output_data_config["KmsKeyId"] = _check_kms_key_id(kms_key_id)
+    document = {
         "DatasetName": dataset_name,
         "GenerationConfig": generation_config,
         "OutputDataConfig": output_data_config,
     }
+    if vpc_config is not None:
+        document["VpcConfig"] = _check_vpc_config(vpc_config)
+    return document
 
 
 def to_job_config_kwargs(document):
     """The DatasetJobConfig keyword arguments for a request document."""
-    return {
+    kwargs = {
         "dataset_name": document["DatasetName"],
         "generation_config": document["GenerationConfig"],
         "output_data_config": document["OutputDataConfig"],
         "schema_version": LABELING_SCHEMA_VERSION,
     }
+    if "VpcConfig" in document:
+        kwargs["vpc_config"] = document["VpcConfig"]
+    return kwargs
 
 
 def request_summary(document):
@@ -641,6 +1082,22 @@ def request_summary(document):
         "output": document["OutputDataConfig"].get("S3OutputPath")
         or document["OutputDataConfig"].get("OutputS3Uri"),
     }
+    if "ImageField" in cfg:
+        summary["image_field"] = cfg["ImageField"]
+    if "Detection" in cfg:
+        summary["detection"] = cfg["Detection"]
+    for key, name in (
+        ("ImageQuality", "image_quality"),
+        ("ImageEmbedding", "image_embedding"),
+        ("TrainedVote", "trained_vote"),
+        ("Masks", "masks"),
+        ("Ner", "ner"),
+        ("SourceAgreement", "source_agreement"),
+    ):
+        if key in cfg:
+            summary[name] = cfg[key]
+    if "ImageRetrieval" in (cfg.get("Demos") or {}):
+        summary["image_retrieval"] = cfg["Demos"]["ImageRetrieval"]
     if "Confidence" in cfg:
         summary["confidence_method"] = cfg["Confidence"]["Method"]
         for key, name in (
@@ -658,6 +1115,7 @@ def request_summary(document):
 
 _OPTIONS_CLASSES = {
     "classification": S.ClassificationLabelingOptions,
+    "detection": S.DetectionLabelingOptions,
     "ner": S.NerLabelingOptions,
     "qa": S.QaLabelingOptions,
     "ordinal": S.OrdinalLabelingOptions,
@@ -674,6 +1132,24 @@ def _judge(value: Any) -> S.JudgeModel:
     return S.JudgeModel(model_id=value)
 
 
+def _check_typed_options(type_value, config):
+    """Run the typed options' combination rules on a request's ``Config``.
+
+    The image keys have rules across several keys (each needs ``ImageField``,
+    the trained vote needs gold rows, routing and a target, and so on); they live once,
+    in :mod:`~.shapes`, and are raised here as :class:`LabelingRequestError`.
+    """
+    document = {"GenerationConfig": {"DatasetOptions": {"Type": type_value, "Config": config}}}
+    try:
+        labeling_options_from_document(document)
+    except ValidationError as e:
+        err = e.errors()[0]
+        msg = err["msg"].removeprefix("Value error, ")
+        if err["type"] != "value_error" and err.get("loc"):
+            msg = f"{'.'.join(map(str, err['loc']))}: {msg}"
+        raise LabelingRequestError(msg) from None
+
+
 def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOptions:
     """The typed ``*LabelingOptions`` behind a request document's ``DatasetOptions``.
 
@@ -688,15 +1164,45 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
     task = task_of_type(options["Type"])
     cfg = options["Config"]
     kwargs: Dict[str, Any] = {"text_fields": list(cfg["TextFields"])}
-    if cfg.get("Demos"):
-        kwargs["demos"] = S.Demos(s3_uri=cfg["Demos"]["S3Uri"])
+    if cfg.get("ImageField"):
+        # Closed object: every key reaches the typed field (Residency too) or fails by name.
+        kwargs["image_field"] = S.ImageField(**cfg["ImageField"])
+    demos = cfg.get("Demos")
+    if demos is not None:
+        # Closed objects: S.X(**obj) names a stray sub-key (extra="forbid") instead of
+        # dropping it, and an empty Demos fails "exactly one of".
+        demos = dict(demos)
+        if demos.get("ImageRetrieval") is not None:
+            demos["ImageRetrieval"] = S.ImageRetrieval(**demos["ImageRetrieval"])
+        kwargs["demos"] = S.Demos(**demos)
+    for key, name, cls in (
+        ("ImageQuality", "image_quality", S.ImageQuality),
+        ("ImageEmbedding", "image_embedding", S.ImageEmbedding),
+    ):
+        if cfg.get(key) is not None:
+            kwargs[name] = cls(**cfg[key])
+    if cfg.get("TrainedVote") is not None:
+        kwargs["trained_vote"] = S.TrainedVote(**cfg["TrainedVote"])
+    if cfg.get("Masks") is not None:
+        kwargs["masks"] = S.Masks(**cfg["Masks"])
+    if cfg.get("Ner") is not None:
+        kwargs["ner"] = S.Ner(**cfg["Ner"])
+    if cfg.get("SourceAgreement") is not None:
+        kwargs["source_agreement"] = S.SourceAgreement(**cfg["SourceAgreement"])
     if cfg.get("Routing"):
-        kwargs["routing"] = S.Routing(review_dataset_name=cfg["Routing"]["ReviewDatasetName"])
+        kwargs["routing"] = S.Routing(
+            review_dataset_name=cfg["Routing"]["ReviewDatasetName"],
+            split=cfg["Routing"].get("Split"),
+            human_verify=cfg["Routing"].get("HumanVerify"),
+            split_template=cfg["Routing"].get("SplitTemplate"),
+            review_contradicted_labels=cfg["Routing"].get("ReviewContradictedLabels"),
+            confirm_order=cfg["Routing"].get("ConfirmOrder"),
+        )
     scoring = cfg.get("Scoring") or {}
     if task == "summarization":
         kwargs["graders"] = [
             S.Grader(
-                model_id=g["ModelId"],
+                model_id=_grader_entry(g)["ModelId"],
                 target_tokens_per_minute=g.get("TargetTokensPerMinute"),
                 reasoning_effort=g.get("ReasoningEffort"),
             )
@@ -710,8 +1216,29 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
                 s3_uri=ev.get("S3Uri"),
                 dataset_arn=ev.get("DatasetArn"),
             )
+        if scoring and scoring.get("Target") is None:
+            # The container refuses a Scoring without Target; dropping the block would
+            # run the job uncertified with its other Scoring keys gone.
+            raise LabelingRequestError(
+                "DatasetOptions.Config.Scoring needs Target (the accuracy to certify); "
+                "nothing was submitted"
+            )
         if scoring.get("Target") is not None:
-            kwargs["scoring"] = S.Scoring(target=float(scoring["Target"]))
+            reruns = scoring.get("Reruns")
+            # Attempt is the service's run number, written at CreateJob: a resubmitted
+            # document drops it. Any other key reaches the typed field or fails by name.
+            kwargs["scoring"] = S.Scoring(
+                target=float(scoring["Target"]),
+                reruns=(
+                    S.Reruns(**{k: v for k, v in reruns.items() if k != "Attempt"})
+                    if reruns
+                    else None
+                ),
+                subgroup_field=scoring.get("SubgroupField"),
+                prior_tries=scoring.get("PriorTries"),
+                cutoff_quantiles=scoring.get("CutoffQuantiles"),
+                per_class_check=scoring.get("PerClassCheck"),
+            )
     conf = cfg.get("Confidence")
     if conf:
         kwargs["confidence"] = S.Confidence(
@@ -730,8 +1257,11 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
             parser=opt.get("Parser"),
             elicitation=opt.get("Elicitation"),
         )
+    if cfg.get("Detection") is not None:
+        kwargs["detection"] = S.Detection(match_iou=cfg["Detection"].get("MatchIoU"))
     rev = cfg.get("Review")
-    if rev:
+    # An empty Review is a review-only job with every default (the container reads it so).
+    if rev is not None:
         kwargs["review"] = S.Review(
             label_field=rev.get("LabelField"),
             scope=rev.get("Scope"),
@@ -751,13 +1281,66 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
             f"DatasetOptions.Config carries {', '.join(unmapped)}, which the typed "
             "options do not take; nothing was submitted"
         )
-    return _OPTIONS_CLASSES[task](**kwargs)
+    options = _OPTIONS_CLASSES[task](**kwargs)
+    lost = _lost_keys(cfg, options.to_dataset_options()["Config"])
+    if lost:
+        # The mapping above reads some objects key by key: a key it does not read (a stray
+        # key, an empty object or list, or a key this task does not take) would leave the
+        # job without an error. Refuse it by name instead.
+        raise LabelingRequestError(
+            f"DatasetOptions.Config carries {', '.join(lost)}, which the typed options do "
+            "not take; nothing was submitted"
+        )
+    return options
+
+
+# Keys the service writes, which a resubmitted document drops on purpose.
+_SERVICE_WRITTEN = frozenset({"Scoring.Reruns.Attempt"})
+
+
+def _lost_keys(sent: Any, built: Any, path: str = "") -> list:
+    """Key paths set (not None) in ``sent`` with no key in ``built``. Values may differ."""
+    lost = []
+    if isinstance(sent, dict):
+        built = built if isinstance(built, dict) else {}
+        for key, value in sent.items():
+            sub = f"{path}.{key}" if path else key
+            if value is None or sub in _SERVICE_WRITTEN:
+                continue
+            if key not in built:
+                lost.append(sub)
+            else:
+                lost.extend(_lost_keys(value, built[key], sub))
+    elif isinstance(sent, list) and isinstance(built, list):
+        if len(built) < len(sent):
+            lost.append(f"{path}[{len(built)}:]")
+        for i, entry in enumerate(sent[: len(built)]):
+            lost.extend(_lost_keys(entry, built[i], f"{path}[{i}]"))
+    return lost
+
+
+def _grader_entry(value: Any) -> Dict[str, Any]:
+    """A ``Scoring.Graders`` entry, which must be an object with ModelId."""
+    if not isinstance(value, dict):
+        raise LabelingRequestError(
+            "DatasetOptions.Config.Scoring.Graders[] entries are objects with ModelId; "
+            "nothing was submitted"
+        )
+    return value
 
 
 # Every Config key labeling_options_from_document carries into the typed options.
 _MAPPED_CONFIG_KEYS = frozenset(
     {
         "TextFields",
+        "Ner",
+        "SourceAgreement",
+        "ImageField",
+        "ImageQuality",
+        "ImageEmbedding",
+        "TrainedVote",
+        "Masks",
+        "Detection",
         "Demos",
         "Routing",
         "Scoring",
@@ -791,6 +1374,8 @@ def to_dataset_job_config(document: Dict[str, Any], sagemaker_session=None) -> D
         "schema_version": LABELING_SCHEMA_VERSION,
         "dataset_options": labeling_options_from_document(document),
     }
+    if "VpcConfig" in document:
+        kwargs["vpc_config"] = document["VpcConfig"]
     if sagemaker_session is not None:
         kwargs["sagemaker_session"] = sagemaker_session
     return DatasetJobConfig(**kwargs)

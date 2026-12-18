@@ -35,9 +35,14 @@ PUBLIC_NAMES = [
     "SummarizationLabelingOptions",
     "Demos",
     "EvaluationData",
+    "ImageEmbedding",
+    "ImageField",
+    "ImageQuality",
+    "ImageRetrieval",
     "Grader",
     "Routing",
     "Scoring",
+    "TrainedVote",
     "LabelingSummary",
     "DataPreparerError",
     "DataPreparerConfigurationError",
@@ -63,6 +68,10 @@ LABELING_NAMES = [
     "SummarizationLabelingOptions",
     "Demos",
     "EvaluationData",
+    "ImageEmbedding",
+    "ImageField",
+    "ImageQuality",
+    "ImageRetrieval",
     "Grader",
     "Routing",
     "Scoring",
@@ -70,6 +79,7 @@ LABELING_NAMES = [
     "JudgeModel",
     "Optimizer",
     "Review",
+    "TrainedVote",
     "LabelingSummary",
 ]
 
@@ -87,10 +97,12 @@ OPERATOR_MODULES = [
     "_bedrock",
     "_digest",
     "_fields",
+    "_profiles",
     "_rowrule",
     "_rows",
     "_run_log",
     "_s3",
+    "inspect.gold_size",
     "inspect.inputs",
     "inspect.task",
     "inspect.taxonomy",
@@ -111,6 +123,7 @@ OPERATOR_MODULES = [
     "job._round_parts",
     "job._run_context",
     "job._scratch",
+    "job.auto_label",
     "job.client",
     "job.dt_handoff",
     "job.hub_project",
@@ -263,7 +276,7 @@ class TestOperatorExports:
         assert len(set(ops.__all__)) == len(ops.__all__)
         operators = [n for n in ops.__all__ if inspect.isfunction(getattr(ops, n))]
         assert (
-            40 <= len(operators) <= 110
+            40 <= len(operators) <= 120
         ), "an export list a customer can read, not a catalogue of 337"
 
     def test_the_primitive_re_exports_them_lazily(self):

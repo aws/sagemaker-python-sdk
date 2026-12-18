@@ -24,6 +24,8 @@ from __future__ import absolute_import
 import time
 from typing import Optional
 
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators._profiles import regional_model_id
+
 _TEMPERATURE = 0.0
 _MAX_TOKENS = 512
 _MAX_ATTEMPTS = 6
@@ -77,6 +79,7 @@ def invoke(  # pylint: disable=too-many-positional-arguments
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     omit_temperature: bool = False,
+    regional: bool = False,
 ) -> str:
     """One Converse call; the model's text.
 
@@ -88,18 +91,23 @@ def invoke(  # pylint: disable=too-many-positional-arguments
 
     Args:
         client: A :func:`make_client` client.
-        model_id: The Bedrock model id.
+        model_id: The Bedrock model id, sent as named unless ``regional`` is set.
         prompt: The user turn.
         system_prompt: An optional system turn.
         temperature: Overrides the deterministic 0.0 default.
         max_tokens: Overrides the short default (512) for a long generation.
         omit_temperature: Send no temperature field.
+        regional: Opt in to the regional rewrite: a ``us.`` id is called through the client
+            region's own inference profile outside the US (:func:`._profiles.regional_model_id`).
+            Off by default, so every other caller sends ``model_id`` exactly as before.
 
     Returns:
         The text of every text block in the reply, joined.
 
     Raises:
         botocore.exceptions.ClientError: A non-retryable error, or the last retry.
+        _profiles.InferenceProfileError: ``regional`` is set and the client's region cannot
+            call ``model_id``.
     """
     from botocore.exceptions import (
         ClientError,
@@ -107,6 +115,12 @@ def invoke(  # pylint: disable=too-many-positional-arguments
         ConnectionClosedError,
     )
 
+    if regional:
+        # A us. model is called through the client's region's own inference profile outside the
+        # US (_profiles); a model that region lists no profile for is refused before any call.
+        region = getattr(getattr(client, "meta", None), "region_name", None)
+        if isinstance(region, str):
+            model_id = regional_model_id(model_id, region)
     inference = {"maxTokens": max_tokens or _MAX_TOKENS}
     if not omit_temperature:
         inference["temperature"] = _TEMPERATURE if temperature is None else temperature
@@ -132,6 +146,7 @@ def invoke(  # pylint: disable=too-many-positional-arguments
                     system_prompt=system_prompt,
                     max_tokens=max_tokens,
                     omit_temperature=True,
+                    regional=False,
                 )
             code = e.response.get("Error", {}).get("Code", "")
             if code not in _RETRY_CODES or attempt == _MAX_ATTEMPTS:
