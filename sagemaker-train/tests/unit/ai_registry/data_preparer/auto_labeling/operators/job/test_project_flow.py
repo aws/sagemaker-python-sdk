@@ -77,6 +77,21 @@ class TestInspectData:
         assert data.gate["decision"] in ("go", "review-before-spend")
         assert data.region == "us-west-2" and data.spec.endswith("labeling_spec.md")
 
+    def test_ner_seed_types_reach_the_gate(self, tmp_path):
+        # [NER] inspect_labeling_data passes the seed rows to the gate, which checks the
+        # seed's entity types against the Label Set without the caller passing labels.
+        spec = tmp_path / "spec.md"
+        spec.write_text("# NER\n### Label Set\n| Label | Definition |\n|---|---|\n| ORG | org |\n")
+        seed = tmp_path / "seed.jsonl"
+        _jsonl(
+            seed, [{"id": "1", "text": "Anna", "gt_entities": [{"type": "PER", "text": "Anna"}]}]
+        )
+        data = inspect_labeling_data(
+            spec=str(spec), seed=str(seed), task="ner", text_fields=["text"]
+        )
+        assert data.gate["decision"] == "review-before-spend"
+        assert [i["type"] for i in data.gate["issues"]] == ["seed_types_missing_from_label_set"]
+
     def test_needs_a_corpus_or_a_seed(self, project):
         with pytest.raises(DataPreparerOperatorError, match="corpus, a seed"):
             inspect_labeling_data(spec=str(project / "labeling_spec.md"))
@@ -341,6 +356,41 @@ class TestEvaluateAndCorpus:
             scores={"initial": {"spec": "i0", "val": 0.9}, "iters": [{"spec": "i1", "val": 0.905}]},
         )
         assert decision2.ship == "initial"
+
+    def test_rounds_scores_carry_dev_so_the_dev_guard_runs(self, project, monkeypatch):
+        # Before, RefinementRounds.scores() wrote no ``dev``. Val 0.60 -> 0.70
+        # with dev 0.80 -> 0.60: require_dev_gain ships initial.
+        data = _data(project)
+        prepare_labeling_seed(str(project), data, k=2)
+        fake = _Fake().install(monkeypatch)
+        per_job = [0.80, 0.60, 0.60, 0.70]  # round 0 dev, val; round 1 dev, val
+
+        class _PerJob(_Scores):
+            def read(self, **kw):
+                self.accuracies = [per_job[len(self.fake.submits) - 1]]
+                return super().read(**kw)
+
+        _PerJob(fake)
+        rounds = tune_labeling_spec(
+            str(project),
+            data,
+            spec=str(project / "labeling_spec.md"),
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            gate=0.95,
+            max_iterations=2,
+        )
+        r0 = rounds.run_round()
+        (project / "labeling_spec.md").write_text(SPEC + "\nedit\n")
+        r1 = rounds.run_round()
+        assert (r0.dev.accuracy, r0.val_accuracy) == (0.80, 0.60)
+        assert (r1.dev.accuracy, r1.val_accuracy) == (0.60, 0.70)
+        assert rounds.scores()["initial"]["dev"] == 0.80
+        assert rounds.scores()["iters"][0]["dev"] == 0.60
+        decision = select_labeling_spec(str(project), rounds, require_dev_gain=True)
+        assert decision.ship == "initial" and decision.selection_mode == "gold-gate+dev-guard"
+        assert "dev did not confirm" in decision.reason
+        assert select_labeling_spec(str(project), rounds).ship == "refined"
 
     def test_label_corpus_certifies_on_test_and_flags_an_overfit(self, project, monkeypatch):
         data = _data(project)

@@ -19,6 +19,7 @@ import json
 import pytest
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _rowrule as c
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.score import scorers as scoring
 
 
@@ -93,6 +94,39 @@ class TestNer:
         assert r.accuracy == round(1 / 3, 6) and r.breakdown["ORG"] == 0.0
         assert scoring.span_multiset('[{"type":"PER","text":"a"}]') == {("PER", "a"): 1}
         assert scoring.span_multiset("nope") == {}
+
+
+# The NER parity table: span lists and the scores the labeling job's finalizer gives them,
+# so both score these pairs to the same values.
+_FORD_PER, _FORD_ORG = {"type": "PER", "text": "Ford"}, {"type": "ORG", "text": "Ford"}
+_PARIS, _BERLIN = {"type": "LOC", "text": "Paris"}, {"type": "LOC", "text": "Berlin"}
+_ACME, _ANN, _OSLO = (
+    {"type": "ORG", "text": "Acme Corp"},
+    {"type": "PER", "text": "Ann"},
+    {"type": "LOC", "text": "Oslo"},
+)
+NER_PARITY_PAIRS = [
+    ([_FORD_PER], [_FORD_PER, _FORD_ORG]),  # one of two types shipped
+    ([_PARIS], [_PARIS, _PARIS]),  # one of two mentions shipped
+    ([_BERLIN, _ACME], [_BERLIN]),  # an extra span
+    ([_PARIS, _PARIS], [_PARIS]),  # one mention shipped twice
+    ([_ANN, _OSLO], [_OSLO, _ANN]),  # right, in another order
+]
+NER_PARITY_CORRECT = [0, 0, 0, 0, 1]
+NER_PARITY_PER_TYPE_F1 = {"LOC": 0.8, "ORG": 0.0, "PER": 1.0}
+
+
+class TestNerParity:
+    def test_ner_scoring_matches_the_service_parity_table(self):
+        """A repeated mention counts each time in the row rule as in the F1.
+
+        Before, the row rule compared span sets, so rows 2 and 4 read as correct.
+        """
+        assert [c.task_correct("ner", p, g) for p, g in NER_PARITY_PAIRS] == NER_PARITY_CORRECT
+        preds, gts = _rows("ner", NER_PARITY_PAIRS)
+        r = scoring.score("ner", preds, gts)
+        assert r.breakdown == NER_PARITY_PER_TYPE_F1
+        assert r.counts["correct"] == 1 and r.accuracy == 0.2
 
 
 class TestQa:

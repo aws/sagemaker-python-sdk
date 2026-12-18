@@ -46,8 +46,12 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _run_log
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (
     LEGACY_REVIEW_REASON_FIELDS,
     REVIEW_REASON_FIELD,
+    coverage_denominator_error,
+    coverage_of,
+    fold_job_id,
     job_summary_sha256,
     labeled_by_people,
+    model_labeled_rows,
     stated_confidence_missing,
     verbalized_confidence_missing,
 )
@@ -610,32 +614,67 @@ FOLD_KEY = "_fold_report"
 # The corpus run's side-file fold writes review_seed.fold.json (full-loop Step 7b); a fold
 # of a local review file (cold start, relabel) writes hil_seed.fold.json.
 FOLD_REPORT_CANDIDATES = ("review_seed.fold.json", "hil_seed.fold.json")
+# labeled_dataset.json's warnings ride on the summary under this key when it says
+# ``certificate_valid: false`` (an older service scored the known rows as gold).
+CERT_INVALID_KEY = "_certificate_invalid"
+# Set on an attached fold whose fingerprint is the summary's digest alone (a fold from before
+# the fingerprint took the job's id): shown only when it withdraws or fails the spot-check.
+FOLD_NAMES_NO_JOB = "_names_no_job"
+NAMES_NO_JOB_TEXT = (
+    " The fold names no job (it was folded before the fingerprint took the job's id), so it "
+    "may be an earlier run's: fold this job's review export (full-loop Step 7b) to confirm."
+)
 
 
 def _attach_fold_report(cal, project):
     """``cal`` with the project's fold report under FOLD_KEY, else ``cal`` unchanged.
 
-    The fold report is attached when its ``job_summary_sha256`` is this summary's: a fold
-    of another job, or one run without a job summary, is never shown beside this job's
-    bound.
+    The fold report is attached when its ``job_summary_sha256`` is this job's fingerprint:
+    the summary and the job's id (:func:`~.._fields.fold_job_id` of labeled_dataset.json),
+    since a re-run can write a byte-identical summary. A fold of another job, or one run
+    without a job summary, is never shown beside this job's bound. A fold that names no job
+    (the summary's digest alone, as folds were written before the job's id) is shown only
+    when it withdraws the certificate or fails the spot-check, marked FOLD_NAMES_NO_JOB:
+    hiding a passing verdict is safe, hiding a withdrawal is not. Without a job id in
+    labeled_dataset.json the summary alone is the fingerprint.
     """
     if not isinstance(cal, dict) or not project:
         return cal
-    want = job_summary_sha256({k: v for k, v in cal.items() if k != FOLD_KEY})
+    summary = {k: v for k, v in cal.items() if k not in (FOLD_KEY, CERT_INVALID_KEY)}
+    deliverable = _j(os.path.join(project, CORPUS_OUTPUT))
+    job_id = fold_job_id(deliverable)
+    want = job_summary_sha256(summary, job_id=job_id)
+    no_cert = isinstance(deliverable, dict) and deliverable.get("certificate_valid") is False
     for rel in FOLD_REPORT_CANDIDATES:
         fold = _j(os.path.join(project, rel))
         if not (isinstance(fold, dict) and isinstance(fold.get("spot_check"), dict)):
             continue
-        if fold.get("job_summary_sha256") != want:
+        got = fold.get("job_summary_sha256")
+        if got != want:
+            legacy = bool(got) and job_id is not None and got == job_summary_sha256(summary)
+            if legacy and (fold.get("certificate_withdrawn") or fold.get("spot_check_failed")):
+                shown = dict(fold, **{FOLD_NAMES_NO_JOB: True})
+                return dict(cal, **{FOLD_KEY: _carry_certificate_valid(shown, no_cert)})
+            if not got:
+                why = "no job summary"
+            elif legacy:
+                why = "this summary without naming its job (it may be an earlier run's)"
+            else:
+                why = "another labeling job"
             _log.warning(
                 "%s was folded against %s; its spot-check is not shown. Fold this job's "
                 "review export (full-loop Step 7b) to show it.",
                 rel,
-                "another labeling job" if fold.get("job_summary_sha256") else "no job summary",
+                why,
             )
             continue
-        return dict(cal, **{FOLD_KEY: fold})
+        return dict(cal, **{FOLD_KEY: _carry_certificate_valid(fold, no_cert)})
     return cal
+
+
+def _carry_certificate_valid(fold, no_cert):
+    """``fold`` with ``certificate_valid: false`` when labeled_dataset.json says so."""
+    return dict(fold, certificate_valid=False) if no_cert else fold
 
 
 def _load_calibration(project, path=None):
@@ -705,6 +744,62 @@ def _bound_state(fold, sc):
     return ""
 
 
+def _coverage_text(cal, fold=None, invalid=None):
+    """``(coverage, cell)``: the coverage row of the certificate table.
+
+    The coverage is :func:`~.._fields.coverage_of` of the summary (``RowsAccepted`` over
+    every corpus row no person labeled, the round summary's ``coverage`` and
+    ``coverage_denominator``): ``n/a`` when people labeled every row or the counts disagree,
+    with ``RowsMissing`` named as its own count (people's rows count in it too) when rows
+    have no labeled output, "so far" on a ``Partial`` job, and "not certified" once the
+    certificate is withdrawn or not valid. On a job from before known labels (no
+    ``RowsKnownLabel``, and a valid certificate) the people's rows are the test rows only,
+    so the denominator is named "corpus rows that are not test rows": the dev and val rows
+    people labeled are in it.
+    """
+    cov, den = coverage_of(cal)
+    if den is None:
+        return None, (
+            f"{DASH} (the summary's counts disagree)" if coverage_denominator_error(cal) else DASH
+        )
+    if not den:
+        return None, f"{DASH} (people labeled every row)"
+    notes = []
+    missing = cal.get("RowsMissing")
+    if isinstance(missing, int) and not isinstance(missing, bool) and missing > 0:
+        notes.append(
+            f"separately, {missing} corpus rows have no labeled output, RowsMissing, "
+            "people's rows included"
+        )
+    if invalid is not None:
+        notes.append("not certified: the certificate is not valid")
+    elif fold and fold.get("certificate_withdrawn"):
+        notes.append("not certified: the certificate was withdrawn")
+    so_far = " so far" if cal.get("Status") == "Partial" else ""
+    # An older service that was sent known rows scored them as gold, so its people's rows
+    # take them in too (the certificate is not valid then).
+    rows = (
+        "rows people did not label"
+        if "RowsKnownLabel" in cal or invalid is not None
+        else "corpus rows that are not test rows"
+    )
+    text = (
+        f"{_pct(cov)}{so_far} ({cal.get('RowsAccepted')} of {den} {rows}"
+        + "".join(f"; {n}" for n in notes)
+        + ")"
+    )
+    return cov, text
+
+
+def _invalid_text(invalid):
+    """The warning when labeled_dataset.json says ``certificate_valid: false``."""
+    return (
+        "Certificate not valid: "
+        + " ".join(str(w) for w in invalid)
+        + " Do not state the certificate, the cutoff or the held-out accuracy."
+    )
+
+
 def _calibration_block(f, cal):
     """Render the labeling job's certificate from its labeling_summary.json.
 
@@ -720,15 +815,13 @@ def _calibration_block(f, cal):
     acc_acc, n_acc = _num(cal.get("AcceptedHeldOutAccuracy")), cal.get("AcceptedHeldOutRows")
     cutoff = _num(cal.get("AcceptThreshold"))
     n_eval = cal.get("HeldOutRows")
-    n_lab, n_accepted, n_routed = (
-        cal.get("RowsLabeled"),
-        cal.get("RowsAccepted"),
-        cal.get("RowsRouted"),
-    )
+    n_routed = cal.get("RowsRouted")
     spot, withdraw = cal.get("SpotCheckRows"), cal.get("SpotCheckWithdrawAt")
-    cov = (n_accepted / n_lab) if _num(n_accepted) is not None and _num(n_lab) else None
     fold = cal.get(FOLD_KEY) if isinstance(cal.get(FOLD_KEY), dict) else None
+    invalid = cal.get(CERT_INVALID_KEY) if isinstance(cal.get(CERT_INVALID_KEY), list) else None
+    cov, cov_text = _coverage_text(cal, fold, invalid)
     sc = (fold or {}).get("spot_check") if fold else None
+    unbound = NAMES_NO_JOB_TEXT if fold and fold.get(FOLD_NAMES_NO_JOB) else ""
     # A Certified job's spot-check checks its promise; any other run's (routed on the
     # 0.85 bar: no_target, or no_eval_data with a target) checks the bar, with no promise.
     promise = status == "Certified" and not no_promise
@@ -753,7 +846,7 @@ def _calibration_block(f, cal):
         ["Accepted-row test accuracy", _pct_or_dash(acc_acc)],
         [
             "Coverage (rows auto-accepted)",
-            (_pct_or_dash(cov) + (f" ({n_accepted} of {n_lab})" if cov is not None else "")),
+            cov_text,
         ],
         ["Confidence cutoff", f"{cutoff:g}" if cutoff is not None else "none (nothing accepted)"],
         ["Held-out rows scored", f"{n_eval}" if n_eval is not None else DASH],
@@ -767,6 +860,15 @@ def _calibration_block(f, cal):
         ],
         ["Rows routed to review", f"{n_routed}" if n_routed is not None else DASH],
     ]
+    # Under a Routing.MaxReviewRows cap, RowsRouted still counts every row below the
+    # cutoff; say how many of them the review DataSet holds.
+    n_not_reviewed = cal.get("RowsRoutedNotReviewed")
+    capped = bool(isinstance(n_routed, int) and isinstance(n_not_reviewed, int) and n_not_reviewed)
+    if capped:
+        rows[-1][1] += (
+            f" ({n_routed - n_not_reviewed} in the review DataSet; {n_not_reviewed} "
+            "ship with the model's label, not reviewed: review cap)"
+        )
     # Rows for the opt-in options, shown only when the job's summary carries them.
     extra = []
     if cal.get("ConfidenceMethod") is not None:
@@ -781,12 +883,17 @@ def _calibration_block(f, cal):
         )
     use = cal.get("ConfidenceEstimatorUsage")
     if isinstance(use, dict):
+        # The judge sees only the rows the model labeled: a known row (RowsKnownLabel) ships
+        # the person's label with no model call, so it is never judged and never billed.
+        judged_rows = model_labeled_rows(cal)
+        known = _num(cal.get("RowsKnownLabel"))
         lower = (
             " (a lower bound: rows restored from a checkpoint are not counted)"
-            if isinstance(cal.get("RowsLabeled"), int)
-            and (use.get("RowsJudged") or 0) < cal["RowsLabeled"]
+            if judged_rows is not None and (use.get("RowsJudged") or 0) < judged_rows
             else ""
         )
+        if known:
+            lower += f"; the {known} known labels were not judged: no model call is made on them"
         extra.append(
             [
                 "Confidence judge",
@@ -862,7 +969,7 @@ def _calibration_block(f, cal):
             f"Spot-check failed the bar: {sc.get('errors')} of {sc.get('rows')} "
             f"spot-check rows were wrong (it fails at {withdraw}), so the "
             "auto-accepted rows do not meet the 0.85 bar. Review more rows, or "
-            "fold the review into the seed, refine and run the corpus job again."
+            "fold the review into the seed, refine and run the corpus job again." + unbound
         )
         if fold and fold.get("spot_check_failed") and not promise and isinstance(sc, dict)
         else ""
@@ -873,18 +980,25 @@ def _calibration_block(f, cal):
             + f.table(["Field", "Value"], rows)
             + f.warn(
                 f"No accuracy guarantee: {no_promise}. Report the held-out score "
-                "instead; rows below the cutoff went to review."
+                "instead; "
+                + (
+                    "rows below the cutoff were routed, and the review cap keeps the "
+                    f"{n_routed - n_not_reviewed} least confident in the review set."
+                    if capped
+                    else "rows below the cutoff went to review."
+                )
             )
             + bar_failed
         )
-    if fold and fold.get("certificate_withdrawn"):
-        closed = (sc or {}).get("withdrawn_by")
+    if invalid is not None or (fold and fold.get("certificate_withdrawn")):
+        sc_ = sc or {}  # no fold when only the certificate is not valid
+        closed = sc_.get("withdrawn_by")
         why = (
-            f"the review was closed ({closed}) with {sc.get('not_returned')} spot-check "
+            f"the review was closed ({closed}) with {sc_.get('not_returned')} spot-check "
             "rows unanswered"
             if closed and closed != "errors"
             else (
-                f"the spot-check found {sc.get('errors')} wrong rows of {sc.get('rows')} "
+                f"the spot-check found {sc_.get('errors')} wrong rows of {sc_.get('rows')} "
                 f"(the promise is withdrawn at {withdraw})"
             )
         )
@@ -893,7 +1007,9 @@ def _calibration_block(f, cal):
             + f.table(["Field", "Value"], rows)
             + f.warn(
                 f"Certificate withdrawn: {why}. Fold the review into the seed and run the "
-                "corpus job again."
+                "corpus job again." + unbound
+                if invalid is None
+                else _invalid_text(invalid)
             )
         )
     if status == "Certified" and isinstance(sc, dict) and sc.get("status") == "incomplete":
@@ -917,8 +1033,8 @@ def _calibration_block(f, cal):
         msg = (
             f"Certified by the job: with 95% confidence, at least {_pct_or_dash(lb)} of the "
             f"auto-accepted rows are correct, which clears the {_pct_or_dash(target)} "
-            f"target, at {_pct_or_dash(cov)} coverage. Measured on the reserved test rows, "
-            "so it holds for rows drawn like them."
+            f"target{f', at {_pct(cov)} coverage' if cov is not None else ''}. Measured on "
+            "the reserved test rows, so it holds for rows drawn like them."
         )
         if isinstance(sc, dict) and not fold.get("spot_check_failed") and sc.get("complete", True):
             msg += (
@@ -943,8 +1059,14 @@ def _calibration_block(f, cal):
     else:
         msg = (
             f"Not certified ({reason}): the job accepted nothing on a guarantee, so every "
-            "model-labeled row is in the review set. Add gold rows, lower the target "
-            "(0.85 at the least), or ship labels with no promise."
+            + (
+                "model-labeled row is routed; the review cap keeps the "
+                f"{n_routed - n_not_reviewed} least confident in the review set."
+                if capped
+                else "model-labeled row is in the review set."
+            )
+            + " Add gold rows, lower the target (0.85 at the least), or ship labels with "
+            "no promise."
         )
     return (
         f.h3("Accuracy guarantee (the labeling job's certificate)")
@@ -1068,11 +1190,15 @@ def _token_usage_block(f, project):
 def _review_split_counts(project, summary=None):
     """``({split: rows}, total)`` of the review set.
 
-    RowsRouted as ``low_confidence`` and SpotCheckRows as ``spot_check`` from the summary
-    (they do not overlap), else a local review.jsonl's ``split`` tags.
+    RowsRouted less RowsRoutedNotReviewed (the routed rows a ``Routing.MaxReviewRows``
+    cap left out) as ``low_confidence`` and SpotCheckRows as ``spot_check`` from the
+    summary (they do not overlap), else a local review.jsonl's ``split`` tags.
     """
     summary = summary or {}
     routed, spot = summary.get("RowsRouted"), summary.get("SpotCheckRows")
+    not_reviewed = summary.get("RowsRoutedNotReviewed")
+    if isinstance(routed, int) and isinstance(not_reviewed, int):
+        routed -= not_reviewed
     if isinstance(routed, int):
         counts = {
             k: v
@@ -1100,14 +1226,47 @@ def _build_job_sections(f, project, calibration=None):
     """
     dl = _corpus_deliverable(project)
     cal = _attach_fold_report(_load_calibration(project, calibration), project) or {}
+    if cal and isinstance(dl, dict) and dl.get("certificate_valid") is False:
+        cal = dict(cal, **{CERT_INVALID_KEY: list(dl.get("warnings") or [])})
     score = _j(os.path.join(project, "held_out_report.json")) or {}
     n = cal.get("RowsLabeled")
     n_missing = cal.get("RowsMissing") or 0
+    # Under a Routing.MaxReviewRows cap the tile counts the routed rows that went to
+    # review, as _review_split_counts does, and names the ones the cap left out.
+    routed, not_reviewed = cal.get("RowsRouted"), cal.get("RowsRoutedNotReviewed")
+    capped = isinstance(routed, int) and isinstance(not_reviewed, int)
+    routed_shown = routed - not_reviewed if capped else routed
+    people, known = cal.get("RowsHumanLabeled"), cal.get("RowsKnownLabel")
+    people_tile = []
+    if _num(people) is not None:
+        # The rows that ship a person's label: the test rows, and the dev and val rows
+        # sent as known labels when the job counts them.
+        people_tile = [
+            {
+                "label": "Labeled by people",
+                "value": f"{people}",
+                "detail": (
+                    f"{known} known labels (dev and val), {people - known} test"
+                    if _num(known) is not None
+                    else ""
+                ),
+            }
+        ]
+    # RowsLabeled counts the known rows (they ship a label), but the model never labeled them.
+    n_known = _num(known)
+    labeled_detail = "; ".join(
+        d
+        for d in (
+            f"{n_missing} with no output" if n_missing else "",
+            f"{n_known} known labels shipped as given, no model call" if n_known else "",
+        )
+        if d
+    )
     tiles = [
         {
             "label": "Rows labeled",
             "value": f"{n}" if n is not None else DASH,
-            "detail": f"{n_missing} with no output" if n_missing else "",
+            "detail": labeled_detail,
         },
         {
             "label": "Auto-accepted",
@@ -1117,8 +1276,14 @@ def _build_job_sections(f, project, calibration=None):
         },
         {
             "label": "Routed to review",
-            "value": f"{cal.get('RowsRouted')}" if cal.get("RowsRouted") is not None else DASH,
+            "value": f"{routed_shown}" if routed_shown is not None else DASH,
+            "detail": (
+                f"{not_reviewed} more routed, not reviewed (review cap)"
+                if capped and not_reviewed
+                else ""
+            ),
         },
+        *people_tile,
         {
             "label": "Held-out accuracy",
             "value": _pct_or_dash(_num(cal.get("HeldOutAccuracy"))),

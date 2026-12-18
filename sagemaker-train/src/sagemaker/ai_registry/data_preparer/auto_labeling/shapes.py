@@ -114,7 +114,7 @@ from __future__ import absolute_import
 
 from typing import Any, ClassVar, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from sagemaker.ai_registry.data_preparer._case_conversion import _snake_to_pascal
 
@@ -187,9 +187,17 @@ class Routing(_LabelingModel):
 
     ``review_dataset_name`` is registered as a second DataSet beside the labeled
     one, so it must differ from the labeled DataSet's name.
+
+    ``max_review_rows`` caps the review DataSet at that many routed rows, the least
+    confident first (rows with no confidence before any), plus the full spot-check.
+    The other routed rows stay routed and not accepted, and the summary counts them
+    as ``RowsRoutedNotReviewed``. Unset, every routed row is reviewed. An integer
+    of at least 1. Unlike the module's other ranges this one is checked here: the
+    job's own check runs in the job container, after the job has started.
     """
 
     review_dataset_name: str
+    max_review_rows: Optional[StrictInt] = Field(default=None, ge=1)
 
 
 class Grader(_LabelingModel):

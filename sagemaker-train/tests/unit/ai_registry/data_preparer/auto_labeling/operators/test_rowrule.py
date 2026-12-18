@@ -59,6 +59,15 @@ class TestNer:
         assert c.task_correct("ner", [], []) == 1
         assert c.task_correct("ner", None, []) == 0
 
+    def test_a_repeated_mention_counts_in_the_row_rule(self):
+        """Gold mentions Paris twice; a prediction with one Paris is wrong, as with two right."""
+        paris = {"type": "LOC", "text": "Paris"}
+        assert c.task_correct("ner", [paris], [paris, paris]) == 0
+        assert c.task_correct("ner", [paris, paris], [paris]) == 0
+        assert c.task_correct("ner", [paris, dict(paris, text=" Paris ")], [paris, paris]) == 1
+        assert c.ner_span_multiset([paris, paris, 3]) == {("LOC", "Paris"): 2}
+        assert c.ner_span_multiset("[]") is None
+
 
 class TestQa:
     def test_squad_normalize(self):

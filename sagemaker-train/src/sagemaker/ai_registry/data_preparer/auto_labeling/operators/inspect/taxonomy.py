@@ -10,7 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""An upfront taxonomy gate for classification, run before the first run that spends.
+"""An upfront taxonomy gate for classification and ner, run before the first run that spends.
 
 It catches an un-labelable label set while fixing it is still free.
 
@@ -34,14 +34,19 @@ Checks, all upfront and free:
    word ("joy" vs "elation"). Reported as ``separability.method`` ``lexical``.
 
 The overlap check is skipped for ``ordinal``: adjacent tiers are neighbors, not
-confusions. A task with no label set (summarization, qa, ner, llm_judge, a scale-only
-ordinal spec) is not sent to review for lacking one: with no Label Set parsed and none
-required, the gate returns ``skip``. Only ``classification`` treats a missing or
-unparseable Label Set as a review-before-spend problem.
+confusions. ``classification`` and ``ner`` require a readable Label Set, since the
+labeling job reads the classes or entity types from it and refuses a spec without one:
+a missing or unparseable Label Set is a review-before-spend problem for both. For
+``ner`` the gate also checks that the Label Set lists every entity type the seed's gold
+uses, compared exactly as the job and the scorer compare them; seed coverage and overlap
+do not apply to entity-list gold. A task with no label set (summarization, qa,
+llm_judge, a scale-only ordinal spec) is not sent to review for lacking one: with no
+Label Set parsed and none required, the gate returns ``skip``.
 """
 
 from __future__ import absolute_import
 
+import json
 import re
 from collections import Counter
 from itertools import combinations
@@ -74,11 +79,32 @@ class TaxonomyReport(OperatorResult):
 MIN_PER_CLASS = 10  # < ~10 rows can't build a rule after the val split
 IMBALANCE_RATIO = 0.25  # min(count) / max(count) below this is severe
 LEX_SIM_THRESHOLD = 0.6  # Jaccard token-overlap threshold
-# Tasks for which a missing Label Set is itself a review-worthy problem. Only
-# classification requires a fixed label set to gate; every other task type
-# (summarization / qa / ner / llm_judge, and scale-only ordinal specs) has no
-# Label Set to check, so the gate skips rather than forcing a pointless review.
-_CLASSIFICATION_TASKS = {"classification"}
+# Tasks whose spec must carry a readable Label Set: the labeling job reads the classes
+# (classification) or entity types (ner) from the spec's `### Label Set` table and
+# refuses a spec without one ("spec.md has no Label Set"). For ner the gate used to
+# return `skip`, which let a spec the job would refuse (or whose stray table it would
+# misread as the entity types) through the pre-check.
+_LABEL_SET_REQUIRED = {"classification", "ner"}
+# A table is a label table when the first word of its first header cell (markdown
+# emphasis and code marks stripped, lower-cased, trailing colons dropped) is one of these,
+# the same words the labeling job's spec parser uses: "Label",
+# "Label name", "Class name", "**Entity type**" and "Label:" are; "Case", "Example",
+# "Intent" and "x" are not. A tie-breaker table such as "| Case | Type |" or a demo table
+# is then never read as the labels or entity types.
+LABEL_HEADER_WORDS = (
+    "label",
+    "labels",
+    "class",
+    "classes",
+    "category",
+    "categories",
+    "type",
+    "types",
+    "entity",
+    "entities",
+    "tag",
+    "tags",
+)
 
 _ABSENCE_NAMES = {
     "none",
@@ -137,16 +163,18 @@ def _strip_md(text):
 def parse_label_set(spec_text):
     """Extract ``[(name, definition)]`` from the spec's Label Set.
 
-    Primary: the markdown table under a ``### Label Set`` heading
-    (``| Label | Definition |``). Fallbacks, in order, so a terse or lightly
-    formatted spec still yields class names: the ``- **name:**`` bullets under the
-    Label Set heading, then its plain list items (``- name: definition``, see
-    :func:`_parse_plain_bullets`), then the ``### Labelling Rules`` bullets
-    (``- **name:** ...``), then the first pipe-table anywhere in the spec. Plain items
-    come after any table under the heading, so a note bullet beside a table is never read
-    as the labels, and before the Labelling Rules bullets, which may cover only some
-    labels. The service job reads plain items with the same rule and in the same place
-    relative to the table under the heading; its table rules (a label header) differ.
+    The first of these sources that gives a name, the same order the labeling job uses
+    (the labeling job's spec parser). Under a ``Label Set`` heading: (1) the first
+    table with a label header (``_is_label_header``), (2) the ``- **name:** definition``
+    bullets, (3) the first table whatever its header, (4) the plain list items
+    (``- name: definition``, see :func:`_parse_plain_bullets`). Then (5) the bullets under a
+    ``Labelling Rules`` heading, then (6) the first table anywhere in the spec with a label
+    header. Every table is scanned in order, so a label table after a demo table is still
+    found, and a tie-breaker table under the Label Set heading never wins over its bold
+    bullets. Plain items come after any table under the heading, so a table there wins
+    over its plain items and a note bullet beside a table is never read as the labels.
+    Plain items come before the Labelling Rules bullets, which may cover only
+    some labels. Names are de-duplicated case-insensitively, first occurrence kept.
 
     Example::
 
@@ -156,14 +184,13 @@ def parse_label_set(spec_text):
     """
     s = spec_text or ""
     block = _label_set_block(s)
-    # Order: Label Set table, Label Set bullets, Labelling Rules bullets, and the
-    # whole-spec table last, so an unrelated config or metrics table is a last resort.
     rows = (
-        _parse_pipe_table(block)
+        _parse_label_table(block)
         or _parse_rule_bullets(block)
+        or _parse_pipe_table(block)
         or _parse_plain_bullets(block)
         or _parse_rule_bullets(_rules_block(s))
-        or _parse_pipe_table(s)
+        or _parse_label_table(s)
     )
     # De-dup on name, keep first definition seen; drop blanks.
     seen, out = set(), []
@@ -173,6 +200,55 @@ def parse_label_set(spec_text):
             seen.add(name.lower())
             out.append((name, _strip_md(defn)))
     return out
+
+
+def _label_set_under_heading(spec_text):
+    """Whether the Label Set is read without the whole-spec table fallback.
+
+    True when the ``Label Set`` section holds a table, rule bullets or plain list items
+    (``- name: definition``), or the ``Labelling Rules`` section holds rule bullets: the
+    sources (1) to (5) of :func:`parse_label_set`, which both this parser and the labeling
+    job read before they fall back to a label-headed table anywhere in the spec. The plain
+    items go through :func:`_parse_plain_bullets`, so a note bullet (``- Note: ...``) or a
+    list heading (``- Labels:``) is not a label here either.
+    """
+    s = spec_text or ""
+    block = _label_set_block(s)
+    return bool(
+        _parse_pipe_table(block)
+        or _parse_rule_bullets(block)
+        or _parse_plain_bullets(block)
+        or _parse_rule_bullets(_rules_block(s))
+    )
+
+
+def _seed_entity_types(labeled_rows, gt_field):
+    """Return the entity types in an ner seed's gold, trimmed and spelled as given.
+
+    The labeling job keeps a span only when its type is in the Label Set, and the
+    scorers compare ``(type, text)`` case-sensitively, so the types are not casefolded.
+    A gold value that is a JSON string is parsed, as ``score.scorers.span_multiset``
+    does; a string that does not parse (malformed, or nested too deeply to decode) and
+    anything that is not an entity list are skipped. An entity with no ``text`` is
+    skipped too, since the scorer drops it.
+    """
+    types: List[str] = []
+    for row in labeled_rows or []:
+        gold = row.get(gt_field) if isinstance(row, dict) else None
+        if isinstance(gold, str):
+            try:
+                gold = json.loads(gold)
+            except (ValueError, RecursionError):
+                gold = None
+        for ent in gold if isinstance(gold, list) else []:
+            if not isinstance(ent, dict):
+                continue
+            typ, text = ent.get("type"), ent.get("text")
+            if not (isinstance(text, str) and text.strip()):
+                continue
+            if isinstance(typ, str) and typ.strip() and typ.strip() not in types:
+                types.append(typ.strip())
+    return types
 
 
 def _label_set_block(spec_text):
@@ -197,12 +273,8 @@ def _is_table_separator(line):
     return bool(core) and set(core) <= {"-", ":", " "}
 
 
-def _parse_pipe_table(text):
-    """Body rows ``[(col0, col1)]`` of the first pipe table with a ``|---|`` separator.
-
-    The header (through the separator) is dropped. One table only, so an unrelated
-    second table is never read as classes.
-    """
+def _table_runs(text):
+    """Consecutive lines that start with ``|``, as lists of stripped lines."""
     runs, cur = [], []
     for ln in (text or "").splitlines():
         s = ln.strip()
@@ -213,19 +285,63 @@ def _parse_pipe_table(text):
             cur = []
     if cur:
         runs.append(cur)
-    for run in runs:
-        sep_idx = next((i for i, line in enumerate(run) if _is_table_separator(line)), None)
-        if sep_idx is None:
+    return runs
+
+
+def _table_body(run):
+    """``(header, rows)`` of one table run.
+
+    ``header`` is the first header cell (``None`` when the separator row is the run's
+    first line) and ``rows`` the body rows as ``[(col0, col1)]``; ``(None, [])`` when the
+    run has no ``|---|`` separator row.
+    """
+    sep_idx = next((i for i, line in enumerate(run) if _is_table_separator(line)), None)
+    if sep_idx is None:
+        return None, []
+    header = None
+    if sep_idx > 0:
+        header = run[sep_idx - 1].strip("|").replace("\\|", "\x00").split("|")[0]
+        header = header.replace("\x00", "|")
+    rows = []
+    for line in run[sep_idx + 1 :]:
+        if _is_table_separator(line):
             continue
-        rows = []
-        for line in run[sep_idx + 1 :]:
-            if _is_table_separator(line):
-                continue
-            # Unescape ``\|`` first: an escaped pipe in a definition is not a column.
-            fields = line.strip("|").replace("\\|", "\x00").split("|")
-            cells = [c.strip().replace("\x00", "|") for c in fields]
-            if len(cells) >= 2:
-                rows.append((cells[0], cells[1]))
+        # Unescape ``\|`` first: an escaped pipe in a definition is not a column.
+        fields = line.strip("|").replace("\\|", "\x00").split("|")
+        cells = [c.strip().replace("\x00", "|") for c in fields]
+        if len(cells) >= 2:
+            rows.append((cells[0], cells[1]))
+    return header, rows
+
+
+def _is_label_header(cell):
+    """True when a table's first header cell names a label column (``LABEL_HEADER_WORDS``)."""
+    words = _strip_md(cell).split()
+    return bool(words) and words[0].lower().rstrip(":") in LABEL_HEADER_WORDS
+
+
+def _parse_label_table(text):
+    """Rows of the first table in *text* whose first header cell names a label column.
+
+    ``[]`` when no table does. Every table is scanned, so a label table after a demo
+    table is still found, and a tie-breaker table (``| Case | Type |``) or a demo table
+    is never read as the classes or entity types.
+    """
+    for run in _table_runs(text):
+        header, rows = _table_body(run)
+        if rows and header is not None and _is_label_header(header):
+            return rows
+    return []
+
+
+def _parse_pipe_table(text):
+    """Body rows ``[(col0, col1)]`` of the first pipe table with a ``|---|`` separator.
+
+    The header (through the separator) is dropped. One table only, so an unrelated
+    second table is never read as classes.
+    """
+    for run in _table_runs(text):
+        _, rows = _table_body(run)
         if rows:
             return rows  # first real (separator-bearing) table only
     return []
@@ -395,6 +511,87 @@ def seed_coverage(label_set, labeled_rows, gt_field):
     return counts, under, missing, imbalanced, sorted(unknown, key=str)
 
 
+def check_spec_label_set(
+    spec_text: Optional[str],
+    task: str = "classification",
+    labels: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Whether a spec carries the Label Set the labeling job needs for ``task``.
+
+    The labeling job reads the classes (classification) or entity types (ner) from the
+    spec's ``### Label Set`` table and refuses a spec it cannot read; a stray table
+    elsewhere in the spec can be misread as the label set. Call this before upload, the
+    same contract the job enforces at ``CreateJob``, so an un-runnable spec is caught
+    while fixing it is free. For a task that needs no label set it is a no-op (``ok``).
+
+    Args:
+        spec_text: The labeling spec's Markdown.
+        task: The labeling task.
+        labels: The requested classes / entity types; when given, the parsed Label Set
+            must match them: case-insensitively for classification, exactly for ner
+            (the job and the scorer compare entity types exactly).
+
+    Returns:
+        ``{"task", "required", "parsed", "ok", "reason", "missing", "unexpected"}``:
+        ``parsed`` the Label Set names read back, ``missing`` requested names absent from
+        the spec, ``unexpected`` spec names not requested.
+    """
+    parsed = [n for n, _ in parse_label_set(spec_text)]
+    if task not in _LABEL_SET_REQUIRED:
+        return {
+            "task": task,
+            "required": False,
+            "parsed": parsed,
+            "ok": True,
+            "reason": f"{task}: no label set required",
+            "missing": [],
+            "unexpected": [],
+        }
+    if not parsed:
+        return {
+            "task": task,
+            "required": True,
+            "parsed": [],
+            "ok": False,
+            "reason": "the spec has no readable Label Set; the labeling job refuses it "
+            '("spec.md has no Label Set")',
+            "missing": [str(x) for x in (labels or [])],
+            "unexpected": [],
+        }
+    missing: List[str] = []
+    unexpected: List[str] = []
+    if labels:
+        # Entity types are compared exactly: the job keeps a span only when its type is
+        # in the Label Set. Class names are matched case-insensitively, as before.
+        def key(name):
+            return str(name) if task == "ner" else str(name).casefold()
+
+        want = {key(x): str(x) for x in labels}
+        got = {key(n) for n in parsed}
+        missing = sorted(v for k, v in want.items() if k not in got)
+        unexpected = sorted(n for n in parsed if key(n) not in want)
+        if missing or unexpected:
+            return {
+                "task": task,
+                "required": True,
+                "parsed": parsed,
+                "ok": False,
+                "reason": "the spec's Label Set does not match the requested "
+                f"{'entity types' if task == 'ner' else 'classes'}",
+                "missing": missing,
+                "unexpected": unexpected,
+            }
+    return {
+        "task": task,
+        "required": True,
+        "parsed": parsed,
+        "ok": True,
+        "reason": "label set present and matches the request",
+        "missing": [],
+        "unexpected": [],
+    }
+
+
 def overlap_pairs(label_set):
     """Likely-confusable class pairs by Jaccard token overlap of ``name: definition``.
 
@@ -423,8 +620,9 @@ def overlap_pairs(label_set):
 def gate(  # pylint: disable=too-many-locals,too-many-branches
     spec_text: Optional[str],
     labeled_rows: Optional[Sequence[Any]] = None,
-    gt_field: str = "gt_label",
+    gt_field: Optional[str] = None,
     task: str = "classification",
+    labels: Optional[Sequence[str]] = None,
 ) -> TaxonomyReport:
     """Check a labeling spec's taxonomy, and its seed coverage, before any run spends.
 
@@ -436,9 +634,13 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
     Args:
         spec_text: The labeling spec's Markdown.
         labeled_rows: The labeled seed's rows, when there is a seed.
-        gt_field: The seed's gold field.
+        gt_field: The seed's gold field. ``None`` (the default) is the task's own:
+            ``gt_entities`` for ``ner``, ``gt_label`` otherwise.
         task: The labeling task; ``ordinal`` skips the overlap check and a task with no
-            label set skips the gate.
+            label set skips the gate. ``ner`` is checked for a readable Label Set (the
+            job refuses a spec without one) but not for seed coverage or overlap.
+        labels: The requested classes / entity types; when given, a parsed Label Set
+            that does not match them is a review-before-spend problem.
 
     Returns:
         A :class:`TaxonomyReport`; ``to_json()`` is the gate's report document.
@@ -449,10 +651,15 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
         report.decision, [i["type"] for i in report.issues]
         # ('review-before-spend', ['class_undersampled'])
     """
+    if gt_field is None:
+        # NER gold is an entity list under gt_entities; a gt_label default would read no
+        # gold and skip the seed-type check without a word.
+        gt_field = "gt_entities" if task == "ner" else "gt_label"
     label_set = parse_label_set(spec_text)
     # A task without a fixed label set has nothing to check: with no parseable Label
-    # Set it proceeds (one that has a Label Set is still checked).
-    if not label_set and task not in _CLASSIFICATION_TASKS:
+    # Set it proceeds (one that has a Label Set is still checked). classification and
+    # ner both require one, so they are never skipped here.
+    if not label_set and task not in _LABEL_SET_REQUIRED:
         return TaxonomyReport(
             verdict="skipped",
             decision="skip",
@@ -482,7 +689,68 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
                 "table so the gate can check the taxonomy",
             }
         )
-    absence = find_absence_classes(label_set)
+    elif task in _LABEL_SET_REQUIRED and not _label_set_under_heading(spec_text):
+        # Read only through the whole-spec table fallback: no Label Set heading holds it.
+        # The job falls back the same way, so a label-headed table that is not the label
+        # set (a "| Type | When |" tie-breaker table) is read as it (for ner, every span
+        # then predicts []).
+        issues.append(
+            {
+                "type": "label_set_not_under_heading",
+                "severity": "review",
+                "classes": [name for name, _ in label_set],
+                "detail": "the Label Set was read from a table with a label header outside a "
+                "'### Label Set' section; the labeling job would read this table as the "
+                f"label set: {[name for name, _ in label_set]}",
+                "suggestion": "put the classes / entity types in a '### Label Set' section "
+                "with a | Label | Definition | table",
+            }
+        )
+    if label_set and labels:
+        # A readable Label Set that does not match the requested classes / entity types:
+        # the job would label against the wrong set (or, for ner, drop every span whose
+        # type is off-list). Surface it rather than spend on it.
+        check = check_spec_label_set(spec_text, task, labels)
+        if not check["ok"]:
+            issues.append(
+                {
+                    "type": "label_set_mismatch",
+                    "severity": "review",
+                    "classes": sorted(set(check["missing"]) | set(check["unexpected"])),
+                    "detail": check["reason"]
+                    + (f"; missing {check['missing']}" if check["missing"] else "")
+                    + (f"; unexpected {check['unexpected']}" if check["unexpected"] else ""),
+                    "suggestion": "make the spec's Label Set list exactly the requested "
+                    f"{'entity types' if task == 'ner' else 'classes'}",
+                }
+            )
+    seed_types = _seed_entity_types(labeled_rows, gt_field) if task == "ner" else []
+    names = [name for name, _ in label_set]
+    off_list = sorted(set(seed_types) - set(names))
+    if label_set and off_list:
+        # The seed's gold names entity types the Label Set lacks: the job would drop every
+        # span of those types. Only the seed's types are checked; a type the spec lists
+        # but the seed never shows is not an error. The compare is exact, as in the job.
+        folded = {n.casefold() for n in names}
+        case_only = [t for t in off_list if t.casefold() in folded]
+        issues.append(
+            {
+                "type": "seed_types_missing_from_label_set",
+                "severity": "review",
+                "classes": off_list,
+                "detail": "the seed's gold has entity types the spec's Label Set does not "
+                f"list: {off_list} (Label Set: {names})"
+                + (
+                    f"; {case_only} differ only in case; the job and the scorer compare "
+                    "entity types exactly"
+                    if case_only
+                    else ""
+                ),
+                "suggestion": "list every entity type the seed uses in the '### Label Set' "
+                "table, spelled as the seed spells it",
+            }
+        )
+    absence = find_absence_classes(label_set) if task != "ner" else []
     if absence:
         issues.append(
             {
@@ -496,9 +764,10 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
         )
 
     # Coverage needs a parsed label set; without one every seed label would read as
-    # unknown.
-    coverage = {"checked": bool(labeled_rows) and bool(label_set)}
-    if labeled_rows and label_set:
+    # unknown. ner gold is an entity list keyed on gt_entities, not a class value, so
+    # the per-class coverage check does not apply to it.
+    coverage = {"checked": bool(labeled_rows) and bool(label_set) and task != "ner"}
+    if labeled_rows and label_set and task != "ner":
         counts, under, missing, imbalanced, unknown = seed_coverage(
             label_set, labeled_rows, gt_field
         )
@@ -549,7 +818,7 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
                 }
             )
 
-    separability = {"checked": task != "ordinal" and len(label_set) >= 2}
+    separability = {"checked": task not in ("ordinal", "ner") and len(label_set) >= 2}
     if separability["checked"]:
         pairs, method = overlap_pairs(label_set)
         separability.update(method=method, flagged_pairs=pairs)
@@ -567,6 +836,8 @@ def gate(  # pylint: disable=too-many-locals,too-many-branches
             )
     elif task == "ordinal":
         separability["skipped_reason"] = "ordinal: adjacent tiers are neighbors, not confusions"
+    elif task == "ner":
+        separability["skipped_reason"] = "ner: entity types are not a class taxonomy to merge"
 
     verdict = "review" if issues else "clear"
     decision = "review-before-spend" if issues else "proceed"

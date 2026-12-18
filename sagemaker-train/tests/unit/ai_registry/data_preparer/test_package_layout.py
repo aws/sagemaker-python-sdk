@@ -263,7 +263,7 @@ class TestOperatorExports:
         assert len(set(ops.__all__)) == len(ops.__all__)
         operators = [n for n in ops.__all__ if inspect.isfunction(getattr(ops, n))]
         assert (
-            40 <= len(operators) <= 110
+            40 <= len(operators) <= 112
         ), "an export list a customer can read, not a catalogue of 337"
 
     def test_the_primitive_re_exports_them_lazily(self):
@@ -292,6 +292,27 @@ class TestOperatorExports:
         assert sorted(d.rsplit(".", 1)[1] for d in documented) == functions
         operators_section = text[text.index("Operators\n---------") :]
         assert ":undoc-members:" not in operators_section
+
+
+class TestSkillTemplateImports:
+    """The names the auto-labeling skill's templates import from ``operators.job`` are public."""
+
+    @staticmethod
+    def _assert_public(name, obj):
+        job = importlib.import_module(f"{_OPERATORS}.job")
+        assert name in job.__all__, f"{name} is not in operators.job.__all__"
+        assert obj is getattr(job, name)
+
+    def test_refinement_floor_names(self):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+            route_refinement,
+        )
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import (
+            round as run_round,
+        )
+
+        self._assert_public("route_refinement", route_refinement)
+        assert route_refinement is run_round.route_refinement
 
 
 class TestPublicImportSurface:

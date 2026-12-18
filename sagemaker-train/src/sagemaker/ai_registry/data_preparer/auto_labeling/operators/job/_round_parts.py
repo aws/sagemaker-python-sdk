@@ -26,6 +26,7 @@ report (:func:`held_out_report_from_job`) and the run's record for the run log
 from __future__ import absolute_import
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -46,6 +47,8 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request imp
     PREDICTION_FIELDS,
     SPOT_CHECK_ROWS,
 )
+
+_log = logging.getLogger(__name__)
 
 # The run id goes into every scratch DataSet name (`<dataset>-<stage>-<run id>`), so it
 # is bounded: 40 characters.
@@ -71,6 +74,24 @@ GOLD_PROVENANCE_FIELDS = ("provenance", "_provenance", "_bootstrap", "source")
 # The id a corpus run gives a gold row that has none: a prefixed id is never a corpus
 # position, so the job labels the row to score it.
 GOLD_ID_PREFIX = "seed-"
+# The corpus run's tag on a frozen dev or val row sent beside the test rows (``known_labels``): a
+# person's label the job ships on its corpus row and never scores (the container's
+# KNOWN_LABEL_FIELD). Underscore-prefixed, so a customer column cannot take the name.
+KNOWN_LABEL_FIELD = "_known_label"
+# What a known-labels run says when the job's summary has no RowsKnownLabel: the service read
+# the tag as nothing and scored the dev and val rows as gold.
+OLD_SERVICE_KNOWN_LABELS = (
+    "the service does not support known labels, so dev and val rows were scored as gold and "
+    "the certificate is not valid; deploy the service change or rerun without known_labels"
+)
+# A job that failed after a known-labels run sent its rows: the likely cause when the old
+# service's demo check refused the dev-split demos.
+DEMO_LEAK_TEXT = "demos are EvaluationData rows"
+OLD_SERVICE_DEMO_HINT = (
+    "the likely cause is a service without known-label support: it scores the dev and val rows "
+    "sent as known labels as gold, so a demo drawn from dev is an EvaluationData row to it. "
+    "Deploy the service change, or rerun without known_labels"
+)
 
 # A juror missing on more than this share of the voted rows is degraded.
 DEGRADED_JUROR_RATE = 0.05
@@ -113,6 +134,8 @@ OPTION_INVOCATION_KEYS = (
     "recalibration_fit",
     "optimizer",
     "confidence_floor_bypass",
+    "max_review_rows",
+    "known_labels",
 )
 _JOB_SUMMARY_KEYS = (
     "Status",
@@ -121,9 +144,24 @@ _JOB_SUMMARY_KEYS = (
     "RowsLabeled",
     "RowsAccepted",
     "RowsRouted",
+    # Routing.MaxReviewRows and the routed rows it left out of the review DataSet, written
+    # only under a cap; the report counts review rows as RowsRouted less the second.
+    "MaxReviewRows",
+    "RowsRoutedNotReviewed",
     "RowsHumanLabeled",
+    # The people's rows that were sent as known labels (dev and val), RowsAccepted over the
+    # corpus rows no person labeled, and that count. Absent from an older job's summary.
+    "RowsKnownLabel",
+    "Coverage",
+    "CoverageDenominator",
     "RowsFailed",
     "RowsMissing",
+    # Corpus rows a juror or a resample draw cast no ballot on, and their share. The job
+    # writes them when a vote or resample strategy produced the rows, and None otherwise.
+    # The share is also None when no corpus row was labeled. A lost ballot caps the
+    # row's agreement.
+    "RowsJurorFailed",
+    "RowsJurorFailedShare",
     "HeldOutAccuracy",
     "HeldOutLowerBound95",
     "HeldOutRows",
@@ -327,6 +365,48 @@ def fold_label(v):
     return "".join(ch for ch in str(v).casefold() if ch.isalnum())
 
 
+def check_label_set_readable(spec_text, task):
+    """Refuse a spec the labeling job cannot read a Label Set from, before anything is uploaded.
+
+    The job reads the classes (``classification``) or entity types (``ner``) from the
+    spec with :func:`~..inspect.taxonomy.parse_label_set` and, with none, stops at load
+    with the generic ``ClientError: The job failed due to invalid input or
+    configuration``; the cause is only in the job's log. Every other task reads no Label
+    Set, so this is a no-op for it. The tasks that need one are those of
+    :func:`~..inspect.taxonomy.check_spec_label_set`.
+
+    Args:
+        spec_text: The labeling spec's Markdown, as ``prepare_round`` will upload it.
+        task: The resolved labeling task.
+
+    Raises:
+        DataPreparerOperatorError: The task needs a Label Set and the parser finds none.
+            The message names the expected format and quotes the headings found.
+    """
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import taxonomy
+
+    if taxonomy.check_spec_label_set(spec_text, task)["ok"]:
+        return
+    text = spec_text or ""
+    headings = [ln.strip()[:60] for ln in text.splitlines() if re.match(r"\s*#{1,6}\s+\S", ln)]
+    found = ", ".join(repr(h) for h in headings[:8]) + (" ..." if len(headings) > 8 else "")
+    block = [ln.strip()[:60] for ln in taxonomy._label_set_block(text).splitlines() if ln.strip()]
+    if block:
+        under = "; the Label Set section holds " + " / ".join(repr(ln) for ln in block[:3])
+    elif any(re.match(r"(?i)#+\s*label\s*set\b", h) for h in headings):
+        under = "; the Label Set section is empty"
+    else:
+        under = ""
+    what = "entity types" if task == "ner" else "classes"
+    raise DataPreparerOperatorError(
+        f"labeling.{task} reads its {what} from the spec's Label Set, and this spec has "
+        "none the labeling job can read: the job would fail at load with 'spec.md has no "
+        "Label Set'. Add a '### Label Set' section with a '| Label | Definition "
+        "|' table or '- **label:** definition' / '- label: definition' bullets. "
+        f"Headings found: {found or 'none'}{under}. Nothing was uploaded."
+    )
+
+
 def check_gold_labels(gold_rows, label_field, label_set, spec_text, eref):
     """Classification gold labels against the label set.
 
@@ -408,6 +488,11 @@ def corpus_ids_are_ints(first_row, id_field="id"):
     """True when the corpus's first row has an integer id (an int, or a string of digits)."""
     v = first_row.get(id_field) if isinstance(first_row, dict) else None
     return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, str) and v.isdigit())
+
+
+def is_known_row(gold_row):
+    """True for a gold row tagged as a known label (``_known_label`` is the boolean true)."""
+    return isinstance(gold_row, dict) and gold_row.get(KNOWN_LABEL_FIELD) is True
 
 
 def split_gold(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -531,9 +616,15 @@ def labels_from_job(rows, task):
     ``confidence_score`` beside ``confidence`` on a model-labeled row, ``jury_votes`` from
     the job's ``ballots``, and ``_failed`` / ``_failed_reason`` on a row whose prediction is
     null.
+
+    ``jury_votes`` is always derived from this run's ``ballots`` when ``ballots`` is
+    present: a customer input column named ``jury_votes`` would otherwise shadow the run's
+    votes (the service does not reserve that name). A shadowed column is replaced, and
+    one warning per call gives the number of rows and the first row id.
     """
     pred_field = PREDICTION_FIELDS[task]
     out = []
+    shadowed, first_id = 0, None
     for r in rows:
         r = dict(r)
         if r.get("_labeled_by") != "people":
@@ -543,13 +634,26 @@ def labels_from_job(rows, task):
                 and not isinstance(r.get("confidence"), bool)
             ):
                 r["confidence_score"] = r["confidence"]
-            if "jury_votes" not in r and isinstance(r.get("ballots"), list):
-                r["jury_votes"] = [jury_vote(b, pred_field) for b in r["ballots"]]
+            if isinstance(r.get("ballots"), list):
+                derived = [jury_vote(b, pred_field) for b in r["ballots"]]
+                if "jury_votes" in r and r["jury_votes"] != derived:
+                    if not shadowed:
+                        first_id = r.get("id")
+                    shadowed += 1
+                r["jury_votes"] = derived
             if r.get(pred_field) is None:
                 r["_failed"] = True
                 if r.get("prediction_error") and "_failed_reason" not in r:
                     r["_failed_reason"] = r["prediction_error"]
         out.append(r)
+    if shadowed:
+        _log.warning(
+            "input column 'jury_votes' was shadowing this run's ballots on %d row(s) (first "
+            "id %r); replaced it with the job's votes. Rename the input column so it is not "
+            "confused with a job output field.",
+            shadowed,
+            first_id,
+        )
     return out
 
 
@@ -623,6 +727,73 @@ def juror_shortfall(rows, juror_model_ids):
         "missing_by_juror": missing,
         "degraded_jurors": degraded_jurors(missing, n),
     }
+
+
+# The job's lost-ballot warning (labeling_summary.json "Warnings"): "N of M rows (x%) are
+# missing a juror's ballot", or "... are missing a sample" on a resample run. Read only when
+# RowsJurorFailedShare is absent or exactly the threshold (_job_warned_on_lost_ballots).
+# The numbers are bounded and the match cannot start inside a digit run, so a warning with a
+# very long run of digits is scanned once, not once per digit.
+_LOST_BALLOT_WARNING_RE = re.compile(
+    r"(?<!\d)\d{1,18} of \d{1,18} rows \([\d.]{1,12}%\) are missing "
+    r"(?:a juror's ballot|a sample)"
+)
+# The job warns on lost ballots when RowsJurorFailedShare is above this share. A mirror of
+# the labeling service's WARN_JUROR_FAILED_SHARE, which the summary does not carry.
+JOB_JUROR_FAILED_WARN_SHARE = 0.01
+
+
+def _job_warned_on_lost_ballots(summary):
+    """Whether the job warned on lost ballots: from its share, else from its warning's text.
+
+    The job compares the unrounded share, and the summary rounds it to 6 places, so a share
+    of exactly the threshold may hide a warning (201 of 20,099 rows): there, as on an older
+    job without the share, the warning's text decides.
+    """
+    share = summary.get("RowsJurorFailedShare")
+    if isinstance(share, (int, float)) and not isinstance(share, bool):
+        if share != JOB_JUROR_FAILED_WARN_SHARE:
+            return share > JOB_JUROR_FAILED_WARN_SHARE
+    return any(
+        isinstance(w, str) and _LOST_BALLOT_WARNING_RE.search(w)
+        for w in summary.get("Warnings") or []
+    )
+
+
+def lost_ballot_reason(summary):
+    """The JURY DEGRADED warning's last sentences: what the job says about the lost ballots.
+
+    A job that writes ``RowsJurorFailed`` counts the rows with a lost ballot over every
+    corpus row and, when ``RowsJurorFailedShare`` is above its warning share (1%), warns
+    with their causes: point to that warning, or name the count when it did not warn. A
+    summary without ``RowsJurorFailedShare``, or with exactly 0.01, falls back to matching
+    the warning's text. The job counts a reply with no usable answer as a lost ballot too,
+    so a count of 0 means the job and the SDK's per-juror check disagree on the ballots. A
+    job without ``RowsJurorFailed`` (older) names no cause.
+    """
+    count = (summary or {}).get("RowsJurorFailed")
+    if count is None:
+        return (
+            "The job does not say why a reply was dropped; a model refusal is the usual "
+            "cause. Consider another juror."
+        )
+    if _job_warned_on_lost_ballots(summary):
+        return (
+            "The job's own warning on lost ballots (WARNING (job), below) counts them by cause "
+            "(throttle or capacity, access or validation, no span in the input, other) and "
+            "says what to do for each."
+        )
+    if count == 0:
+        return (
+            "The job counts no row with a lost ballot (rows_juror_failed is 0), so the job and "
+            "this check disagree on the ballots, for example a juror's ballots under a model id "
+            "other than the one in juror_model_ids; the job log has each juror's replies."
+        )
+    rows = "row" if count == 1 else "rows"
+    return (
+        f"The job counts {count} {rows} with a lost ballot (rows_juror_failed) and its "
+        "warnings name no cause; the job log has each lost ballot's error."
+    )
 
 
 def review_model_outputs(path):
@@ -775,6 +946,10 @@ def build_job_manifest(  # pylint: disable=too-many-arguments,too-many-locals
         "tokens": usage.get("aggregate"),
         "per_model": usage.get("per_model"),
         "token_usage_report": (results or {}).get("token_usage_uri") if usage else None,
+        # Rows missing a juror's or a resample draw's ballot. None when no vote or resample
+        # strategy ran, or on a job from before the field existed.
+        "rows_juror_failed": summary.get("RowsJurorFailed"),
+        "rows_juror_failed_share": summary.get("RowsJurorFailedShare"),
         "s3_paths": paths,
     }
     run_report = {

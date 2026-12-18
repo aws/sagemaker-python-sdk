@@ -19,7 +19,8 @@ with the job's certificate, so the rule lives here once:
 
 * ``classification``: prediction and gold are equal as text (:func:`label_text`), so
   the prediction ``"1"`` matches a JSON-number gold ``1``.
-* ``ner``: the ``(type, text)`` span sets are equal, trimmed and case-sensitive.
+* ``ner``: the ``(type, text)`` span multisets are equal, trimmed and case-sensitive, so
+  each mention of a repeated span counts.
 * ``qa``: the SQuAD-normalized answer matches any acceptable gold answer, or a
   relaxed rule chosen with ``qa_match``.
 * ``ordinal``: the prediction rounds to the gold tier.
@@ -79,10 +80,11 @@ def ner_span_set(spans: Any) -> Optional[Set[Tuple[str, str]]]:
     """The ``(type, text)`` span set of a NER entity list, or ``None``.
 
     Type and text are trimmed; otherwise the match is exact and case-sensitive
-    (``Anna`` != ``anna``), the rule behind the job's held-out NER metric. Non-dict
-    entries are skipped; order and extra keys (a voted span's ``confidence``) never
-    matter. ``None`` when ``spans`` is not a list (a missing prediction, or a JSON
-    string, which no producer writes): such a row is never correct.
+    (``Anna`` != ``anna``). A repeated mention counts once here; the job's held-out
+    NER rule counts mentions (:func:`ner_span_multiset`). Non-dict entries are
+    skipped; order and extra keys (a voted span's ``confidence``) never matter.
+    ``None`` when ``spans`` is not a list (a missing prediction, or a JSON string,
+    which no producer writes): such a row is never correct.
     """
     if not isinstance(spans, list):
         return None
@@ -91,6 +93,21 @@ def ner_span_set(spans: Any) -> Optional[Set[Tuple[str, str]]]:
         for e in spans
         if isinstance(e, dict)
     }
+
+
+def ner_span_multiset(spans: Any) -> Optional[Counter]:
+    """The ``(type, text)`` span multiset of a NER entity list, or ``None``.
+
+    The keys follow :func:`ner_span_set`; each span counts once per mention, so
+    ``Paris`` twice is two spans. The job's NER row rule compares these.
+    """
+    if not isinstance(spans, list):
+        return None
+    return Counter(
+        (str(e.get("type", "")).strip(), str(e.get("text", "")).strip())
+        for e in spans
+        if isinstance(e, dict)
+    )
 
 
 def label_text(v: Any) -> Any:
@@ -254,8 +271,8 @@ def task_correct(
         1 when correct, else 0.
     """
     if task == "ner":
-        p = ner_span_set(pred)
-        return 1 if p is not None and p == ner_span_set(gold) else 0
+        p = ner_span_multiset(pred)
+        return 1 if p is not None and p == ner_span_multiset(gold) else 0
     if task == "qa":
         return qa_correct(pred, gold, qa_match)
     if task in ("ordinal", "llm_judge"):

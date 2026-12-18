@@ -122,3 +122,20 @@ class TestConfidenceMissing:
             "high": False,
         }
         assert f.verbalized_confidence_missing({"RowsLabeled": 100}) is None
+
+
+def test_fold_fingerprint_is_the_summary_digest_with_the_jobs_id():
+    summary = {"Status": "Certified", "RowsLabeled": 10}
+    deliverable = {"job_arn": "arn:j", "job_name": "n"}
+    assert f.fold_fingerprint(summary, deliverable) == f.job_summary_sha256(summary, job_id="arn:j")
+    assert f.fold_fingerprint(summary, {"job_name": "n"}) == f.job_summary_sha256(summary, "n")
+    # a deliverable that names no job leaves the summary's digest alone
+    assert f.fold_fingerprint(summary, None) == f.job_summary_sha256(summary)
+    assert f.fold_fingerprint(None, deliverable) is None
+
+
+def test_fold_fingerprint_is_exported_from_operators():
+    from sagemaker.ai_registry.data_preparer.auto_labeling import operators
+
+    assert "fold_fingerprint" in operators.__all__
+    assert operators.fold_fingerprint is f.fold_fingerprint

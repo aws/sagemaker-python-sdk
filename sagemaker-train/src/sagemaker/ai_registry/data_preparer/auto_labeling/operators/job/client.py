@@ -179,6 +179,14 @@ _NOT_FOUND_PHRASES = ("does not exist", "not found")
 _UNSUPPORTED_MODEL_MARKER = "contains unsupported model"
 # A job that produced nothing ends Failed with this generic message.
 _INVALID_INPUT_MARKER = "invalid input or configuration"
+# The container's report.json carries the real cause of that failure in error_message.
+_REPORT_NAME = "report.json"
+_REPORT_LIST_MAX_KEYS = 1000
+_REPORT_MAX_BYTES = 1024 * 1024
+_ERROR_MESSAGE_MAX_CHARS = 400
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+# What the container writes when the failure is not about the customer's input.
+_NO_DETAIL_MESSAGE = "See service logs for details"
 # The control plane does not carry labeling mode: the schema gate (server side, or the
 # SDK's client-side copy of the published schema) rejects the labeling fields by name.
 _LABELING_FIELDS = ("DatasetOptions", "InputDatasetArn")
@@ -212,13 +220,78 @@ def _submit_backoff_s(attempt, rng=random):
     return ceiling / 2.0 + rng.uniform(0, ceiling / 2.0)
 
 
-def _invalid_input_hint(msg):
+def _invalid_input_hint(msg, container_message=None):
+    """The generic-failure text, with the container's own reason when it could be read."""
+    if container_message:
+        return (
+            f"{msg}\n\nThe job's own report gives the reason: {container_message}\n"
+            "Fix the input and resubmit."
+        )
     return (
         f"{msg}\n\nThe SDG service also reports this when the labeling job produced no "
         "row. Read the job's CloudWatch log for the container's reason (a spec the "
         "program could not parse, a corpus row missing a text field, a model that "
         "returned no text) and fix the input before resubmitting."
     )
+
+
+def is_generic_invalid_input(msg):
+    """True when ``msg`` is the service's generic failure text for a job that exited 1."""
+    return _INVALID_INPUT_MARKER in str(msg or "").lower()
+
+
+def _job_report_key(s3, bucket, prefixes, job_name):
+    """The key of the one ``report.json`` the job wrote under ``prefixes``, else ``None``."""
+    found = []
+    for prefix in prefixes:
+        resp = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=_REPORT_LIST_MAX_KEYS)
+        for obj in resp.get("Contents") or []:
+            key = obj.get("Key") or ""
+            if key == prefix + _REPORT_NAME or key.endswith("/" + _REPORT_NAME):
+                found.append(key)
+    # The parent prefix contains the first one, so one report can be listed twice.
+    found = list(dict.fromkeys(found))
+    if len(found) > 1 and job_name:
+        found = [k for k in found if job_name in k]
+    return found[0] if len(found) == 1 else None
+
+
+def container_error_message(output_s3_uri, region, job_name=None):
+    """The container's ``error_message`` from the job's ``report.json``, or ``None``.
+
+    The service reports an exit-1 labeling failure with one generic text; the container
+    writes the real cause for the customer's own input into ``report.json`` under the
+    job's output prefix. Best effort: a missing, unreadable, access-denied, oversized or
+    malformed report, or an error message that is not a string, gives ``None`` and the
+    caller keeps the generic hint. Nothing here raises, and nothing logs the location.
+
+    Reading the reason needs ``s3:ListBucket`` on the bucket and ``s3:GetObject`` on the
+    job's output prefix; without them the generic hint stays.
+    """
+    try:
+        bucket, key = _s3.split_s3_uri(output_s3_uri)
+        base = key.rstrip("/") + "/"
+        prefixes = [base]
+        parent, _, last = base.rstrip("/").rpartition("/")
+        if parent and last == "output":
+            prefixes.append(parent + "/")
+        s3 = _s3.s3_client(region)
+        report_key = _job_report_key(s3, bucket, prefixes, job_name)
+        if report_key is None:
+            return None
+        body = s3.get_object(Bucket=bucket, Key=report_key)["Body"].read(_REPORT_MAX_BYTES + 1)
+        if len(body) > _REPORT_MAX_BYTES:
+            return None
+        message = json.loads(body).get("error_message")
+    except Exception as e:  # noqa: BLE001 - advisory read; the generic hint stands
+        _log.debug("could not read the job's report.json (%s)", type(e).__name__)
+        return None
+    if not isinstance(message, str):
+        return None
+    message = _CONTROL_CHARS.sub(" ", message).strip()[:_ERROR_MESSAGE_MAX_CHARS].strip()
+    if not message or message == _NO_DETAIL_MESSAGE:
+        return None
+    return message
 
 
 def is_labeling_schema_rejection(exc):
@@ -322,7 +395,9 @@ def _wait_for_job(session, job_name, poll_s=_REATTACH_POLL_S, max_wait_s=_REATTA
         time.sleep(min(poll_s, max(0.0, deadline - _clock())))
 
 
-def classify_submit_error(e, option_fields=(), endpoint=None, job_name=None):
+def classify_submit_error(
+    e, option_fields=(), endpoint=None, job_name=None, output_s3_uri=None, region=None
+):
     """What a submit error stands for, or ``None`` when it is not a known refusal.
 
     A synchronous refusal means no job exists: :class:`OptionRefused` when the rejected
@@ -354,8 +429,9 @@ def classify_submit_error(e, option_fields=(), endpoint=None, job_name=None):
             f"CreateJob refused the request, so no job was created; the service says: "
             f"{msg}\nFix what it names and rerun; the same --run-id works."
         )
-    if _INVALID_INPUT_MARKER in msg.lower():
-        return JobWaitError(f"SDG job {job_name}: {_invalid_input_hint(msg)}")
+    if is_generic_invalid_input(msg):
+        reason = container_error_message(output_s3_uri, region, job_name) if output_s3_uri else None
+        return JobWaitError(f"SDG job {job_name}: {_invalid_input_hint(msg, reason)}")
     return None
 
 
@@ -510,7 +586,9 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             if ended is not None:
                 return ended
             msg = str(e)
-            refused = classify_submit_error(e, option_fields, endpoint, job_name)
+            refused = classify_submit_error(
+                e, option_fields, endpoint, job_name, output_s3_uri, region
+            )
             if refused is not None:
                 raise refused from e
             cause = e.__cause__ or e.__context__

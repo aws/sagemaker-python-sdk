@@ -207,6 +207,8 @@ Job: run it and read it back
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.hub_project.scratch_entries
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.run_log.labeling_run_record
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.round_summary
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.route_refinement
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.certify_rows
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request.build_labeling_request
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request.spec_score_scale
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request.scratch_dataset_name
@@ -274,6 +276,7 @@ What the operators read on the client is announced, and the row-correctness rule
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators._rows.print_client_reads
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators._rows.client_read_message
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators._rowrule.job_tolerance
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields.fold_fingerprint
 .. autodata:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.DEFAULT_CORRECT_TOLERANCE
    :annotation:
 .. autodata:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.GOLDEN_REVIEW_FIELD

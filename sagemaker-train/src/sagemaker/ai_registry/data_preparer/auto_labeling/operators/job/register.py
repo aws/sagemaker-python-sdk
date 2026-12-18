@@ -31,7 +31,7 @@ registers along the way are :mod:`._scratch`.
 
 Every refusal is a :class:`~sagemaker.ai_registry.data_preparer.exceptions.DataPreparerOperatorError`
 raised before any upload or import. Notes for the person running it (a Hub that was
-unreachable, an Admin caller whose validation manifest will show an error) go to this
+unreachable, a register with no ``role_arn``, whose validation the Hub skips) go to this
 module's logger. The HubContentDocument carries only the fields the Hub's v4 document
 schema knows; provenance rides ``HubContentDescription`` and lowercase search keywords.
 """
@@ -103,12 +103,6 @@ def _sts_account(region):
     return boto3.client("sts", region_name=region).get_caller_identity()["Account"]
 
 
-def _sts_caller_arn(region):
-    import boto3
-
-    return boto3.client("sts", region_name=region).get_caller_identity()["Arn"]
-
-
 def _not_found(e):
     return e.response.get("Error", {}).get("Code", "") in _NOT_FOUND_CODES
 
@@ -117,6 +111,227 @@ def _sm_client(region):
     from sagemaker.core.utils.utils import SageMakerClient
 
     return SageMakerClient(region_name=region).sagemaker_client
+
+
+# A short bounded backoff for the post-import ValidationManifest readback, for a
+# manifest still IN_PROGRESS (or PENDING): with role_arn the Hub stamps IN_PROGRESS at
+# import and settles it to COMPLETED or ERROR when the job ends. A manifest that stays
+# non-final costs 4 DescribeHubContent calls and 14 s of waiting. SKIPPED is final at
+# import when no ValidationRoleArn is sent, so it is never polled.
+VALIDATION_POLL_SECONDS = (2, 4, 8)
+# The longest JobStatus text echoed into a note, the log or the result. The status is
+# read from a document the Hub stores, so an over-long or non-string value is cut.
+_STATUS_ECHO_MAX = 64
+# The longest exception message copied into a note or the log. A Hub or botocore error can
+# carry a long body; the exception type and the first part of its message are enough.
+_ERROR_ECHO_MAX = 200
+# An ANSI escape: a control sequence (``ESC [ ... final byte``), or ``ESC`` and one character.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+# Line and tab breaks, which echoed text shows as one space, and every other control
+# character (C0, DEL, C1, zero-width marks, and the bidirectional marks U+061C, U+200E,
+# U+200F, U+202A-202E and the isolates U+2066-2069), which it drops.
+_ECHO_BREAKS = re.compile(r"[\t\n\v\f\r\x1c-\x1f\x85\u2028\u2029]")
+_ECHO_CONTROLS = re.compile(
+    r"[\x00-\x08\x0e-\x1b\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+)
+# ValidationManifest.JobStatus values, compared case-insensitively. The Hub writes
+# IN_PROGRESS, COMPLETED, ERROR and SKIPPED; the other names are the usual job-status
+# spellings. A value in none of these sets is reported with a note, never as clean.
+_VALIDATION_PENDING = frozenset({"PENDING", "IN_PROGRESS", "INPROGRESS"})
+_VALIDATION_SKIPPED = frozenset({"SKIPPED"})
+_VALIDATION_FAILED = frozenset({"ERROR", "FAILED", "FAILURE"})
+_VALIDATION_CLEAN = frozenset({"COMPLETED", "SUCCEEDED", "SUCCESS"})
+SKIPPED_NOTE = "validation skipped: no ValidationRoleArn"
+# The note when role_arn was sent but the readback has no JobStatus, so an opted-in
+# register never looks clean while its status is unknown.
+NO_STATUS_NOTE = (
+    "validation status not reported: no ValidationManifest JobStatus at readback; "
+    "re-check the DataSet's ValidationManifest later"
+)
+# Logged once by a register with no role_arn, after the readback, when the manifest is
+# SKIPPED or has no status; %s is the run's S3 prefix.
+NO_ROLE_ARN_WARNING = (
+    "No role_arn: the Hub does not validate a DataSet without a ValidationRoleArn. Pass "
+    "role_arn= a role in this account that trusts the validation service and can read %s "
+    "to validate."
+)
+
+
+def _manifest_from_reply(resp):
+    """The ``ValidationManifest`` in a DescribeHubContent reply, or ``None``.
+
+    The Hub keeps the manifest as a key of the ``HubContentDocument`` JSON string, where it
+    writes it at import and when the validation job settles. ``DescribeHubContentResponse``
+    has no ``ValidationManifest`` member, so boto3 would drop a top-level one. A reply with
+    no document, a document that is not a string or not valid JSON, or one that is not a
+    JSON object has no manifest.
+    """
+    doc = resp.get("HubContentDocument") if isinstance(resp, dict) else None
+    if not isinstance(doc, str):
+        return None
+    try:
+        doc = json.loads(doc)
+    except ValueError:
+        return None
+    return doc.get("ValidationManifest") if isinstance(doc, dict) else None
+
+
+def _capped_status(raw, limit=_STATUS_ECHO_MAX):
+    """``raw`` as clean text of at most ``limit`` characters, ending in ``...`` when cut.
+
+    A value that is not a string is its ``repr``. ANSI escape sequences are removed, each
+    line or tab break becomes a space, any other control character is dropped, and
+    surrounding whitespace is stripped, so the text can neither redraw a terminal nor
+    start a second log line. A value whose ``repr`` raises (or recurses) is named by its
+    type. The result is always an exact ``str``.
+    """
+    try:
+        # str.__str__ copies a str subclass to a plain str without calling its methods.
+        text = str.__str__(raw) if issubclass(type(raw), str) else str.__str__(repr(raw))
+    except Exception:  # noqa: BLE001 - a hostile __repr__ (also RecursionError) must not escape
+        text = type(raw).__name__
+    text = _ECHO_CONTROLS.sub("", _ECHO_BREAKS.sub(" ", _ANSI_ESCAPE.sub("", text))).strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _error_text(error):
+    """``Type: message`` for an exception, with the message capped at ``_ERROR_ECHO_MAX``.
+
+    The message comes from a service reply, so it is cleaned and cut as a status is. An
+    exception whose ``str()`` itself raises is named by its type alone.
+    """
+    try:
+        message = str(error)
+    except Exception:  # noqa: BLE001 - a hostile __str__ must not break the readback
+        message = ""
+    message = _capped_status(message, _ERROR_ECHO_MAX)
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
+
+
+def _checked_role(role_arn, extra_doc):
+    """Return ``(role_arn, effective_role)`` after checking the caller's role, or raise.
+
+    ``role_arn`` must be ``None`` or a non-empty string; so must a ``ValidationRoleArn`` in
+    ``extra_doc`` when ``role_arn`` is ``None``. Types are read with ``type()`` and strings
+    handled with ``str`` methods called on the value itself, so neither a ``__class__``
+    property, nor an overridden ``strip``, ``__str__`` or ``__getattribute__`` can change
+    what is checked or sent. A ``role_arn`` that is a ``str`` subclass is returned as an
+    exact, stripped ``str``. Any error from hostile input raises
+    :class:`DataPreparerOperatorError`, so the caller can check it before anything is
+    uploaded.
+    """
+    effective_role = role_arn
+    try:
+        if role_arn is not None and issubclass(type(role_arn), str):
+            role_arn = effective_role = str.__str__(str.strip(role_arn))
+        if effective_role is None and issubclass(type(extra_doc), dict):
+            effective_role = dict.get(extra_doc, "ValidationRoleArn")
+        valid = effective_role is None or (
+            issubclass(type(effective_role), str) and bool(str.strip(effective_role))
+        )
+    except Exception:  # noqa: BLE001 - hostile input (also RecursionError) must not escape
+        valid = False
+    if not valid:
+        raise DataPreparerOperatorError(
+            "role_arn must be None or a non-empty IAM role ARN string, got "
+            f"{_capped_status(effective_role)!r} (nothing was uploaded)"
+        )
+    return role_arn, effective_role
+
+
+def _read_validation_status(
+    sm,
+    hub,
+    content_name,
+    version,
+    sleep=time.sleep,
+    polls=VALIDATION_POLL_SECONDS,
+    role_sent=False,
+):
+    """Return the content's real ``ValidationManifest.JobStatus`` after import: ``(status, note)``.
+
+    The manifest is read from the ``HubContentDocument`` JSON of each DescribeHubContent
+    reply (:func:`_manifest_from_reply`). Keyed on the actual status the service wrote and
+    compared case-insensitively;
+    ``status`` is returned as the service spelled it.
+    ``SKIPPED`` is final at import and returns at once with a "validation skipped" note
+    (one ``DescribeHubContent`` call, no wait). A non-final status (``PENDING`` /
+    ``IN_PROGRESS``) is polled with the ``polls`` backoff, then returned with a "not
+    final yet" note: by default up to 14 s and 4 calls. ``ERROR`` / ``FAILED`` returns a
+    note naming the role cause; a status in no known set returns an "unrecognized"
+    note. No manifest (or no readable document), a manifest that is not a mapping, or no
+    ``JobStatus`` is unknown and not polled: ``(None, None)``, or
+    ``(None, NO_STATUS_NOTE)`` when ``role_sent``.
+    ``JobStatus`` is returned and echoed as a string of at most 64 characters (a longer
+    or non-string value is cut and reported as unrecognized), without ANSI escapes or
+    control characters. A failed read is noted as the exception type and the first 200
+    characters of its message.
+    ``version=None`` reads the latest version (``HubContentVersion`` is omitted).
+    ``role_sent`` says whether the document carried a ``ValidationRoleArn``; it changes
+    the wording of the notes, and gives an unknown status a note.
+    """
+    kwargs = {"HubName": hub, "HubContentType": "DataSet", "HubContentName": content_name}
+    if version is not None:
+        kwargs["HubContentVersion"] = version
+    raw = None
+    for i in range(len(polls) + 1):
+        try:
+            resp = sm.describe_hub_content(**kwargs)
+        except Exception as e:  # noqa: BLE001 - readback is advisory
+            return None, f"could not read the ValidationManifest ({_error_text(e)})"
+        manifest = _manifest_from_reply(resp)
+        raw = manifest.get("JobStatus") if isinstance(manifest, dict) else None
+        if raw is None:
+            # No manifest status in the document (not populated, or no readable
+            # document): report it as unknown without polling. With a role sent, say so,
+            # so an opted-in register never looks clean.
+            return None, (NO_STATUS_NOTE if role_sent else None)
+        raw = _capped_status(raw)  # a non-string or long value is never a known status
+        status = raw.strip().upper()
+        if status in _VALIDATION_PENDING and i < len(polls):
+            sleep(polls[i])
+            continue
+        return raw, _validation_note(raw, status, role_sent)
+    return raw, None
+
+
+def _validation_note(raw, status, role_sent=False):
+    """Return the note for a final readback of ``raw`` (``status`` is it upper-cased)."""
+    if status in _VALIDATION_SKIPPED:
+        if not role_sent:
+            return SKIPPED_NOTE
+        return (
+            f"validation skipped although ValidationRoleArn was sent (JobStatus {raw!r}); "
+            "the Hub also skips a hub with a customer managed key or a document with "
+            "no data location"
+        )
+    if status in _VALIDATION_PENDING:
+        return (
+            f"the ValidationManifest JobStatus is {raw!r} at readback (not final "
+            "yet); re-check the DataSet's ValidationManifest later"
+        )
+    if status in _VALIDATION_FAILED:
+        cause = (
+            "the job ran under role_arn (sent as ValidationRoleArn), which must trust the "
+            "validation service and be able to read the labels' S3 location"
+            if role_sent
+            else "no ValidationRoleArn was sent; pass role_arn (sent as ValidationRoleArn) "
+            "with a role in this account that trusts the validation service and can "
+            "read the labels' S3 location"
+        )
+        return (
+            f"the DataSet's ValidationManifest shows JobStatus {raw!r}: the data-quality "
+            f"validation job failed; {cause}. See the manifest's FailureReason; the "
+            "labeled data itself is unaffected"
+        )
+    if status not in _VALIDATION_CLEAN:
+        return (
+            f"unrecognized ValidationManifest JobStatus {raw!r}; check the DataSet's "
+            "ValidationManifest before relying on it"
+        )
+    return None
 
 
 def ai_registry_hub_name(account_id, region):
@@ -558,23 +773,6 @@ def _validate_hub_name(name):
         )
 
 
-def _warn_if_untrusted_caller(region):
-    """Log a note when the caller is the Admin role: its validation manifest will show an error."""
-    try:
-        arn = _sts_caller_arn(region)
-    except Exception:  # noqa: BLE001 - advisory only
-        return
-    if ":assumed-role/Admin/" in arn or ":role/Admin" in arn:
-        _log.warning(
-            "NOTE: registering as the Admin role. The service runs an automatic "
-            "data-quality validation job under your role after import; Admin "
-            "does not trust that service, so the content's ValidationManifest "
-            "will show JobStatus ERROR (harmless, but noisy). For a clean "
-            "manifest, run register with credentials for "
-            "AmazonSageMakerBedrockExecutionRole."
-        )
-
-
 def register_labeled_output(  # pylint: disable=too-many-locals,too-many-arguments,too-many-branches,too-many-statements
     *,
     labels_path,
@@ -589,6 +787,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     run_id=None,
     extra_doc=None,
     allow_append=False,
+    role_arn=None,
 ):
     """Upload labeled rows to a per-run S3 prefix and import them as ``<name>-labeled``.
 
@@ -627,19 +826,43 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         run_id: The run's id; a timestamp plus a random suffix when ``None``.
         extra_doc: Further HubContentDocument fields (v4 schema only).
         allow_append: Consent to add a version to an existing ``<name>-labeled``.
+        role_arn: An IAM role ARN (surrounding whitespace is removed) sent as the
+            HubContentDocument's ``ValidationRoleArn``
+            (as ``AIRDataSet`` sends ``validation_role_arn``), which opts the import in
+            to the Hub's data-quality validation under that role. It must be in the
+            caller's account, trust the validation service and be able to read the
+            labels' S3 location. register
+            sends ``DatasetFileFormat`` ``Custom``, which the Hub says it cannot validate
+            without a caller-provided validator, so the result of validation with
+            ``role_arn`` is untested. A hub owned by another account refuses any
+            ``ValidationRoleArn`` with a ValidationException, which becomes
+            ``hub_error``, as does a role in another account. ``None`` (the default),
+            with no ``ValidationRoleArn`` in ``extra_doc`` (or one that is ``None``), sends the document unchanged
+            and the Hub stamps the manifest ``SKIPPED``; one warning is logged after the
+            readback when the manifest is ``SKIPPED`` or has no status. The import itself always runs under the ambient
+            credentials, and no warning depends on the caller's role.
 
     Returns:
         ``{"labels_s3_uri", "report_s3_uri", "report_json_s3_uri", "report_html_s3_uri",
-        "run_id", "hub_registered"}`` plus, when registered, ``hub_name``, ``content_name``
-        and ``dataset_arn``; otherwise ``hub_error``.
+        "run_id", "hub_registered"}`` plus, when registered, ``hub_name``, ``content_name``,
+        ``dataset_arn``, ``validation_status`` (the content's real
+        ``ValidationManifest.JobStatus``) and, when not clean, ``validation_note``;
+        otherwise ``hub_error``. ``hub_registered`` stays true when the manifest shows
+        ``ERROR``, since the content is registered; ``validation_status`` and
+        ``validation_note`` are the signal. A ``SKIPPED`` manifest returns at once;
+        with ``role_arn`` the readback may wait up to 14 s while it is ``IN_PROGRESS``.
 
     Raises:
-        DataPreparerOperatorError: An invalid name, a missing override hub, a lineage
+        DataPreparerOperatorError: An invalid name, a ``role_arn`` that is neither
+            ``None`` nor a non-empty string (an empty ``ValidationRoleArn`` in
+            ``extra_doc`` is refused the same way), a missing override hub, a lineage
             mismatch, or an append without consent; nothing was uploaded.
     """
     provenance = provenance or {}
     run_id = run_id or time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
     content_name = _validate_content_name(name)
+    # The role sent as ValidationRoleArn: role_arn, else one the caller put in extra_doc.
+    role_arn, effective_role = _checked_role(role_arn, extra_doc)
     label_digest = _label_set_digest(label_set) if label_set else None
     source_arn = provenance.get("source_arn")
 
@@ -654,7 +877,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     except ValueError as e:
         raise DataPreparerOperatorError(f"{e} (nothing was uploaded)") from None
     except Exception as e:  # noqa: BLE001 - Hub is best-effort until after S3
-        precheck_error = f"{type(e).__name__}: {e}"
+        precheck_error = _error_text(e)
         sm = hub = None
 
     # 1) bytes first: per-run prefix so a re-register never overwrites a prior version
@@ -694,7 +917,6 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
             f"Re-run register once the Hub is reachable."
         )
     try:
-        _warn_if_untrusted_caller(region)
         bucket, key = _s3.split_s3_uri(labels_uri)
         document = {
             "DatasetFileFormat": DATASET_FILE_FORMAT,
@@ -705,6 +927,14 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         if report_uri:
             document["ValidationReportS3Uri"] = report_uri
         document.update(extra_doc or {})
+        # A ValidationRoleArn of None in extra_doc means no role, as role_arn=None does:
+        # send no null.
+        if document.get("ValidationRoleArn") is None:
+            document.pop("ValidationRoleArn", None)
+        # Emit ValidationRoleArn when supplied, as AIRDataSet does; absence signals
+        # opt-out to the Hub, which then stamps the manifest SKIPPED.
+        if role_arn is not None:
+            document["ValidationRoleArn"] = role_arn
         keywords = ["auto-labeled"]
         if label_digest:
             keywords.append(f"labels-sha256:{label_digest}")
@@ -725,7 +955,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         except Exception as e:  # noqa: BLE001
             return _skip_registration(
                 f"Hub content could not be re-verified before import "
-                f"({type(e).__name__}: {e}); registration skipped rather than "
+                f"({_error_text(e)}); registration skipped rather than "
                 f"append an unverified version. Re-run register; the labeled data "
                 f"is already in S3 and no data was lost."
             )
@@ -756,8 +986,37 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
                 "dataset_arn": arn,
             }
         )
+        # Read the real ValidationManifest status back, keyed on what the service wrote,
+        # so an ERROR manifest is reported rather than a success. Advisory: a readback
+        # failure does not undo a successful import.
+        try:
+            _, _, _, new_version, _ = parse_hub_content_arn(arn)
+        except DataPreparerOperatorError:
+            new_version = None
+        try:
+            validation_status, validation_note = _read_validation_status(
+                sm, hub, content_name, new_version, role_sent=effective_role is not None
+            )
+        except Exception as e:  # noqa: BLE001 - readback is advisory; the import succeeded
+            validation_status = None
+            validation_note = f"could not read the ValidationManifest ({_error_text(e)})"
+        result["validation_status"] = validation_status
+        if validation_note:
+            result["validation_note"] = validation_note
+        # One warning per register. Without role_arn, the role_arn lever is logged only
+        # for a SKIPPED manifest, or for a readback that found no status and has no note.
+        # A clean status (COMPLETED) logs nothing; any note (a failed readback, or an
+        # ERROR note that already names role_arn) is logged as it is, so the log never
+        # contradicts the manifest.
+        skipped = str(validation_status).strip().upper() in _VALIDATION_SKIPPED
+        no_status = validation_status is None and validation_note is None
+        if effective_role is None and (skipped or no_status):
+            _log.warning(NO_ROLE_ARN_WARNING, base + "/")
+        elif validation_note:
+            # The ARN (it carries the account id) is in result["dataset_arn"], not the log.
+            _log.warning("DataSet registered, but %s", validation_note)
     except Exception as e:  # noqa: BLE001 - degradation contract: Hub is best-effort
-        result["hub_error"] = f"{type(e).__name__}: {e}"
+        result["hub_error"] = _error_text(e)
         _log.warning(
             "labeled data is in S3 (%s) but Hub registration failed: %s",
             labels_uri,

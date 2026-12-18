@@ -46,7 +46,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from sagemaker.ai_registry.air_constants import (
     DATASET_HUB_CONTENT_TYPE,
@@ -189,7 +189,12 @@ class LabelingSummary(BaseModel):
             ``labeling.classification``.
         rows_labeled: Rows the job produced a label for.
         rows_accepted: Labeled rows that met the accept threshold.
-        rows_routed: Rows sent to the review DataSet instead of being accepted.
+        rows_routed: Rows not accepted, so routed for review. With
+            ``Routing.max_review_rows`` some of them are not in the review DataSet.
+        rows_routed_not_reviewed: Routed rows left out of the review DataSet by
+            ``Routing.max_review_rows``; ``None`` when the request set no cap.
+        max_review_rows: The request's ``Routing.max_review_rows``, echoed;
+            ``None`` when unset.
         rows_failed: Rows the job could not label.
         rows_missing: Rows left without a prediction.
         held_out_accuracy: Measured accuracy on the held-out evaluation rows.
@@ -204,6 +209,17 @@ class LabelingSummary(BaseModel):
         accept_threshold: The confidence cut-off a row had to clear to be accepted.
         held_out_rows: Evaluation rows the accuracy was measured on.
         rows_human_labeled: Rows whose final label came from a person.
+        rows_known_label: Of ``rows_human_labeled``, the rows sent as known labels (the
+            seed's dev and val rows): shipped with the person's label, never labeled by the
+            model (no model call, no ``_model_output``) and never scored. ``rows_labeled``
+            counts them too.
+        coverage: ``rows_accepted`` over the corpus rows no person labeled (the round
+            summary's ``coverage``): the job's ``Coverage`` when it wrote it, else computed
+            from the counts, so an older job that writes no ``Coverage`` has one too;
+            ``None`` when there are none, the job did not route, or the counts disagree.
+        coverage_denominator: The corpus rows no person labeled, rows whose labeling call
+            failed included (``RowsLabeled + RowsMissing - RowsHumanLabeled``), taken or
+            computed the same way; ``None`` when the counts are absent or disagree.
         spot_check_rows: Accepted rows drawn for a human spot-check.
         juror_model_ids: The models that voted on each label.
         spec_sha256: Digest of the labeling spec the rows were labeled with.
@@ -235,6 +251,8 @@ class LabelingSummary(BaseModel):
     rows_labeled: Optional[int] = None
     rows_accepted: Optional[int] = None
     rows_routed: Optional[int] = None
+    rows_routed_not_reviewed: Optional[int] = None
+    max_review_rows: Optional[int] = None
     rows_failed: Optional[int] = None
     rows_missing: Optional[int] = None
 
@@ -248,6 +266,9 @@ class LabelingSummary(BaseModel):
 
     held_out_rows: Optional[int] = None
     rows_human_labeled: Optional[int] = None
+    rows_known_label: Optional[int] = None
+    coverage: Optional[float] = None
+    coverage_denominator: Optional[int] = None
     spot_check_rows: Optional[int] = None
     juror_model_ids: List[str] = []
     spec_sha256: Optional[str] = None
@@ -257,6 +278,27 @@ class LabelingSummary(BaseModel):
     review_dataset_arn: Optional[str] = None
     warnings: List[str] = []
     artifacts: Dict[str, Optional[str]] = {}
+
+    @model_validator(mode="after")
+    def _coverage_from_counts(self) -> "LabelingSummary":
+        """Set ``coverage`` and ``coverage_denominator``: the job's pair when it wrote one, else the counts'."""
+        # Imported here: the operators package imports much of the primitive.
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators._fields import (
+            coverage_of,
+        )
+
+        counts = {
+            "RowsLabeled": self.rows_labeled,
+            "RowsAccepted": self.rows_accepted,
+            "RowsMissing": self.rows_missing,
+            "RowsHumanLabeled": self.rows_human_labeled,
+        }
+        # The job's own pair only when the document carried both keys.
+        if {"coverage", "coverage_denominator"} <= self.model_fields_set:
+            counts["Coverage"] = self.coverage
+            counts["CoverageDenominator"] = self.coverage_denominator
+        self.coverage, self.coverage_denominator = coverage_of(counts)
+        return self
 
     @classmethod
     def from_dataset(

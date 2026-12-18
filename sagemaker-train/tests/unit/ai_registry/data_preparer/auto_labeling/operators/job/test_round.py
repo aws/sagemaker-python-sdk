@@ -14,14 +14,23 @@
 
 from __future__ import absolute_import
 
+import decimal
+import importlib
 import json
 import os
+import random
 import re
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
+from sagemaker.ai_registry.data_preparer.auto_labeling import shapes as S
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import client as J
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import register
@@ -746,6 +755,186 @@ def test_the_row_estimate_warns_over_the_cap_and_near_it(proj, monkeypatch):
     assert not [w for w in plan.warnings if "rows by size" in w and "--eval has" not in w]
 
 
+# ---- can the gold certify the target ------------------------------------------------------------
+
+
+def _gold_file(proj, n):
+    return _jsonl(
+        os.path.join(proj.root, "gold", f"gold_{n}.jsonl"),
+        [
+            {"id": f"g{i}", "text": f"gold row {i}", "gt_label": "a" if i % 2 else "b"}
+            for i in range(n)
+        ],
+    )
+
+
+def _gold_size_notes(plan):
+    return [w for w in plan.warnings if "gold rows" in w and w.startswith("WARNING:")]
+
+
+def test_certify_rows_matches_the_job():
+    # The all-right minimums are the container's spot_check_size.
+    assert {t: R.certify_rows(t) for t in (0.85, 0.90, 0.95, 0.96, 0.97, 0.98, 0.99)} == {
+        0.85: 19,
+        0.90: 29,
+        0.95: 59,
+        0.96: 74,
+        0.97: 99,
+        0.98: 149,
+        0.99: 299,
+    }
+    job = importlib.import_module("sagemaker.ai_registry.data_preparer.auto_labeling.operators.job")
+    assert "certify_rows" in job.__all__ and job.certify_rows is R.certify_rows
+
+
+def _reference_certify_rows(target, alpha=0.05):
+    """The smallest n whose all-right one-sided Clopper-Pearson bound reaches ``target``."""
+    n = 1
+    while alpha ** (1.0 / n) < target:
+        n += 1
+    return n
+
+
+def test_certify_rows_matches_clopper_pearson_on_every_target():
+    targets = [i / 10000 for i in range(8500, 9901)]  # 0.85 to 0.99 in steps of 0.0001
+    assert len(targets) == 1401
+    mismatches = [
+        (t, R.certify_rows(t), _reference_certify_rows(t))
+        for t in targets
+        if R.certify_rows(t) != _reference_certify_rows(t)
+    ]
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    "target, alpha",
+    [
+        (0.0, 0.05),
+        (1.0, 0.05),
+        (-0.1, 0.05),
+        (1.5, 0.05),
+        (float("nan"), 0.05),
+        (float("inf"), 0.05),
+        (True, 0.05),
+        (False, 0.05),
+        ("0.9", 0.05),
+        (None, 0.05),
+        (0.95, 0.0),
+        (0.95, 1.0),
+        (0.95, 1.5),
+        (0.95, float("nan")),
+        (0.95, True),
+        (0.95, "0.05"),
+    ],
+)
+def test_certify_rows_refuses_out_of_range(target, alpha):
+    with pytest.raises(ValueError, match="must be a number between 0 and 1"):
+        R.certify_rows(target, alpha)
+
+
+def test_gold_too_small_for_the_target_warns_before_upload(proj):
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 58), target=0.95))
+    assert _gold_size_notes(plan) == [
+        "WARNING: 58 gold rows can't certify target 0.95 even if every row is right (it "
+        "needs 59); the job would certify nothing and route every row to review. Add test "
+        "rows, lower TARGET, or omit TARGET to route on the 0.85 bar with no promise."
+    ]
+    # 59 can certify when every row is right: only the wide-bound note is left.
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 59), target=0.95))
+    assert _gold_size_notes(plan) == [
+        "WARNING: a target of 0.95 with 59 gold rows (under 100) gives a wide bound."
+    ]
+
+
+def test_under_fifty_is_the_floor_at_a_low_target(proj):
+    # At 0.90 the bound needs 29, but under 50 the job certifies nothing either way, so 28
+    # and 29 get the same under-50 warning and neither names 29.
+    under_50 = (
+        "WARNING: {} gold rows; under 50 the job certifies nothing (NotCertified, "
+        "insufficient_eval_rows) and routes every row to review. Add test rows, or omit "
+        "TARGET to route on the 0.85 bar with no promise."
+    )
+    for n in (28, 29, 49):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=0.9))
+        assert _gold_size_notes(plan) == [under_50.format(n)]
+    plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, 50), target=0.9))
+    assert _gold_size_notes(plan) == []
+
+
+def test_under_fifty_at_a_high_target_keeps_the_reason(proj):
+    # Under 50 the job reports insufficient_eval_rows whatever the target, so the under-50
+    # reason stays first; at 0.95 it adds the rows the bound needs and the wide-bound note.
+    for n in (6, 40):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=0.95))
+        assert _gold_size_notes(plan) == [
+            f"WARNING: {n} gold rows; under 50 the job certifies nothing (NotCertified, "
+            "insufficient_eval_rows) and routes every row to review. Add test rows, or omit "
+            "TARGET to route on the 0.85 bar with no promise. Target 0.95 needs 59 gold rows "
+            "even if every row is right.",
+            f"WARNING: a target of 0.95 with {n} gold rows (under 100) gives a wide bound.",
+        ]
+
+
+def _within(seconds, fn):
+    """Run ``fn`` in a thread; fail if it is still running after ``seconds``."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except Exception as err:  # pylint: disable=broad-except
+            box["error"] = err
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), f"still running after {seconds}s"
+    return box
+
+
+_RANGE = "; a lower target means labels with no accuracy promise (send no --target)"
+
+
+@pytest.mark.parametrize(
+    "target, refusal",
+    [
+        (1.0, "Scoring.Target must be between 0.85 and 0.99, got 1.0" + _RANGE),
+        (1.5, "Scoring.Target must be between 0.85 and 0.99, got 1.5" + _RANGE),
+        (True, "Scoring.Target must be a number"),
+        ("0.9", "Scoring.Target must be a number"),
+    ],
+)
+@pytest.mark.parametrize("n", [6, 60])
+def test_out_of_range_target_is_refused_not_hung(proj, n, target, refusal):
+    # The gold-size check skips a target the request check refuses, so the round ends with
+    # that refusal (before any upload) instead of searching forever for rows that certify 1.0.
+    assert _within(5, lambda: R._gold_size_warnings(n, target)) == {"value": []}
+    gold = _gold_file(proj, n)
+    box = _within(30, lambda: R.prepare_round(**proj.corpus_kw(eval_data=gold, target=target)))
+    assert isinstance(box.get("error"), R.RoundRefused)
+    assert str(box["error"]) == f"labeling request refused before anything was uploaded: {refusal}"
+
+
+def test_no_target_no_gold_size_warning(proj):
+    # With no target the job routes on the 0.85 bar and promises nothing.
+    for n in (10, 58):
+        plan = R.prepare_round(**proj.corpus_kw(eval_data=_gold_file(proj, n), target=None))
+        assert _gold_size_notes(plan) == []
+        assert not any("certif" in w for w in plan.warnings if w.startswith("WARNING:"))
+
+
+def test_remote_gold_keeps_its_note(proj):
+    plan = R.prepare_round(**proj.corpus_kw(eval_data="s3://b/gold.jsonl", target=0.95))
+    assert _gold_size_notes(plan) == []
+    assert (
+        "NOTE: --eval is an s3:// object, so the gold is not checked here (demos among the "
+        "gold rows, fewer than 50 gold rows, rows with no text field or no id, labels "
+        "outside the label set). The gold is seed-sized: to check it, download it with the "
+        "hub_ops resolve action (REF = <it>, OUT = <proj>/work/gold.jsonl, DOWNLOAD = True) "
+        "and pass that file."
+    ) in plan.warnings
+
+
 # ---- the options -------------------------------------------------------------------------------
 
 
@@ -931,6 +1120,30 @@ def test_submit_other_errors_propagate(proj, monkeypatch):
         R.submit_round(plan)
 
 
+@pytest.mark.parametrize(
+    "reason,expect",
+    [
+        ("Labeling input error: no Label Set", r"own report gives the reason: Labeling input"),
+        (None, r"Read the job's CloudWatch log for the container's message"),
+    ],
+)
+def test_generic_failed_job_reads_the_report(proj, monkeypatch, reason, expect):
+    _Fake(job_status="Failed").install(monkeypatch)
+    generic = "ClientError: The job failed due to invalid input or configuration."
+    plan = R.prepare_round(**proj.dev_kw())
+    real = J.submit_labeling_job
+    monkeypatch.setattr(
+        J, "submit_labeling_job", lambda doc, **kw: dict(real(doc, **kw), failure_reason=generic)
+    )
+    seen = []
+    monkeypatch.setattr(
+        J, "container_error_message", lambda uri, region, name=None: seen.append(uri) or reason
+    )
+    with pytest.raises(DataPreparerOperatorError, match=expect):
+        R.submit_round(plan, **_shim(plan))
+    assert len(seen) == 1
+
+
 def test_failed_job_and_oversized_spec(proj, monkeypatch):
     _Fake(job_status="Failed").install(monkeypatch)
     plan = R.prepare_round(**proj.dev_kw())
@@ -1005,6 +1218,181 @@ def test_job_summary_warnings(proj, monkeypatch):
     assert s["confidence_method"] == "stated" and s["stated_confidence_missing_rate"] == 0.5
 
 
+def test_juror_failed_rows_reach_the_summary_and_the_job_card(proj, monkeypatch):
+    # [Jury missing votes] the job's RowsJurorFailed / RowsJurorFailedShare were read from
+    # a fixed key list that did not name them, so they were dropped.
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "RowsJurorFailed": 3,
+        "RowsJurorFailedShare": 0.3,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A],
+    }
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    s = R.round_summary(outs)
+    assert (s["rows_juror_failed"], s["rows_juror_failed_share"]) == (3, 0.3)
+    (card,) = outs.record.jobs
+    assert (card["rows_juror_failed"], card["rows_juror_failed_share"]) == (3, 0.3)
+    assert outs.record.artifact["job_summary"]["RowsJurorFailed"] == 3
+
+
+def test_juror_failed_rows_are_none_without_a_vote(proj, monkeypatch):
+    fake = _Fake().install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    assert R.round_summary(outs).get("rows_juror_failed") is None
+    assert outs.record.jobs[0]["rows_juror_failed"] is None
+
+
+@pytest.mark.parametrize(
+    "count,share",
+    # (0, None): the count is an int but no corpus row was labeled, so the share is None.
+    # One JurorModelIds entry with an int count: a single-model resample run reports it.
+    [(0, 0.0), (0, None), (416, 0.32), (None, None), (1, 1e-06)],
+)
+def test_juror_failed_values_pass_through_unchanged(proj, monkeypatch, count, share):
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A],
+        "RowsJurorFailed": count,
+        "RowsJurorFailedShare": share,
+    }
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    s = R.round_summary(outs)
+    card = outs.record.jobs[0]
+    assert (s["rows_juror_failed"], s["rows_juror_failed_share"]) == (count, share)
+    assert (card["rows_juror_failed"], card["rows_juror_failed_share"]) == (count, share)
+    assert type(card["rows_juror_failed"]) is type(count)
+
+
+def test_juror_failed_keys_absent_on_an_older_job(proj, monkeypatch):
+    summary = {"Status": "Certified", "RowsLabeled": 10, "Warnings": [], "JurorModelIds": [MODEL_A]}
+    fake = _Fake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.dev_kw(), fake)
+    assert "RowsJurorFailed" not in outs.record.artifact["job_summary"]
+    assert outs.record.jobs[0]["rows_juror_failed"] is None
+
+
+class _LostBallotFake(_Fake):
+    """The corpus run's review side file, with no usable ballot from MODEL_C on any row."""
+
+    def read(self, **kw):
+        res = super().read(**kw)
+        ballots = [
+            {"model": MODEL_A, "label": "a"},
+            {"model": MODEL_B, "label": "a"},
+            {"model": MODEL_C, "label": None},
+        ]
+        rows = [
+            {
+                "id": f"c{i}",
+                "pred_field": "label",
+                "model_output": {"label": "a", "ballots": ballots},
+            }
+            for i in range(4)
+        ]
+        Path(res["files"]["ReviewModelOutput"]).write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
+        return res
+
+
+_LOST_BALLOT_WARNING = (
+    "4 of 10 rows (40.0%) are missing a juror's ballot (openai.gpt-oss-120b-1:0 on 4); with "
+    "one ballot missing, a 3-juror row's agreement is at most 0.6667, under the 0.75 agreement "
+    "floor, so these rows cannot be auto-accepted and are routed to review. 4 of the 4 lost "
+    "ballots are throttle or capacity errors (ThrottlingException): rerun the job when the "
+    "model has more quota, or give it more"
+)
+
+
+def _degraded_round(proj, monkeypatch, **extra):
+    summary = {
+        "Status": "Certified",
+        "RowsLabeled": 10,
+        "RowsAccepted": 6,
+        "RowsRouted": 4,
+        "Warnings": [],
+        "JurorModelIds": [MODEL_A, MODEL_B, MODEL_C],
+    }
+    summary.update(extra)
+    fake = _LostBallotFake(summary=summary).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(), fake)
+    (degraded,) = [w for w in outs.warnings if "JURY DEGRADED" in w]
+    assert degraded.startswith(
+        f"WARNING: JURY DEGRADED: juror {MODEL_C} cast no usable ballot on 4/4 review rows (100%)"
+    )
+    return degraded, outs
+
+
+def test_jury_degraded_keeps_the_old_reason_on_a_job_without_rows_juror_failed(proj, monkeypatch):
+    # An older job does not count lost ballots, so the SDK cannot point at a cause.
+    degraded, _ = _degraded_round(proj, monkeypatch)
+    assert degraded.endswith(
+        "The job does not say why a reply was dropped; a model refusal is the usual cause. "
+        "Consider another juror."
+    )
+
+
+def test_jury_degraded_points_to_the_jobs_lost_ballot_warning(proj, monkeypatch):
+    # The job now counts lost ballots (RowsJurorFailed) and warns with their causes, so
+    # the SDK must not say the job gives no reason or guess a refusal.
+    degraded, outs = _degraded_round(
+        proj,
+        monkeypatch,
+        RowsJurorFailed=4,
+        RowsJurorFailedShare=0.4,
+        Warnings=[_LOST_BALLOT_WARNING],
+    )
+    assert "does not say why" not in degraded and "refusal" not in degraded
+    assert "Consider another juror" not in degraded
+    assert degraded.endswith(
+        "The job's own warning on lost ballots (WARNING (job), below) counts them by cause "
+        "(throttle or capacity, access or validation, no span in the input, other) and says "
+        "what to do for each."
+    )
+    assert outs.warnings[-1] == f"WARNING (job): {_LOST_BALLOT_WARNING}"
+    assert outs.warnings.index(degraded) < len(outs.warnings) - 1
+
+
+@pytest.mark.parametrize(
+    "count, share, ending",
+    [
+        # The job counts a reply with no usable answer as a lost ballot too, so 0 means it
+        # saw every ballot: the SDK must say the two disagree, not that the job counts 0.
+        (
+            0,
+            0.0,
+            "The job counts no row with a lost ballot (rows_juror_failed is 0), so the job and "
+            "this check disagree on the ballots, for example a juror's ballots under a model id "
+            "other than the one in juror_model_ids; the job log has each juror's replies.",
+        ),
+        (
+            3,
+            0.005,
+            "The job counts 3 rows with a lost ballot (rows_juror_failed) and its warnings "
+            "name no cause; the job log has each lost ballot's error.",
+        ),
+    ],
+    ids=["0", "3"],
+)
+def test_jury_degraded_names_rows_juror_failed_when_the_job_did_not_warn(
+    proj, monkeypatch, count, share, ending
+):
+    # A job that counts lost ballots but stayed under its warning share (1%): no cause
+    # list to point at, and still no claim that the job gives no reason.
+    degraded, _ = _degraded_round(
+        proj, monkeypatch, RowsJurorFailed=count, RowsJurorFailedShare=share
+    )
+    assert "does not say why" not in degraded and "refusal" not in degraded
+    assert "0 rows with a lost ballot" not in degraded
+    assert degraded.endswith(ending)
+
+
 def test_round_summary_places_the_run_log_entry():
     outs = R.RoundOutputs(summary={"stage": "corpus", "unrefined_spec": True, "deliverable": "d"})
     assert list(R.round_summary(outs, "e1", "E")) == [
@@ -1019,3 +1407,798 @@ def test_round_summary_places_the_run_log_entry():
         "run_log_entry",
     ]
     assert R.round_summary(R.RoundOutputs(summary={"stage": "dev"})) == {"stage": "dev"}
+
+
+class TestRouteRefinementDevFloor:
+    """[small dev] route_refinement holds back a refine when the dev evidence is too thin."""
+
+    def _route(self, **kw):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        base = dict(
+            val_accuracy=0.70,
+            breakdown={"a": 0.9, "b": 0.5},
+            confusion_pairs=[("a", "b", 3)],
+            val_counts={"a": 50, "b": 50},
+            gate=0.85,
+            previous_val_accuracy=None,
+            iteration=0,
+        )
+        base.update(kw)
+        return rnd.route_refinement(**base)
+
+    def test_refines_with_enough_dev_rows_or_no_dev_counts(self):
+        assert self._route()[0] == "refine"
+        assert self._route(dev_counts={"a": 20, "b": 20})[0] == "refine"
+
+    def test_surfaces_when_confused_dev_rows_below_floor(self):
+        decision, reason = self._route(dev_counts={"a": 2, "b": 2})
+        assert decision == "surface" and "dev rows in the confused classes" in reason
+
+    def test_default_none_matches_no_keyword(self):
+        assert self._route() == self._route(dev_counts=None)
+
+    def test_int_class_keys_match_str_confusion_pairs(self):
+        decision, _ = self._route(
+            breakdown={"0": 0.9, "1": 0.5},
+            confusion_pairs=[("0", "1", 3)],
+            val_counts={0: 50, 1: 50},
+            dev_counts={0: 20, 1: 20},
+        )
+        assert decision == "refine"
+
+    def test_empty_dev_counts_is_zero_dev_rows(self):
+        # Like route_refinement's val_counts, an empty dev_counts means 0 rows.
+        decision, reason = self._route(dev_counts={})
+        assert decision == "surface" and "only 0 dev rows" in reason
+
+    def test_small_val_confused_rows_still_surface(self):
+        # The refactored tail keeps the val confused-rows check after the dev one. With
+        # every class at the val floor, it is reached when the confused classes hold no
+        # val rows: here c is below the gate in the breakdown but not in val_counts.
+        decision, reason = self._route(
+            breakdown={"a": 0.9, "b": 0.9, "c": 0.5},
+            confusion_pairs=[],
+            val_counts={"a": 50, "b": 50},
+            dev_counts={"a": 20, "b": 20, "c": 20},
+        )
+        assert (decision, reason) == (
+            "surface",
+            "c below gate but only 0 val rows in the confused classes (< 5): too little "
+            "signal; label more rows or merge classes",
+        )
+
+    def test_a_thin_confused_val_class_surfaces_after_the_dev_check(self):
+        # b is below the gate with 2 val rows. With enough dev rows the val check names
+        # it; with too few dev rows too, the dev check comes first and its reason wins.
+        kw = dict(
+            breakdown={"a": 0.9, "b": 0.5, "c": 0.9},
+            confusion_pairs=[],
+            val_counts={"a": 50, "b": 2, "c": 50},
+        )
+        assert self._route(**kw, dev_counts={"a": 20, "b": 20, "c": 20}) == (
+            "surface",
+            "b below gate but only 2 val rows in the confused classes (< 5): too little "
+            "signal; label more rows or merge classes",
+        )
+        decision, reason = self._route(**kw, dev_counts={"a": 20, "b": 2, "c": 20})
+        assert decision == "surface" and "only 2 dev rows in the confused classes" in reason
+
+
+class TestRefinementRoundsDevFloor:
+    """[small dev] RefinementRounds passes the dev split's rows per class to route_refinement."""
+
+    # Val is large and a is below the gate, confused with b: with no dev check this refines.
+    VAL = dict(accuracy=0.70, breakdown={"a": 0.9, "b": 0.5}, confusion_pairs=[("a", "b", 3)])
+
+    def _first_round(self, tmp_path, monkeypatch, dev_rows, val_rows=None):
+        from types import SimpleNamespace
+
+        root = tmp_path / "proj"
+        (root / "splits").mkdir(parents=True)
+        (root / "labeling_spec.md").write_text(SPEC)
+        val = [{"id": f"v{i}", "gt_label": "a" if i % 2 else "b"} for i in range(100)]
+        _jsonl(root / "splits" / "val.jsonl", val + list(val_rows or []))
+        if dev_rows is not None:
+            _jsonl(root / "splits" / "dev.jsonl", dev_rows)
+
+        def fake_round(project_dir, data, *, stage, spec, iteration, **kw):
+            scores = self.VAL if stage == "val" else dict(accuracy=0.7)
+            return R.RoundResult(
+                stage=stage,
+                iteration=iteration,
+                spec=spec,
+                out=os.path.join(project_dir, "work", f"{stage}_pred.jsonl"),
+                run_id=f"{stage}-run",
+                **scores,
+            )
+
+        monkeypatch.setattr(R, "run_labeling_round", fake_round)
+        data = SimpleNamespace(task="classification", label_field="gt_label")
+        rounds = R.RefinementRounds(
+            str(root),
+            data,
+            spec=str(root / "labeling_spec.md"),
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            gate=0.85,
+        )
+        return rounds.run_round()
+
+    @staticmethod
+    def _dev(n_a, n_b):
+        return [{"id": f"da{i}", "gt_label": "a"} for i in range(n_a)] + [
+            {"id": f"db{i}", "gt_label": "b"} for i in range(n_b)
+        ]
+
+    def test_holds_a_refine_at_surface_with_too_few_confused_dev_rows(self, tmp_path, monkeypatch):
+        # a and b hold 4 dev rows between them, under CONFUSED_VAL_ROWS_TO_REFINE (5).
+        assert R.CONFUSED_VAL_ROWS_TO_REFINE == 5
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(2, 2))
+        assert findings.decision == "surface"
+        assert "only 4 dev rows in the confused classes" in findings.decision_reason
+
+    def test_refines_with_enough_dev_rows(self, tmp_path, monkeypatch):
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(20, 20))
+        assert findings.decision == "refine"
+        assert findings.decision_reason == "b below gate; 100 val rows in the confused classes"
+
+    def test_an_empty_dev_split_is_zero_dev_rows(self, tmp_path, monkeypatch):
+        findings = self._first_round(tmp_path, monkeypatch, [])
+        assert findings.decision == "surface"
+        assert "only 0 dev rows" in findings.decision_reason
+
+    def test_a_missing_dev_file_keeps_the_val_only_routing(self, tmp_path, monkeypatch):
+        # No splits/dev.jsonl: dev_counts is None, so the routing is the val-only one.
+        findings = self._first_round(tmp_path, monkeypatch, None)
+        assert findings.decision == "refine"
+
+    def test_holds_a_refine_when_one_confused_class_is_short_on_dev(self, tmp_path, monkeypatch):
+        # 23 dev rows in the confused classes pass the sum floor, but a has 3, under
+        # MIN_ROWS_PER_CONFUSED_CLASS (5): the per-class floor reaches RefinementRounds.
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(3, 20))
+        assert findings.decision == "surface"
+        assert findings.decision_reason == (
+            "b below gate but only 3 dev rows for a (< 5 per confused class): too little dev "
+            "evidence to refine from; label more dev rows or merge classes"
+        )
+        findings = self._first_round(tmp_path / "at_floor", monkeypatch, self._dev(5, 20))
+        assert findings.decision == "refine"
+        assert R.MIN_ROWS_PER_CONFUSED_CLASS == 5
+
+    def test_a_thin_val_class_outside_the_refinement_still_refines(self, tmp_path, monkeypatch):
+        # c takes no part in the a/b refinement, so its 3 val rows do not block it: the
+        # per-class val floor covers the confused classes only, and select ranks on the
+        # average floor, which 103 rows for 3 classes pass.
+        thin = [{"id": f"vc{i}", "gt_label": "c"} for i in range(3)]
+        findings = self._first_round(tmp_path, monkeypatch, self._dev(20, 20), thin)
+        assert findings.decision == "refine"
+        assert findings.decision_reason == "b below gate; 100 val rows in the confused classes"
+
+    def test_val_and_dev_rows_with_no_gold_are_not_a_class(self, tmp_path, monkeypatch):
+        # A row with the gold field missing or null counts toward no class, so neither
+        # split gains a class None.
+        seen = {}
+        route = R.route_refinement
+
+        def spy(*args, **kw):
+            seen["val"], seen["dev"] = args[3], kw.get("dev_counts")
+            return route(*args, **kw)
+
+        monkeypatch.setattr(R, "route_refinement", spy)
+        no_gold = [{"id": "vn0", "gt_label": None}, {"id": "vn1"}]
+        dev = self._dev(20, 20) + [{"id": "dn0", "gt_label": None}, {"id": "dn1"}]
+        findings = self._first_round(tmp_path, monkeypatch, dev, no_gold)
+        assert seen == {"val": {"a": 50, "b": 50}, "dev": {"a": 20, "b": 20}}
+        assert findings.decision == "refine"
+
+
+class TestRouteRefinementPerClassDevFloor:
+    """[small dev] each confused class needs MIN_ROWS_PER_CONFUSED_CLASS dev rows to refine."""
+
+    # The one-row class: a has 1 dev row, b and c 20 each; a is below the gate and confused
+    # with b, so the confused classes hold 21 dev rows between them and the sum floor
+    # passes. a has 5 val rows, the val floor, so the val checks pass and the dev floor
+    # decides.
+    ONE_ROW = dict(
+        val_accuracy=0.5,
+        breakdown={"a": 0.4, "b": 0.9, "c": 0.9},
+        confusion_pairs=[{"gt": "a", "pred": "b", "n": 1}],
+        val_counts={"a": 5, "b": 20, "c": 20},
+        gate=0.85,
+        previous_val_accuracy=None,
+        iteration=0,
+    )
+
+    def _route(self, **kw):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        return rnd.route_refinement(**{**self.ONE_ROW, **kw})
+
+    def test_floor_value(self):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.MIN_ROWS_PER_CONFUSED_CLASS == rnd.VAL_ROWS_PER_CLASS_FLOOR == 5
+
+    def test_one_row_class_is_not_refined(self):
+        decision, reason = self._route(dev_counts={"a": 1, "b": 20, "c": 20})
+        assert decision == "surface"
+        assert reason == (
+            "a below gate but only 1 dev row for a (< 5 per confused class): too little dev "
+            "evidence to refine from; label more dev rows or merge classes"
+        )
+
+    def test_exactly_the_floor_refines(self):
+        assert self._route(dev_counts={"a": 5, "b": 20, "c": 20}) == (
+            "refine",
+            "a below gate; 25 val rows in the confused classes",
+        )
+        decision, reason = self._route(dev_counts={"a": 4, "b": 20, "c": 20})
+        assert decision == "surface" and "only 4 dev rows for a" in reason
+
+    def test_classification_names_every_short_class_fewest_first(self):
+        decision, reason = self._route(
+            breakdown={"a": 0.4, "b": 0.5, "c": 0.9},
+            confusion_pairs=[{"gt": "a", "pred": "b", "n": 1}, {"gt": "b", "pred": "c", "n": 2}],
+            dev_counts={"a": 3, "b": 2, "c": 20},
+        )
+        assert decision == "surface"
+        assert "only 2 dev rows for b, 3 dev rows for a (< 5 per confused class)" in reason
+
+    def test_ordinal_int_scores(self):
+        # Ordinal counts are keyed by int scores; the job's pairs and breakdown may carry
+        # either form, and both name the same class.
+        ordinal = dict(
+            val_accuracy=0.7,
+            breakdown={"1": 0.9, "2": 0.5, "3": 0.9},
+            confusion_pairs=[{"gt": 2, "pred": 3, "n": 2}],
+            val_counts={1: 20, 2: 20, 3: 20},
+        )
+        decision, reason = self._route(**ordinal, dev_counts={1: 20, 2: 4, 3: 20})
+        assert decision == "surface" and "only 4 dev rows for 2 (< 5 per confused class)" in reason
+        assert self._route(**ordinal, dev_counts={1: 20, 2: 5, 3: 20})[0] == "refine"
+
+    def test_a_class_only_in_val_has_zero_dev_rows(self):
+        decision, reason = self._route(dev_counts={"b": 20, "c": 20})
+        assert decision == "surface" and "only 0 dev rows for a" in reason
+
+    def test_a_prediction_outside_the_label_set_is_not_checked(self):
+        decision, _ = self._route(
+            confusion_pairs=[{"gt": "a", "pred": "unknown", "n": 1}],
+            val_counts={"a": 20, "b": 20, "c": 20},
+            dev_counts={"a": 20, "b": 20, "c": 20},
+        )
+        assert decision == "refine"
+
+    def test_unconfused_small_class_does_not_block(self):
+        decision, _ = self._route(
+            breakdown={"a": 0.4, "b": 0.9, "c": 0.9},
+            val_counts={"a": 20, "b": 20, "c": 20},
+            dev_counts={"a": 20, "b": 20, "c": 1},
+        )
+        assert decision == "refine"
+
+    # route_refinement's output before the per-class floors, for inputs where every
+    # class has at least VAL_ROWS_PER_CLASS_FLOOR val rows (or the average check fires):
+    # the default (dev_counts=None) must still decide byte for byte the same way.
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (
+                (0.7, {"a": 0.9, "b": 0.9, "c": 0.5}, [], {"a": 50, "b": 50}, 0.85, None, 0),
+                (
+                    "surface",
+                    "c below gate but only 0 val rows in the confused classes (< 5): "
+                    "too little signal; label more rows or merge classes",
+                ),
+            ),
+            (
+                (0.9, {"a": 0.9, "b": 0.9}, [], {"a": 10, "b": 10}, 0.85, None, 0),
+                ("accept", "val 0.900 >= gate 0.85 and no class below it"),
+            ),
+            (
+                (0.7, {"a": 0.9}, [], {"a": 2, "b": 2}, 0.85, None, 0),
+                (
+                    "surface",
+                    "val has 4 rows for 2 classes (< 5 per class): too noisy to rank "
+                    "specs; ship the initial spec, or label more val rows",
+                ),
+            ),
+            (
+                (0.7, {"a": 0.5}, [], {"a": 30, "b": 30}, 0.85, 0.75, 2),
+                ("stop", "val did not improve (0.750 -> 0.700); ship the best-seen spec"),
+            ),
+        ],
+    )
+    def test_no_dev_counts_is_byte_identical_to_before(self, args, expected):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.route_refinement(*args) == expected
+        assert rnd.route_refinement(*args, dev_counts=None) == expected
+
+    # Inputs where one class has fewer than 5 val rows, with the parent commit's output:
+    # ("refine", "a below gate; 21 val rows in the confused classes"), ("refine",
+    # "2 below gate; 24 val rows in the confused classes"), ("surface", "b below gate
+    # but only 2 val rows in the confused classes (< 5): too little signal; ...") and
+    # ("refine", "b below gate; 60 val rows in the confused classes"). With or without
+    # dev_counts, the first two (a confused class under the val floor) now surface at the
+    # per-class val floor, the third keeps the confused-rows reason, and the fourth (the
+    # thin class c is not confused) still refines.
+    @pytest.mark.parametrize(
+        "args,expected",
+        [
+            (
+                (
+                    0.5,
+                    {"a": 0.4, "b": 0.9, "c": 0.9},
+                    [{"gt": "a", "pred": "b", "n": 1}],
+                    {"a": 1, "b": 20, "c": 20},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "a below gate but only 1 val row for a (< 5 per confused class): too "
+                    "little val evidence to refine from; label more val rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"1": 0.9, "2": 0.5, "3": 0.9},
+                    [{"gt": 2, "pred": 3, "n": 2}],
+                    {1: 20, 2: 4, 3: 20},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "2 below gate but only 4 val rows for 2 (< 5 per confused class): too "
+                    "little val evidence to refine from; label more val rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"a": 0.9, "b": 0.5, "c": 0.9},
+                    [],
+                    {"a": 50, "b": 2, "c": 50},
+                    0.85,
+                    None,
+                    0,
+                ),
+                (
+                    "surface",
+                    "b below gate but only 2 val rows in the confused classes (< 5): too "
+                    "little signal; label more rows or merge classes",
+                ),
+            ),
+            (
+                (
+                    0.7,
+                    {"a": 0.9, "b": 0.5, "c": 0.9},
+                    [{"gt": "b", "pred": "a", "n": 3}],
+                    {"a": 30, "b": 30, "c": 3},
+                    0.85,
+                    None,
+                    0,
+                ),
+                ("refine", "b below gate; 60 val rows in the confused classes"),
+            ),
+        ],
+    )
+    def test_a_class_under_the_val_floor_routes_by_whether_it_is_confused(self, args, expected):
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import round as rnd
+
+        assert rnd.route_refinement(*args) == expected
+        assert rnd.route_refinement(*args, dev_counts=None) == expected
+
+
+class TestRouteRefinementPerClassValFloor:
+    """[small val] each confused class needs VAL_ROWS_PER_CLASS_FLOOR val rows to refine."""
+
+    # TREC-like val and dev counts: ABBR has 3 rows, the five other classes 30 each.
+    # DESC is below the gate and confused with ENTY; ABBR plays no part in the refinement.
+    CLASSES = ("ABBR", "DESC", "ENTY", "HUM", "LOC", "NUM")
+    TREC = dict(
+        val_accuracy=0.88,
+        breakdown={"ABBR": 1.0, "DESC": 0.70, "ENTY": 0.90, "HUM": 0.95, "LOC": 0.95, "NUM": 0.95},
+        confusion_pairs=[{"gt": "DESC", "pred": "ENTY", "n": 6}],
+        gate=0.85,
+        previous_val_accuracy=None,
+        iteration=0,
+    )
+    REFINE_DESC = ("refine", "DESC below gate; 60 val rows in the confused classes")
+    # ABBR itself below the gate and confused with DESC; DESC passes.
+    THIN_CONFUSED = dict(
+        breakdown={"ABBR": 0.33, "DESC": 0.90, "ENTY": 0.90, "HUM": 0.95, "LOC": 0.95, "NUM": 0.95},
+        confusion_pairs=[{"gt": "ABBR", "pred": "DESC", "n": 2}],
+    )
+    SHORT_ABBR = (
+        "ABBR below gate but only 3 val rows for ABBR (< 5 per confused class): too little "
+        "val evidence to refine from; label more val rows or merge classes"
+    )
+
+    def _counts(self, abbr, other=30):
+        return {c: (abbr if c == "ABBR" else other) for c in self.CLASSES}
+
+    def _route(self, abbr, **kw):
+        args = {**self.TREC, "val_counts": self._counts(abbr), "dev_counts": self._counts(abbr)}
+        return R.route_refinement(**{**args, **kw})
+
+    @staticmethod
+    def _select():
+        return importlib.import_module(
+            "sagemaker.ai_registry.data_preparer.auto_labeling.operators.spec.select"
+        )
+
+    def test_a_short_class_outside_the_refinement_refines(self):
+        # 153 val rows for 6 classes average 25.5, so the average check passes, and ABBR
+        # is neither below the gate nor in a confusion pair.
+        assert self._route(3) == self.REFINE_DESC
+        assert self._route(3, dev_counts=None) == self.REFINE_DESC
+
+    def test_a_passing_spec_with_an_uninvolved_3_row_class_accepts(self):
+        assert self._route(3, val_accuracy=0.95, breakdown={c: 0.95 for c in self.CLASSES}) == (
+            "accept",
+            "val 0.950 >= gate 0.85 and no class below it",
+        )
+
+    def test_the_sequence_refines_accepts_and_ships_refined(self):
+        # iter0 refines on DESC, iter1 passes the gate, and select ranks the specs on the
+        # same val counts, so the +0.05 val gain ships.
+        val, dev = self._counts(3), self._counts(3)
+        iter0 = R.route_refinement(
+            0.88,
+            self.TREC["breakdown"],
+            self.TREC["confusion_pairs"],
+            val,
+            0.85,
+            None,
+            0,
+            dev_counts=dev,
+        )
+        assert iter0 == self.REFINE_DESC
+        iter1 = R.route_refinement(
+            0.93, {c: 0.93 for c in self.CLASSES}, [], val, 0.85, 0.88, 1, dev_counts=dev
+        )
+        assert iter1 == ("accept", "val 0.930 >= gate 0.85 and no class below it")
+        doc = {
+            "initial": {"spec": "iter_0.md", "val": 0.88},
+            "iters": [{"spec": "iter_1.md", "val": 0.93}],
+        }
+        decision = self._select().select(doc, val_counts=val)
+        assert decision.ship == "refined" and decision.spec == "iter_1.md"
+        assert decision.gain == pytest.approx(0.05)
+
+    def test_a_thin_class_that_is_itself_confused_surfaces(self):
+        assert self._route(3, dev_counts=self._counts(20), **self.THIN_CONFUSED) == (
+            "surface",
+            self.SHORT_ABBR,
+        )
+        assert self._route(3, dev_counts=None, **self.THIN_CONFUSED) == ("surface", self.SHORT_ABBR)
+
+    def test_the_dev_reason_wins_when_dev_is_thin_too(self):
+        decision, reason = self._route(3, **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 3 dev rows for ABBR (< 5 per confused class)" in reason
+
+    def test_boundary_5_refines_4_surfaces(self):
+        assert R.VAL_ROWS_PER_CLASS_FLOOR == 5
+        assert self._route(5, dev_counts=self._counts(20), **self.THIN_CONFUSED) == (
+            "refine",
+            "ABBR below gate; 35 val rows in the confused classes",
+        )
+        decision, reason = self._route(4, dev_counts=self._counts(20), **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 4 val rows for ABBR (< 5 per confused class)" in reason
+
+    def test_several_short_confused_classes_are_named_fewest_first(self):
+        # 7 val rows in the confused classes pass the sum floor; each is under 5.
+        counts = {**self._counts(4), "DESC": 3}
+        decision, reason = self._route(4, val_counts=counts, dev_counts=None, **self.THIN_CONFUSED)
+        assert decision == "surface"
+        assert "only 3 val rows for DESC, 4 val rows for ABBR (< 5 per confused class)" in reason
+
+    def test_ordinal_int_keys(self):
+        decision, reason = self._route(
+            3,
+            breakdown={"1": 0.9, "2": 0.5, "3": 0.9},
+            confusion_pairs=[{"gt": 2, "pred": 3, "n": 2}],
+            val_counts={1: 20, 2: 20, 3: 2},
+            dev_counts=None,
+        )
+        assert decision == "surface" and "only 2 val rows for 3 (< 5 per confused class)" in reason
+
+    def test_a_confused_class_only_in_dev_has_zero_val_rows(self):
+        decision, reason = self._route(
+            3,
+            confusion_pairs=[{"gt": "DESC", "pred": "OTHER", "n": 2}],
+            dev_counts={**self._counts(20), "OTHER": 20},
+        )
+        assert decision == "surface" and "only 0 val rows for OTHER" in reason
+
+    def test_the_average_reason_comes_first(self):
+        decision, reason = self._route(3, val_counts={"a": 1, "b": 1}, dev_counts=None)
+        assert decision == "surface" and reason.startswith("val has 2 rows for 2 classes")
+
+    def test_stop_comes_before_the_per_class_val_floor(self):
+        decision, _ = self._route(
+            3, val_accuracy=0.80, previous_val_accuracy=0.84, iteration=1, **self.THIN_CONFUSED
+        )
+        assert decision == "stop"
+
+    def test_a_val_row_with_no_gold_is_not_a_class(self, tmp_path):
+        # {a: 6, b: 6} plus one row with no gold: counted as a class None, 13 rows for 3
+        # classes would fail the average floor in route_refinement and in select.
+        path = tmp_path / "val.jsonl"
+        rows = [{"gt_label": "a"}] * 6 + [{"gt_label": "b"}] * 6 + [{"gt_label": None}, {}]
+        _jsonl(path, rows)
+        counts = R._val_rows_per_class(str(path), "gt_label")
+        assert counts == {"a": 6, "b": 6}
+        assert R.route_refinement(0.9, {"a": 0.9, "b": 0.9}, [], counts, 0.85, None, 0) == (
+            "accept",
+            "val 0.900 >= gate 0.85 and no class below it",
+        )
+        doc = {"initial": {"spec": "s0.md", "val": 0.5}, "iters": [{"spec": "s1.md", "val": 0.9}]}
+        assert self._select().select(doc, val_counts=counts).ship == "refined"
+
+    def test_select_never_refuses_on_size_when_route_refines(self):
+        # A seeded sweep over random val and dev counts, breakdowns, confusion pairs and
+        # round state: whenever route_refinement says refine, select ranks on the same val
+        # counts; and route surfaces at the average floor exactly when
+        # select refuses on size.
+        ss = self._select()
+        rng = random.Random(20261210)
+        doc = {"initial": {"spec": "s0.md", "val": 0.5}, "iters": [{"spec": "s1.md", "val": 0.9}]}
+        refines = 0
+        for _ in range(6000):
+            names = [f"c{i}" for i in range(rng.randint(1, 7))]
+            if rng.random() < 0.3:
+                names = list(range(1, len(names) + 1))
+            val_counts = {c: rng.randint(0, 15) for c in names}
+            dev_counts = None if rng.random() < 0.3 else {c: rng.randint(0, 15) for c in names}
+            breakdown = {str(c): round(rng.random(), 2) for c in names if rng.random() < 0.8}
+            pairs = [
+                {"gt": rng.choice(names), "pred": rng.choice(names + ["zz"]), "n": 1}
+                for _ in range(rng.randint(0, 3))
+            ]
+            iteration = rng.randint(0, 3)
+            previous = None if iteration == 0 or rng.random() < 0.2 else round(rng.random(), 2)
+            decision, reason = R.route_refinement(
+                round(rng.uniform(0.3, 1.0), 2),
+                breakdown,
+                pairs,
+                val_counts,
+                0.85,
+                previous,
+                iteration,
+                dev_counts=dev_counts,
+            )
+            refused = ss.select(doc, val_counts=val_counts).reason.startswith("val too small")
+            if decision == "refine":
+                refines += 1
+                assert not refused, (val_counts, dev_counts, breakdown, pairs)
+            at_average_floor = decision == "surface" and reason.startswith("val has")
+            assert at_average_floor == refused, (val_counts, reason)
+        assert refines > 500
+
+
+# --- Routing.MaxReviewRows through the round -------------------------------------------
+
+
+def test_no_max_review_rows_is_the_round_without_the_keyword(proj, monkeypatch):
+    """max_review_rows=None builds the same request, digest, summary and invocation as before."""
+    _Fake().install(monkeypatch)
+    before = R.prepare_round(**proj.corpus_kw())
+    given = R.prepare_round(**proj.corpus_kw(max_review_rows=None))
+    for field in ("request_text", "request_sha256", "request", "invocation"):
+        assert getattr(given, field) == getattr(before, field), field
+    routing = before.document["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]
+    assert routing == {"ReviewDatasetName": "support-review"}
+    assert "MaxReviewRows" not in before.request_text
+    assert "max_review_rows" not in before.request and "max_review_rows" not in before.invocation
+
+
+def test_max_review_rows_reaches_routing_the_summary_and_the_reattach_digest(proj, monkeypatch):
+    fake = _Fake().install(monkeypatch)
+    uncapped = R.prepare_round(**proj.corpus_kw())
+    plan = R.prepare_round(**proj.corpus_kw(max_review_rows=20))
+    routing = plan.document["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]
+    assert routing == {"ReviewDatasetName": "support-review", "MaxReviewRows": 20}
+    assert plan.request["max_review_rows"] == 20 and plan.invocation["max_review_rows"] == 20
+    assert plan.request_sha256 != uncapped.request_sha256
+    # the same run id with a different cap is a different request: no re-attach to the old job
+    R.submit_round(plan, **_shim(plan))
+    Path(plan.job_record_path).write_text(json.dumps({"request_sha256": plan.request_sha256}))
+    changed = R.prepare_round(**proj.corpus_kw(max_review_rows=30))
+    fake.uploads.clear()
+    with pytest.raises(
+        DataPreparerOperatorError, match="already names a job submitted with a different request"
+    ):
+        R.submit_round(changed, **_shim(changed))
+    assert fake.uploads == {}
+
+
+_CAPPED_SUMMARY = {
+    "Status": "Certified",
+    "RowsLabeled": 30,
+    "RowsAccepted": 12,
+    "RowsRouted": 18,
+    "SpotCheckRows": 2,
+    "MaxReviewRows": 8,
+    "RowsRoutedNotReviewed": 10,
+    "Warnings": [],
+    "JurorModelIds": [MODEL_A, MODEL_B, MODEL_C],
+}
+
+
+def test_the_review_cap_counts_reach_the_round_summary_and_the_run_log(proj, monkeypatch):
+    # MaxReviewRows and RowsRoutedNotReviewed reached labeling_summary.json but not the
+    # round summary or the run log's job_summary, so rows_routed: 18 read as 18 reviewed.
+    fake = _Fake(summary=dict(_CAPPED_SUMMARY)).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(max_review_rows=8), fake)
+    s = R.round_summary(outs)
+    assert (s["rows_routed"], s["max_review_rows"], s["rows_routed_not_reviewed"]) == (18, 8, 10)
+    js = outs.record.artifact["job_summary"]
+    assert (js["MaxReviewRows"], js["RowsRoutedNotReviewed"]) == (8, 10)
+
+
+def test_the_review_cap_counts_are_none_without_a_cap(proj, monkeypatch):
+    uncapped = {
+        k: v
+        for k, v in _CAPPED_SUMMARY.items()
+        if k not in ("MaxReviewRows", "RowsRoutedNotReviewed")
+    }
+    fake = _Fake(summary=uncapped).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(), fake)
+    s = R.round_summary(outs)
+    assert s["max_review_rows"] is None and s["rows_routed_not_reviewed"] is None
+    js = outs.record.artifact["job_summary"]
+    assert "MaxReviewRows" not in js and "RowsRoutedNotReviewed" not in js
+
+
+def test_the_report_counts_capped_review_rows_from_the_run_log_job_summary(proj, monkeypatch):
+    # With no labeling_summary.json the report reads the run log's job_summary; it
+    # counted all 18 routed rows as review rows because the cap counts were not there.
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _run_log
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
+
+    fake = _Fake(summary=dict(_CAPPED_SUMMARY)).install(monkeypatch)
+    _, _, outs = _round(proj.corpus_kw(max_review_rows=8), fake)
+    job_ids = _run_log.append_entries(proj.root, outs.record.jobs)
+    _run_log.append_entry(proj.root, outs.record.artifact_entry(job_ids))
+    assert not os.path.exists(os.path.join(proj.root, "labeling_summary.json"))
+    summary = render._job_summary(proj.root)
+    assert summary["RowsRouted"] == 18
+    assert render._review_split_counts(proj.root, summary) == (
+        {"low_confidence": 8, "spot_check": 2},
+        10,
+    )
+
+
+def test_run_labeling_round_keys_its_run_id_on_the_cap_only_when_set(proj, monkeypatch):
+    seen = []
+
+    def stop(**kw):
+        seen.append(kw)
+        raise DataPreparerOperatorError("stop")
+
+    monkeypatch.setattr(R, "prepare_round", stop)
+    data = SimpleNamespace(
+        task="classification",
+        text_fields=["text"],
+        labels=["a", "b"],
+        label_field="gt_label",
+        region="us-west-2",
+    )
+    kw = dict(
+        spec=proj.spec,
+        stage="corpus",
+        s3_prefix="s3://b/p/",
+        role_arn=ROLE,
+        input_data=proj.corpus,
+        eval_data=proj.test,
+        out=os.path.join(proj.root, "labeled.json"),
+        dataset_name="support",
+        demos_per_class=0,
+        review_dataset_name="support-review",
+    )
+    for cap in (None, 20, 30):
+        with pytest.raises(DataPreparerOperatorError, match="stop"):
+            R.run_labeling_round(proj.root, data, max_review_rows=cap, **kw)
+    assert [s["max_review_rows"] for s in seen] == [None, 20, 30]
+    assert all(s["review_dataset_name"] == "support-review" for s in seen)
+    ids = [s["run_id"] for s in seen]
+    # no cap: the run id from the key without it, as before
+    key = _digest.sha256_json(
+        [
+            _digest.sha256_file(proj.spec),
+            R.DEFAULT_LABELING_MODEL,
+            0,
+            "support",
+            proj.corpus,
+            proj.test,
+        ]
+    )
+    assert ids[0] == f"corpus-iter0-{key[:8]}"
+    assert len(set(ids)) == 3
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 2.5, "10"])
+def test_an_invalid_max_review_rows_is_refused_as_routing_refuses_it(proj, monkeypatch, value):
+    _Fake().install(monkeypatch)
+    with pytest.raises(ValidationError):
+        S.Routing(review_dataset_name="support-review", max_review_rows=value)
+    with pytest.raises(LR.LabelingRequestError) as built:
+        LR.build_labeling_request(
+            task="classification",
+            text_fields=["text"],
+            spec_s3_uri="s3://b/s.md",
+            model_ids=[MODEL_A, MODEL_B, MODEL_C],
+            dataset_name="support",
+            output_s3_uri="s3://b/o/",
+            input_s3_uri="s3://b/i.jsonl",
+            review_dataset_name="support-review",
+            max_review_rows=value,
+        )
+    with pytest.raises(DataPreparerOperatorError) as refused:
+        R.prepare_round(**proj.corpus_kw(max_review_rows=value))
+    assert (
+        str(refused.value)
+        == f"labeling request refused before anything was uploaded: {built.value}"
+    )
+    assert "Routing.MaxReviewRows must be an integer of at least 1" in str(refused.value)
+
+
+def test_max_review_rows_needs_the_corpus_run(proj, monkeypatch):
+    _Fake().install(monkeypatch)
+    with pytest.raises(DataPreparerOperatorError, match="needs Routing.ReviewDatasetName"):
+        R.prepare_round(**proj.dev_kw(max_review_rows=20))
+
+
+@pytest.mark.parametrize("value", [np.int64(20), decimal.Decimal(5)], ids=repr)
+def test_run_labeling_round_refuses_a_cap_json_cannot_encode(proj, monkeypatch, value):
+    """The derived run id hashes the cap; a numpy int or a Decimal is refused, not a TypeError."""
+    fake = _Fake().install(monkeypatch)
+    data = SimpleNamespace(
+        task="classification",
+        text_fields=["text"],
+        labels=["a", "b"],
+        label_field="gt_label",
+        region="us-west-2",
+    )
+    with pytest.raises(
+        DataPreparerOperatorError, match="Routing.MaxReviewRows must be an integer of at least 1"
+    ):
+        R.run_labeling_round(
+            proj.root,
+            data,
+            spec=proj.spec,
+            stage="corpus",
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            input_data=proj.corpus,
+            eval_data=proj.test,
+            out=os.path.join(proj.root, "labeled.json"),
+            dataset_name="support",
+            demos_per_class=0,
+            review_dataset_name="support-review",
+            jury_models=f"{MODEL_B},{MODEL_C}",
+            target=0.9,
+            max_review_rows=value,
+        )
+    assert fake.uploads == {}
+
+
+def test_certify_rows_docstring_example_imports():
+    import re
+
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import certify_rows
+
+    doc = certify_rows.__doc__
+    line = re.search(r"^\s*(from \S+ import certify_rows)\s*$", doc, re.M).group(1)
+    assert ".auto_labeling.operators.job import" in line
+    exec(line, {})  # pylint: disable=exec-used

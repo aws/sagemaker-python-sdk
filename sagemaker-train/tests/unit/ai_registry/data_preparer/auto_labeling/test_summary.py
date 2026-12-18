@@ -411,3 +411,15 @@ class TestCreatedAtOrdering:
         }
 
         assert _newest_labeling_entry({"JobMetadata": [entry]}) is entry
+
+
+class TestReviewCap:
+    def test_the_review_cap_fields_are_typed(self):
+        capped = LabelingSummary(RowsRouted=60, RowsRoutedNotReviewed=40, MaxReviewRows=20)
+        assert (capped.rows_routed, capped.rows_routed_not_reviewed, capped.max_review_rows) == (
+            60,
+            40,
+            20,
+        )
+        uncapped = LabelingSummary(RowsRouted=60)
+        assert uncapped.rows_routed_not_reviewed is None and uncapped.max_review_rows is None

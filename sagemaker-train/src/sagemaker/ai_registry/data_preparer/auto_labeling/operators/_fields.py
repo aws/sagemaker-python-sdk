@@ -21,6 +21,7 @@ hidden or restored by one rule.
 
 from __future__ import absolute_import
 
+import math
 from typing import Any, Dict, Iterable, List, Optional
 
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
@@ -91,11 +92,34 @@ OPTION_RESERVED_FIELDS = {
 STATED_CONFIDENCE_MISSING_RATE = 0.05
 
 
+def model_labeled_rows(summary: Dict[str, Any]) -> Optional[int]:
+    """The rows the model labeled: ``RowsLabeled`` less the known rows (``RowsKnownLabel``).
+
+    With Routing the job never labels a corpus row a known label ships on (no model call,
+    no ballot, no stated confidence), but ``RowsLabeled`` counts it, since it ships a
+    label. A summary without ``RowsKnownLabel`` (an untagged or older job) labeled every
+    row of ``RowsLabeled``.
+
+    Args:
+        summary: The job's ``labeling_summary.json`` document.
+
+    Returns:
+        The count, or ``None`` when ``RowsLabeled`` is not a count.
+    """
+    rows = summary.get("RowsLabeled")
+    if not isinstance(rows, int) or isinstance(rows, bool):
+        return None
+    known = summary.get("RowsKnownLabel")
+    if isinstance(known, int) and not isinstance(known, bool):
+        rows -= known
+    return rows
+
+
 def verbalized_confidence_missing(summary: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """How many labeled rows of a verbalized-confidence job stated no confidence.
 
-    Reads ``VerbalizedConfidenceMissing`` over ``RowsLabeled`` (one model, so the
-    unit is rows).
+    Reads ``VerbalizedConfidenceMissing`` over the rows the model labeled
+    (:func:`model_labeled_rows`; one model, so the unit is rows).
 
     Args:
         summary: The job's ``labeling_summary.json`` document.
@@ -106,7 +130,7 @@ def verbalized_confidence_missing(summary: Dict[str, Any]) -> Optional[Dict[str,
         no row count.
     """
     missing = summary.get("VerbalizedConfidenceMissing")
-    rows = summary.get("RowsLabeled")
+    rows = model_labeled_rows(summary)
     if not isinstance(missing, int) or not isinstance(rows, int) or rows <= 0:
         return None
     rate = missing / rows
@@ -122,8 +146,9 @@ def verbalized_confidence_missing(summary: Dict[str, Any]) -> Optional[Dict[str,
 def stated_confidence_missing(summary: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """How many ballots (or rows, for one model) of a stated-confidence job carried none.
 
-    Reads ``StatedConfidenceMissing`` over ``RowsLabeled`` times the jury size
-    (``JurorModelIds``), so the unit is ``ballots`` for a jury and ``rows`` otherwise.
+    Reads ``StatedConfidenceMissing`` over the rows the model labeled
+    (:func:`model_labeled_rows`) times the jury size (``JurorModelIds``), so the unit is
+    ``ballots`` for a jury and ``rows`` otherwise.
 
     Args:
         summary: The job's ``labeling_summary.json`` document.
@@ -134,7 +159,7 @@ def stated_confidence_missing(summary: Dict[str, Any]) -> Optional[Dict[str, Any
         no row count.
     """
     missing = summary.get("StatedConfidenceMissing")
-    rows = summary.get("RowsLabeled")
+    rows = model_labeled_rows(summary)
     if not isinstance(missing, int) or not isinstance(rows, int) or rows <= 0:
         return None
     jurors = len(summary.get("JurorModelIds") or []) or 1
@@ -181,6 +206,11 @@ BLIND_FIELDS = (
     "stacked_confidence",
     *STATED_CONFIDENCE_FIELDS,
 )
+
+# The labeling job's per-row NER span checks: the row's spans the jurors bounded
+# differently, spans not found in the row's text, and spans that match the text only up
+# to case. Written on NER rows, and moved into MODEL_OUTPUT_FIELD on a row people labeled.
+NER_SPAN_CHECK_FIELDS = ("n_boundary_disagreements", "n_spans_unanchored", "n_spans_case_only")
 
 # Per-run outputs of the labeling job (and of the earlier client-side engine and
 # calibration, which older files still carry). Two labeling runs of the same rows
@@ -229,6 +259,9 @@ MODEL_OUTPUT_FIELDS = frozenset(
         "failed_jurors",
         "n_out_of_scale",
         "n_types_dropped",
+        # the job's NER span checks (per row): spans the jurors bounded differently, spans
+        # not found in the text, and spans that match it only up to case.
+        *NER_SPAN_CHECK_FIELDS,
         "prediction_error",
         "accepted",
         *STATED_CONFIDENCE_FIELDS,
@@ -260,6 +293,7 @@ JOB_ROW_FIELDS = frozenset(
         "failed_jurors",
         "n_out_of_scale",
         "n_types_dropped",
+        *NER_SPAN_CHECK_FIELDS,
         "accepted",
         "routed",
         "source",
@@ -403,21 +437,175 @@ def fold_report_path(seed_path: str) -> str:
     return stem + ".fold.json"
 
 
-def job_summary_sha256(summary: Any) -> Optional[str]:
-    """A labeling job's identity: the SHA-256 of its summary as JSON.
+def job_summary_sha256(summary: Any, job_id: Optional[str] = None) -> Optional[str]:
+    """A labeling job's identity: the SHA-256 of its summary as JSON, with the job's id.
 
-    Key order and whitespace are ignored. The summary names no job ARN, and a
-    re-run's differs, so a fold report is shown only beside the job it folded.
+    Key order and whitespace are ignored. The summary names no job, and a re-run can write a
+    byte-identical one, so the fold fingerprint takes the job's id too (:func:`fold_job_id`
+    of the corpus run's ``labeled_dataset.json``): a fold report is shown only beside the
+    job it folded. Without ``job_id`` it is the summary's digest alone.
 
     Args:
         summary: The ``labeling_summary.json`` document.
+        job_id: The job's ARN, else its name; ``None`` digests the summary alone.
 
     Returns:
         The hex digest, or ``None`` when ``summary`` is not a dict.
     """
     if not isinstance(summary, dict):
         return None
-    return _digest.sha256_json(summary)
+    if job_id is None:
+        return _digest.sha256_json(summary)
+    return _digest.sha256_json({"job": str(job_id), "summary": summary})
+
+
+def fold_job_id(deliverable: Any) -> Optional[str]:
+    """The job id a fold fingerprint takes: ``labeled_dataset.json``'s ``job_arn``, else ``job_name``.
+
+    Args:
+        deliverable: The corpus run's ``labeled_dataset.json`` document.
+
+    Returns:
+        The id, or ``None`` when the record names no job.
+    """
+    if not isinstance(deliverable, dict):
+        return None
+    return deliverable.get("job_arn") or deliverable.get("job_name") or None
+
+
+def fold_fingerprint(summary: Any, deliverable: Any) -> Optional[str]:
+    """The fingerprint a fold report carries as ``job_summary_sha256`` for this job.
+
+    It is the digest the report compares against a fold: the job's summary and its id
+    (:func:`fold_job_id` of ``deliverable``). Pass it as ``job_summary_sha256`` to
+    :func:`review_window` and compare it with a fold report's ``job_summary_sha256``.
+
+    Example::
+
+        from sagemaker.ai_registry.data_preparer.auto_labeling.operators import fold_fingerprint
+
+        job_sha = fold_fingerprint(labeling_summary, labeled_dataset)
+
+    Args:
+        summary: The ``labeling_summary.json`` document.
+        deliverable: The corpus run's ``labeled_dataset.json`` document.
+
+    Returns:
+        The hex digest, or ``None`` when ``summary`` is not a dict.
+    """
+    return job_summary_sha256(summary, job_id=fold_job_id(deliverable))
+
+
+def _count(summary, key, default=None):
+    """``summary[key]`` when it is a count, ``default`` when absent or null, else ``None``."""
+    value = summary.get(key)
+    if value is None:
+        return default
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _coverage_counts(summary):
+    """``(labeled, accepted, missing, people)`` from the summary, ``None`` when one is no count."""
+    if not isinstance(summary, dict):
+        return None
+    counts = (
+        _count(summary, "RowsLabeled"),
+        _count(summary, "RowsAccepted"),
+        _count(summary, "RowsMissing", 0),
+        _count(summary, "RowsHumanLabeled", 0),
+    )
+    return None if None in counts else counts
+
+
+def _job_coverage(summary):
+    """The job's own ``(Coverage, CoverageDenominator)``, or ``None`` when it wrote no usable pair.
+
+    Both keys must be present. A non-negative int ``CoverageDenominator`` (not a bool)
+    with a finite number ``Coverage``, or with a null ``Coverage`` when the denominator
+    is 0 (people labeled every row), is the job's figure; two nulls are the job's "not
+    computable" (no routing, or counts it found inconsistent). Anything else (an older
+    job without the keys, one key alone, a value of another type) is no pair.
+    """
+    if "Coverage" not in summary or "CoverageDenominator" not in summary:
+        return None
+    coverage, denominator = summary["Coverage"], summary["CoverageDenominator"]
+    if coverage is None and denominator is None:
+        return None, None
+    if not isinstance(denominator, int) or isinstance(denominator, bool) or denominator < 0:
+        return None
+    if coverage is None and denominator == 0:
+        return None, 0
+    if (
+        isinstance(coverage, (int, float))
+        and not isinstance(coverage, bool)
+        and math.isfinite(coverage)
+    ):
+        return coverage, denominator
+    return None
+
+
+def coverage_of(summary: Any):
+    """The corpus run's coverage: ``(coverage, denominator)``, the job's own when it wrote it.
+
+    A job with known rows writes ``Coverage`` and ``CoverageDenominator`` itself (rounded
+    to 6 places); when the summary carries both as a usable pair (see below), they are
+    returned as written, so the round summary, the report and the job card show one
+    figure. An older job, or a summary without a usable pair, gets the figure computed
+    from its counts: the denominator is every corpus row no person labeled, rows whose
+    labeling call failed included, ``RowsLabeled + RowsMissing - RowsHumanLabeled`` (a
+    count the summary does not carry counts 0), and the coverage is ``RowsAccepted`` over
+    it, ``None`` when it is 0. Both give the same figure up to the job's rounding. The
+    job's pair is usable when ``CoverageDenominator`` is a non-negative int and
+    ``Coverage`` a finite number (or null with a 0 denominator), or when both are null.
+
+    The counts are checked either way: a negative denominator (more people's rows than
+    corpus rows) is an inconsistent summary, not 0, and gives ``(None, None)`` even next
+    to the job's own figure; :func:`coverage_denominator_error` says why.
+
+    Args:
+        summary: The ``labeling_summary.json`` document.
+
+    Returns:
+        ``(coverage, denominator)``; ``(None, None)`` when the job wrote two nulls, or,
+        computing, when ``RowsLabeled`` or ``RowsAccepted`` is not a count; and when the
+        counts disagree.
+    """
+    if coverage_denominator_error(summary):
+        return None, None
+    job = _job_coverage(summary) if isinstance(summary, dict) else None
+    if job is not None:
+        return job
+    counts = _coverage_counts(summary)
+    if counts is None:
+        return None, None
+    labeled, accepted, missing, people = counts
+    denominator = labeled + missing - people
+    if denominator < 0:
+        return None, None
+    return (accepted / denominator if denominator else None), denominator
+
+
+def coverage_denominator_error(summary: Any) -> Optional[str]:
+    """Why :func:`coverage_of` gives no coverage for a summary whose counts disagree, else ``None``.
+
+    Args:
+        summary: The ``labeling_summary.json`` document.
+
+    Returns:
+        The reason when ``RowsHumanLabeled`` exceeds ``RowsLabeled + RowsMissing``;
+        ``None`` otherwise, also when the counts are absent.
+    """
+    counts = _coverage_counts(summary)
+    if counts is None:
+        return None
+    labeled, _, missing, people = counts
+    if labeled + missing - people >= 0:
+        return None
+    return (
+        "the job's summary counts more people's rows than corpus rows (RowsHumanLabeled "
+        f"{people} > RowsLabeled {labeled} + RowsMissing {missing}), so the coverage is not "
+        "computed"
+    )
 
 
 def model_output_path(review_path: str) -> str:

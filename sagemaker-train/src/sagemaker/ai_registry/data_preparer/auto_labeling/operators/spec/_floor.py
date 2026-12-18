@@ -12,16 +12,17 @@
 # language governing permissions and limitations under the License.
 """Choosing between candidates by a score, with a do-no-harm floor.
 
-Two primitives with no labeling vocabulary in them. :func:`select_with_floor`
+Three primitives with no labeling vocabulary in them. :func:`select_with_floor`
 answers "is the best candidate better than the baseline by enough?", with an
 optional predicate that disqualifies a candidate before it can win.
 :func:`heldout_review_flag` answers "is the held-out number far enough below the
 selecting score to suspect over-fitting?" without changing any choice.
+:func:`groups_under_floor` answers "which groups have too few rows to judge?".
 """
 
 from __future__ import absolute_import
 
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 
 def select_with_floor(
@@ -113,3 +114,40 @@ def heldout_review_flag(
         "gap": round(gap, 4),
         "tol": tol,
     }
+
+
+def groups_under_floor(
+    counts: Dict[Any, int],
+    floor: int,
+    among: Optional[Iterable[Any]] = None,
+    known: Iterable[Any] = (),
+) -> List[Tuple[str, int]]:
+    """The groups with fewer than ``floor`` rows, fewest first: ``[(group, rows), ...]``.
+
+    Keys compare as strings, so an int key and the same key as a string are one group
+    (their rows add up). With ``among``, only those groups are checked, and only the
+    ones that are a group of the data: a key of ``counts`` or of ``known``. A group in
+    ``among`` and ``known`` but not in ``counts`` has 0 rows.
+
+    Args:
+        counts: Rows per group.
+        floor: The least rows a group needs.
+        among: The groups to check; every key of ``counts`` when ``None``.
+        known: More keys that name real groups, for ``among``.
+
+    Returns:
+        ``(str(group), rows)`` for each group under the floor, sorted by rows and then
+        by name; empty when none is.
+
+    Example::
+
+        groups_under_floor({"a": 1, "b": 20, "c": 20}, 5, among={"a", "b"})
+        # [('a', 1)]
+    """
+    rows: Dict[str, int] = {}
+    for group, n in counts.items():
+        rows[str(group)] = rows.get(str(group), 0) + n
+    if among is not None:
+        real = set(rows) | {str(g) for g in known}
+        rows = {g: rows.get(g, 0) for g in {str(g) for g in among} if g in real}
+    return sorted(((g, n) for g, n in rows.items() if n < floor), key=lambda gn: (gn[1], gn[0]))
