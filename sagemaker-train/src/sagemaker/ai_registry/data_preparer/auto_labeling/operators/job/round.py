@@ -723,6 +723,8 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     review_dataset_name: Optional[str] = None,
     graders: Optional[str] = None,
     hub_name: Optional[str] = None,
+    kms_key_id: Optional[str] = None,
+    vpc_config: Optional[Any] = None,
     append: bool = False,
     confirm_no_seed: bool = False,
     s3_prefix: Optional[str] = None,
@@ -803,6 +805,12 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         review_dataset_name: ``Routing.ReviewDatasetName``: makes this the corpus run.
         graders: Comma-separated grader model ids (summarization).
         hub_name: ``OutputDataConfig.HubName``.
+        kms_key_id: Opt-in, a customer KMS key (id, ARN, alias or alias ARN):
+            ``OutputDataConfig.KmsKeyId``. The service encrypts the output and the staged inputs
+            with it, and this run writes the spec, demos, gold and input it uploads with SSE-KMS
+            under it.
+        vpc_config: Opt-in, the job's ``VpcConfig``: ``{"Subnets": [...], "SecurityGroupIds":
+            [...]}``. The subnets need S3, Bedrock and ECR endpoints.
         append: The corpus run may add a version to an existing DataSet name.
         confirm_no_seed: The customer said yes to labels with no accuracy promise.
         s3_prefix: The writable S3 base for the job's inputs and output.
@@ -927,6 +935,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     review_dataset_name,
     graders,
     hub_name,
+    kms_key_id,
+    vpc_config,
     append,
     confirm_no_seed,
     s3_prefix,
@@ -1603,6 +1613,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             review_dataset_name=review_dataset_name,
             graders=grader_ids or None,
             hub_name=hub_name,
+            kms_key_id=kms_key_id,
+            vpc_config=vpc_config,
             confidence_method=confidence_method,
             confidence_estimator=confidence_estimator,
             judge_models=judges,
@@ -1717,6 +1729,9 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     for key in OPTION_INVOCATION_KEYS:
         if options[key] is not None:
             invocation[key] = options[key]
+    for key, given in (("kms_key_id", kms_key_id), ("vpc_config", vpc_config)):
+        if given is not None:
+            invocation[key] = given
     return RoundPlan(
         stage=stage,
         is_corpus=is_corpus,
@@ -1884,6 +1899,11 @@ def submit_round(  # pylint: disable=too-many-branches
     def _upload():
         # Only a new submission uploads: a re-attach's request digest already matched,
         # so the same spec, demos, gold and input are at these URIs.
+        # With a customer key every upload is SSE-KMS under it; without one the calls are as before.
+        kms = {}
+        key_id = plan.document["OutputDataConfig"].get("KmsKeyId")
+        if key_id:
+            kms = {"kms_key_id": key_id}
         try:
             job_client.upload_text(
                 plan.spec_text,
@@ -1891,6 +1911,7 @@ def submit_round(  # pylint: disable=too-many-branches
                 plan.region,
                 field="DatasetSpecification.SpecS3Uri (the spec)",
                 max_bytes=backend.MAX_SPEC_BYTES,
+                **kms,
             )
             if plan.demos_uri:
                 job_client.upload_text(
@@ -1899,17 +1920,22 @@ def submit_round(  # pylint: disable=too-many-branches
                     plan.region,
                     field="Demos (demos.jsonl)",
                     max_bytes=backend.MAX_DEMOS_BYTES,
+                    **kms,
                 )
             if plan.gold_text is not None:
                 job_client.upload_text(
-                    plan.gold_text, plan.eval_uri, plan.region, field="EvaluationData"
+                    plan.gold_text, plan.eval_uri, plan.region, field="EvaluationData", **kms
                 )
             if plan.input_rows_text is not None:
                 job_client.upload_text(
-                    plan.input_rows_text, plan.input_s3, plan.region, field="InputDataS3Uri"
+                    plan.input_rows_text,
+                    plan.input_s3,
+                    plan.region,
+                    field="InputDataS3Uri",
+                    **kms,
                 )
             if plan.input_file is not None:
-                _s3.upload_file(plan.input_file, plan.input_s3, plan.region)
+                _s3.upload_file(plan.input_file, plan.input_s3, plan.region, **kms)
         except backend.LabelingRequestError as e:
             raise DataPreparerOperatorError(str(e)) from None
 
