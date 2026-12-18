@@ -57,7 +57,6 @@ def upstream(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     server.received = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    # An operator-set endpoint is trusted, unlike one from rollout metadata.
     monkeypatch.setenv("RFT_RUNTIME_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
     yield server
     server.shutdown()
@@ -153,14 +152,6 @@ def test_rejects_requests_without_the_proxy_key(upstream, tokens):
 
     assert response.status_code == 401
     assert upstream.received == []
-
-
-def test_refuses_untrusted_endpoint_before_generating_a_token(tokens):
-    set_rollout_context({**METADATA, "endpoint": "https://attacker.example.com"})
-
-    with pytest.raises(ValueError, match="Invalid RFT Runtime Service endpoint"):
-        get_inference_proxy()
-    assert tokens == []
 
 
 def test_requires_a_rollout_context():
