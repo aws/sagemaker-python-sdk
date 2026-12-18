@@ -52,7 +52,7 @@ _OUTSIDE_ROLLOUT = (
 )
 
 
-@experimental(since="3.33.0")
+@experimental(since="3.34.0")
 def get_inference_proxy() -> _InferenceProxy:
     """Return the current rollout's inference proxy, starting it on the first call.
 
