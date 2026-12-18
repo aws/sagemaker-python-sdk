@@ -294,10 +294,13 @@ def _image_rows():
     ]
 
 
-def _run_image(tmp_path, monkeypatch, summary, **extra):
+def _run_image(tmp_path, monkeypatch, job_summary, **extra):
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
 
     seen = {}
+    summary_file = tmp_path / "job.summary.json"
+    summary_file.write_text(json.dumps(job_summary), encoding="utf-8")
+    summary = {"status": "Certified", "files": {"summary": str(summary_file)}}
 
     def fake_corpus(project_dir, data, **kw):
         seen.update(kw)
@@ -376,7 +379,7 @@ def test_text_flow_sends_no_shift_check_and_reports_none(tmp_path, monkeypatch):
             dataset_arn=None,
             review_dataset_arn=None,
             held_out_report=None,
-            summary={"Status": "Certified", "AcceptedHeldOutAccuracy": 0.99},
+            summary={"status": "Certified"},
             warnings=[],
         )
 
@@ -390,7 +393,7 @@ def test_text_flow_sends_no_shift_check_and_reports_none(tmp_path, monkeypatch):
     )
     assert "image_shift_check" not in seen
     assert out.shift_check is None and out.shift_check_passed is None
-    assert out.kept_accuracy == 0.99
+    assert out.kept_accuracy is None
 
 
 def test_image_options_make_the_request_prepare_round_makes_for_the_same_options(

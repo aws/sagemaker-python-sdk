@@ -139,6 +139,17 @@ def _read_rows(dataset: Union[str, Sequence[Mapping[str, Any]]]) -> List[Dict[st
     return rows
 
 
+def _job_summary(summary: Mapping[str, Any]) -> Dict[str, Any]:
+    """The job's own summary file (``Status``, ``ShiftCheck``, ``Accepted...``), which the
+    round's short summary names under ``files.summary``; ``{}`` when it cannot be read."""
+    path = (summary.get("files") or {}).get("summary")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (TypeError, OSError, ValueError):
+        return {}
+
+
 def _write_jsonl(path: str, rows: Sequence[Mapping[str, Any]]) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
@@ -487,7 +498,8 @@ def auto_label(  # noqa: C901 pylint: disable=too-many-locals,too-many-arguments
     except DataPreparerOperatorError as e:  # the labels exist; say why the report did not
         result.warnings.append(f"report not written: {e}")
     summary = result.summary or {}
-    shift = summary.get("ShiftCheck")
+    job = _job_summary(summary)
+    shift = job.get("ShiftCheck")
     passed = None
     if shift is not None:
         passed = bool(
@@ -505,9 +517,9 @@ def auto_label(  # noqa: C901 pylint: disable=too-many-locals,too-many-arguments
         lower_bound_95=result.lower_bound_95,
         dataset_arn=result.dataset_arn,
         review_dataset_arn=result.review_dataset_arn,
-        kept_accuracy=summary.get("AcceptedHeldOutAccuracy"),
-        kept_lower_bound_95=summary.get("AcceptedLowerBound95"),
-        kept_rows=summary.get("AcceptedHeldOutRows"),
+        kept_accuracy=job.get("AcceptedHeldOutAccuracy"),
+        kept_lower_bound_95=job.get("AcceptedLowerBound95"),
+        kept_rows=job.get("AcceptedHeldOutRows"),
         shift_check=shift,
         shift_check_passed=passed,
         val=val_accuracy,
