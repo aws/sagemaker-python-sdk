@@ -487,6 +487,9 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             status or "not found",
         )
 
+    # Build the typed config first: a key it refuses stops here, before the uploads and
+    # the run record, so a refused request leaves nothing in S3 or the run log.
+    cfg = to_dataset_job_config(document)
     if before_submit is not None:
         before_submit()
     job_name = job_name_for(base_job_name)
@@ -498,7 +501,6 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
                 "dataset_name": document["DatasetName"],
             }
         )
-    cfg = to_dataset_job_config(document)
     dp_kwargs = {"base_job_name": base_job_name, "sagemaker_session": session}
     if role_arn:
         dp_kwargs["role"] = role_arn

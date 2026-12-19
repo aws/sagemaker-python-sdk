@@ -241,6 +241,21 @@ class TestSubmit:
         assert stubbed.waits == [False]
         assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
 
+    def test_a_document_the_typed_config_refuses_uploads_and_records_nothing(self, doc, stubbed):
+        # The typed-config check runs before the uploads and the run record, so a refused
+        # document leaves no S3 objects and no run-log entry behind.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["NotAKey"] = 1
+        calls = []
+        with pytest.raises(R.LabelingRequestError, match="NotAKey"):
+            J.submit_labeling_job(
+                doc,
+                region="us-west-2",
+                session=_FakeSession(),
+                before_submit=lambda: calls.append("upload"),
+                on_submit=lambda rec: calls.append("record"),
+            )
+        assert calls == [] and stubbed.calls == []
+
     def test_labeling_job_keeps_the_sdk_wait(self, doc, stubbed):
         sess = _FakeSession()
         J.submit_labeling_job(
