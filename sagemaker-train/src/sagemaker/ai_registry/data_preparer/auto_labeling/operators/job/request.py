@@ -1452,6 +1452,8 @@ def to_dataset_job_config(document: Dict[str, Any], sagemaker_session=None) -> D
 # The request options this release adds, marked experimental on the request builder and on
 # prepare_round: a caller who passes one gets a SageMakerExperimentalWarning.
 EXPERIMENTAL_REQUEST_OPTIONS = (
+    "kms_key_id",
+    "vpc_config",
     "image_field",
     "image_s3_prefix",
     "match_iou",
