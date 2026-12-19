@@ -507,7 +507,8 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
     # A review-only job (Config.Review) registers no DataSet, so the SDK's wait, which
     # rehydrates the DataSet, would fail on a job that succeeded: submit it without the
     # wait and poll it to a terminal state the way a re-attach does.
-    review_only = bool(document["GenerationConfig"]["DatasetOptions"]["Config"].get("Review"))
+    # An empty Review is review-only too (every default), as the request builder reads it.
+    review_only = "Review" in document["GenerationConfig"]["DatasetOptions"]["Config"]
     sdk_wait = wait and not review_only
     for attempt in range(1, _MAX_SUBMIT_ATTEMPTS + 1):  # pragma: no branch - returns or raises
         try:

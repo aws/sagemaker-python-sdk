@@ -228,6 +228,19 @@ class TestSubmit:
         assert len(sess.describes) == 2
         assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
 
+    def test_empty_review_is_review_only_and_skips_the_dataset_wait(self, doc, stubbed):
+        # An empty Review (S.Review() with no field set) is a review-only job with every
+        # default, as the request builder reads it: the submit must not wait on a DataSet.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = {}
+        sess = _FakeSession()
+
+        def on_submit(rec):
+            sess.describe[rec["job_name"]] = {"JobStatus": "Completed", "JobArn": "a"}
+
+        rec = J.submit_labeling_job(doc, region="us-west-2", session=sess, on_submit=on_submit)
+        assert stubbed.waits == [False]
+        assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
+
     def test_labeling_job_keeps_the_sdk_wait(self, doc, stubbed):
         sess = _FakeSession()
         J.submit_labeling_job(
