@@ -40,6 +40,7 @@ from typing import Any, Dict
 
 from pydantic import ValidationError
 
+from sagemaker.core.experimental import experimental_parameter
 from sagemaker.ai_registry.data_preparer.auto_labeling import shapes as S
 from sagemaker.ai_registry.data_preparer.configs import DatasetJobConfig
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
@@ -1337,3 +1338,36 @@ def to_dataset_job_config(document: Dict[str, Any], sagemaker_session=None) -> D
     if sagemaker_session is not None:
         kwargs["sagemaker_session"] = sagemaker_session
     return DatasetJobConfig(**kwargs)
+
+
+# The request options this release adds, marked experimental on the request builder and on
+# prepare_round: a caller who passes one gets a SageMakerExperimentalWarning.
+EXPERIMENTAL_REQUEST_OPTIONS = (
+    "image_field",
+    "image_s3_prefix",
+    "match_iou",
+    "image_quality",
+    "image_demos_per_class",
+    "image_embedding_model",
+    "trained_vote",
+    "group_field",
+    "image_shift_check",
+    "masks",
+    "review_split",
+    "human_verify",
+    "review_contradicted_labels",
+    "split_template",
+    "source_agreement",
+    "confirm_order",
+    "ner",
+)
+
+
+def _mark_experimental_options(fn):
+    """``fn`` with each of :data:`EXPERIMENTAL_REQUEST_OPTIONS` marked experimental."""
+    for name in EXPERIMENTAL_REQUEST_OPTIONS:
+        fn = experimental_parameter(name, since=S.EXPERIMENTAL_SINCE, note=S.EXPERIMENTAL_NOTE)(fn)
+    return fn
+
+
+build_labeling_request = _mark_experimental_options(build_labeling_request)

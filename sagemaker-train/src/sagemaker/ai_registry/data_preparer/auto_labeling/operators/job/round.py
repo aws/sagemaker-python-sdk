@@ -3084,3 +3084,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
             "Report it; do not swap specs on test."
         )
     return result
+
+
+prepare_round = backend._mark_experimental_options(  # pylint: disable=protected-access
+    prepare_round
+)

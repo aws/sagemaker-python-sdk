@@ -177,6 +177,16 @@ from pydantic import (
 )
 
 from sagemaker.ai_registry.data_preparer._case_conversion import _snake_to_pascal
+from sagemaker.core.experimental import experimental
+
+# The SDK release the image, mask, NER and review-routing options first ship in, and what
+# their experimental mark means for a caller.
+EXPERIMENTAL_SINCE = "3.34.0"
+EXPERIMENTAL_NOTE = (
+    "The labeling service accepts this option only from the service release that supports "
+    "it; an older service refuses the job at CreateJob, and the option may still change."
+)
+
 
 MIN_MATCH_IOU = 0.5
 MAX_MATCH_IOU = 0.9
@@ -304,6 +314,7 @@ class _LabelingModel(BaseModel):
     )
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class ImageRetrieval(_LabelingModel):
     """Example images picked per row from the job's gold rows (``Config.Demos.ImageRetrieval``).
 
@@ -371,6 +382,7 @@ class EvaluationData(_LabelingModel):
         return self
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class ImageField(_LabelingModel):
     """Where a row's image files live (``Config.ImageField``).
 
@@ -440,6 +452,7 @@ class ImageField(_LabelingModel):
         return value
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class Detection(_LabelingModel):
     """Object-detection settings (``Config.Detection``), ``labeling.detection`` only.
 
@@ -467,6 +480,7 @@ def _check_column_name(value: Optional[str], name: str) -> Optional[str]:
     return value
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class ImageQuality(_LabelingModel):
     """Pixel quality gate run before labeling (``Config.ImageQuality``).
 
@@ -489,6 +503,7 @@ class ImageQuality(_LabelingModel):
         return value
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class ImageEmbedding(_LabelingModel):
     """The Bedrock image-embedding model and subject groups (``Config.ImageEmbedding``).
 
@@ -564,6 +579,7 @@ class ImageEmbedding(_LabelingModel):
         return _check_column_name(value, "image_embedding.group_field")
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class TrainedVote(_LabelingModel):
     """A small image classifier trained on the job's gold rows (``Config.TrainedVote``).
 
@@ -626,6 +642,7 @@ class TrainedVote(_LabelingModel):
         return self
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class Masks(_LabelingModel):
     """Check each row's given segmentation mask (``Config.Masks``), an opt-in option.
 
@@ -768,6 +785,7 @@ NER_DEFAULT_ALLOW_OVERLAP = True
 NER_DEFAULT_MULTI_TYPE = False
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class Ner(_LabelingModel):
     """Entity positions and overlap for ``labeling.ner`` (``Config.Ner``), each switch off when unset.
 
@@ -795,6 +813,7 @@ class Ner(_LabelingModel):
         return self
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class Reruns(_LabelingModel):
     """Correct the certificate for reruns on one evaluation data set (``Config.Scoring.Reruns``).
 
@@ -911,6 +930,7 @@ ROUTING_SPLIT_MODES = ("ConflictFirst",)
 ROUTING_SPLIT_TEMPLATES = ("EntityForm", "EntityLayers")
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class ReviewContradictedLabels(_LabelingModel):
     """``Config.Routing.ReviewContradictedLabels``: send a row to review when the job's gold rows contradict its label.
 
@@ -1329,6 +1349,7 @@ class _ScoredLabelingOptions(LabelingOptions):
         return self
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class SourceAgreement(_LabelingModel):
     """``Config.SourceAgreement`` (opt-in, default off): review an accepted image row.
 
@@ -1642,6 +1663,7 @@ class SummarizationLabelingOptions(LabelingOptions):
         return config
 
 
+@experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
 class DetectionLabelingOptions(_ScoredLabelingOptions):
     """Find every object of the spec's classes in an image, with boxes (``labeling.detection``).
 
