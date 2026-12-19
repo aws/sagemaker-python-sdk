@@ -36,6 +36,7 @@ def _rec_row(
     instance_count=1,
     perf=None,
     image_uri=".../djl-inference:0.36.0-lmi25.0.0-cu130",
+    adapter_details=None,
 ):
     return SimpleNamespace(
         model_details=SimpleNamespace(
@@ -49,6 +50,7 @@ def _rec_row(
             image_uri=image_uri,
         ),
         expected_performance=perf or [],
+        adapter_details=adapter_details,
     )
 
 
@@ -102,6 +104,7 @@ class TestRecommendationsViewToDataFrame:
             "instances",
             "copies/inst",
             "container",
+            "adapters",
             "req/s",
             "tok/s",
             "lat_p50",
@@ -139,6 +142,26 @@ class TestRecommendationsViewToDataFrame:
         assert df.loc[1, "container"] == "lmi25.0.0"
         # The printed table still shows a dash for the missing one.
         assert "-" in str(view)
+
+    def test_adapters_column_lists_adapter_ids(self):
+        """A multi-adapter row lists its adapter ids in order; a row without
+        adapters is missing (NaN), the same way container is."""
+        adapter_details = SimpleNamespace(
+            model_package_arns=[
+                SimpleNamespace(adapter_id="sql", model_package_arn="arn:a"),
+                SimpleNamespace(adapter_id="chat", model_package_arn="arn:b"),
+            ]
+        )
+        rows = [
+            _rec_row(spec_name="A", adapter_details=adapter_details),
+            _rec_row(spec_name="B"),
+        ]
+        view = _RecommendationsView(_RecommendationView(r, index=i) for i, r in enumerate(rows))
+        df = view.to_dataframe()
+        assert df.loc[0, "adapters"] == "sql, chat"
+        assert pd.isna(df.loc[1, "adapters"])
+        # The row detail view lists them too.
+        assert "adapters:             sql, chat" in str(view[0])
 
     def test_metric_absent_from_all_rows_is_float_and_sortable(self):
         # No row has expected_performance -> every metric column is float64 NaN,

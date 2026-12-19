@@ -494,3 +494,38 @@ class TestWorkflowUtilities:
         obj.reinit("new_value")
 
         assert obj.param1 == "new_value"
+
+
+class TestGetCodeHash:
+    """Tests for get_code_hash on TrainingStep producers."""
+
+    @staticmethod
+    def _training_step(producer):
+        # get_code_hash imports TrainingStep from sagemaker-mlops, which sagemaker-core's own
+        # test environment does not install.
+        steps = pytest.importorskip("sagemaker.mlops.workflow.steps")
+
+        step = Mock(spec=steps.TrainingStep)
+        step.step_args = Mock(func_args=[producer])
+        return step
+
+    def test_producer_without_source_code_has_no_code_hash(self):
+        """Serverless trainers and evaluators carry no source_code; upsert must not fail on them."""
+        from sagemaker.core.workflow.utilities import get_code_hash
+
+        class ServerlessProducer:
+            """Stands in for SFTTrainer / CustomScorerEvaluator, which define no source_code."""
+
+        assert get_code_hash(self._training_step(ServerlessProducer())) is None
+
+    def test_producer_with_source_code_is_still_hashed(self, tmp_path):
+        from sagemaker.core.workflow.utilities import get_code_hash
+
+        entry = tmp_path / "train.py"
+        entry.write_text("print('train')")
+        source_code = Mock(source_dir=str(tmp_path), requirements=None, entry_script="train.py")
+        trainer = Mock(source_code=source_code)
+
+        assert get_code_hash(self._training_step(trainer)) == get_training_code_hash(
+            "train.py", str(tmp_path), None
+        )

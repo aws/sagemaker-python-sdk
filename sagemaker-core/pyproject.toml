@@ -12,7 +12,7 @@ authors = [
 readme = "README.rst" 
 dependencies = [
   # Add your dependencies here (Include lower and upper bounds as applicable)
-    "boto3>=1.43.90,<2.0.0",
+    "boto3>=1.45.0,<2.0.0",
     "pydantic>=2.0.0,<3.0.0",
     "PyYAML>=6.0, <7.0",
     "jsonschema<5.0.0",
@@ -79,7 +79,7 @@ include = ["sagemaker*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"sagemaker.core" = ["image_uri_config/*.json", "jumpstart/region_config.json"]
+"sagemaker.core" = ["image_uri_config/*.json", "jumpstart/region_config.json", "tools/*.json", "tools/model_card/*.json"]
 
 [tool.black]
 line-length = 100

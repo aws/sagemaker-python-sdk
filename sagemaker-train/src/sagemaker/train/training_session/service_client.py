@@ -28,7 +28,6 @@ import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from sagemaker.train.training_session._endpoints import (
@@ -390,15 +389,13 @@ class ServiceClient:
         """
         # Imported here, not at module scope: this is the expensive import in
         # the package, and only these lookups need it.
-        from sagemaker.core.user_agent import get_user_agent_extra_suffix
+        from sagemaker.core.utils.utils import SageMakerClient
 
         if not endpoint_url:
             return self._sagemaker_session.sagemaker_client
-        return self._sagemaker_session.boto_session.client(
-            "sagemaker",
-            endpoint_url=endpoint_url,
-            config=Config(user_agent_extra=get_user_agent_extra_suffix()),
-        )
+        return SageMakerClient(
+            session=self._sagemaker_session.boto_session, endpoint_url=endpoint_url
+        ).sagemaker_client
 
     def _get_hub_client(self) -> Any:
         """Return the client used for SageMaker Public Hub lookups.
@@ -440,6 +437,27 @@ class ServiceClient:
         if self._s3_client is None:
             self._s3_client = self._sagemaker_session.boto_session.client("s3")
         return self._s3_client
+
+    def estimate_cost(self, base_model: str, **kwargs: Any) -> Any:
+        """Estimate a training session before creating it.
+
+        For RL, pass the loop shape (``prompts_per_step``, ``rollouts_per_prompt``, ``steps``, ``max_tokens``) and the
+        ``dataset``: the answer is the most the run can bill if every response reaches ``max_tokens``. For SFT,
+        pass ``method="sft"``, ``epochs`` and the ``dataset``: the answer is the exact cost. Create the session
+        and use :meth:`TrainingClient.run_pilot` for a more accurate range.
+
+        Args:
+            base_model: Base model ID or SageMaker Hub ARN, as for :meth:`create_lora_training_client`.
+            **kwargs: ``dataset``, ``method``, ``epochs``, the loop shape, ``max_turns`` and ``context_limit``
+                for an agent loop, ``max_budget_usd``, and pricing options of
+                :func:`sagemaker.train.budget.estimate_cost`.
+
+        Returns:
+            sagemaker.train.budget.Estimate
+        """
+        from sagemaker.train.budget import session as _budget_session
+
+        return _budget_session.estimate_new_session_cost(self, base_model, **kwargs)
 
     def list_base_models(self) -> List[str]:
         """List the base models available for fine-tuning in this client's region.

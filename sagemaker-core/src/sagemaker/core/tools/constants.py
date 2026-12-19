@@ -53,6 +53,16 @@ BASIC_JSON_TYPES_TO_PYTHON_TYPES = {
 BASIC_RETURN_TYPES = {"str", "int", "bool", "float", "datetime.datetime"}
 
 SHAPE_DAG_FILE_PATH = os.getcwd() + "/src/sagemaker/core/utils/code_injection/shape_dag.py"
+
+# Shape names that a resource class of the same name shadows inside resources.py.
+# resources.py star-imports the shapes, then later defines ``class Tag(Base)`` (the
+# ListTags resource). An unqualified ``Tag`` annotation written before that class means
+# the shape only while annotations are evaluated eagerly; Python 3.14 evaluates them
+# lazily (PEP 649), so it resolves to the resource class and rejects shape instances
+# (issue #6554). Resource codegen emits these names as ``shapes.<Name>``. Other shared
+# names (Device, Workteam, ...) are only referenced after their resource class, so they
+# already resolve to the resource class on every Python version and are left alone.
+RESOURCE_SHADOWED_SHAPE_NAMES = frozenset({"Tag"})
 PYTHON_TYPES_TO_BASIC_JSON_TYPES = {
     "str": "string",
     "StrPipeVar": "string",
@@ -78,8 +88,7 @@ LICENCES_STRING = """
 # language governing permissions and limitations under the License.
 """
 
-LOGGER_STRING = """
-logger = get_textual_rich_logger(__name__)
+LOGGER_STRING = """logger = get_textual_rich_logger(__name__)
 
 """
 
@@ -116,6 +125,22 @@ CONFIG_SCHEMA_FILE_NAME = "config_schema.py"
 
 API_COVERAGE_JSON_FILE_PATH = os.getcwd() + "/src/sagemaker/core/tools/api_coverage.json"
 
+# Resources whose create() is backed by an operation not named Create<Resource>.
+# Key: resource name, Value: the operation that creates it. create() calls that operation and
+# reads the resource back with its read operation, like any Create<Resource>. Without an entry,
+# Add<Resource> is filed as a bare "add" class method and no method is generated for it.
+CREATE_OPERATION_OVERRIDES = {
+    "Candidate": "AddCandidate",
+}
+
+# Resources whose identifying attribute is not <resource>_name, for get_name().
+# Key: resource name, Value: the snake_case attribute get_name() returns. A candidate has no
+# name, only the server-generated candidate_id; without an entry get_name() logs an error and
+# returns None (delete() logs "Deleting Candidate - None").
+RESOURCE_NAME_ATTRIBUTES = {
+    "Candidate": "candidate_id",
+}
+
 # Members that the service model marks as required but the API returns as optional.
 # E.g. DescribeInferenceComponent returns empty ComputeResourceRequirements for adapter ICs.
 REQUIRED_TO_OPTIONAL_OVERRIDES = {
@@ -129,6 +154,16 @@ REQUIRED_TO_OPTIONAL_OVERRIDES = {
     # DescribeEndpoint omits DataCaptureConfig.KmsKeyId when data capture is enabled
     # without a customer-managed KMS key (S3 default encryption is used instead).
     "DataCaptureConfigSummary": ["KmsKeyId"],
+}
+
+# Resources whose read operation names the resource by a member its response does not carry
+# (GetModelMonitorConfig takes ModelMonitorConfigNameOrArn and returns ModelMonitorConfigArn).
+# Key: resource name, Value: dict of that input member -> the response member that supplies it.
+# The generator then treats the response member as the identifying attribute: create() reads
+# it from the response, get_all() finds it in the summaries, and refresh/update/delete and the
+# resource's additional object methods pass it where the input member is required.
+RESOURCE_IDENTIFIER_ALIASES = {
+    "ModelMonitorConfig": {"ModelMonitorConfigNameOrArn": "ModelMonitorConfigArn"},
 }
 
 # Members where the generated primitive type should be replaced with a PipelineVariable

@@ -47,6 +47,21 @@ def _make_mock_job(**overrides):
 
 
 class TestAgentRFTJobProperties:
+    def test_max_runtime_in_seconds_absent(self):
+        assert AgentRFTJob(_make_mock_job()).max_runtime_in_seconds is None
+
+    def test_max_runtime_in_seconds_present(self):
+        doc = json.loads(SAMPLE_CONFIG_DOC)
+        doc["StoppingCondition"] = {"MaxRuntimeInSeconds": 7200}
+        job = _make_mock_job(job_config_document=json.dumps(doc))
+        assert AgentRFTJob(job).max_runtime_in_seconds == 7200
+
+    def test_max_runtime_in_seconds_null_stopping_condition(self):
+        doc = json.loads(SAMPLE_CONFIG_DOC)
+        doc["StoppingCondition"] = None
+        job = _make_mock_job(job_config_document=json.dumps(doc))
+        assert AgentRFTJob(job).max_runtime_in_seconds is None
+
     def test_delegated_properties(self):
         job = _make_mock_job()
         rft = AgentRFTJob(job)
@@ -158,6 +173,37 @@ class TestAgentRFTJobLifecycle:
         rft.wait(max_log_lines=50)
         mock_wait.assert_called_once_with(
             job, poll=5, timeout=3000, description="test desc", max_log_lines=50
+        )
+
+    @patch("sagemaker.train.budget.job.wait_with_budget")
+    def test_budget_wait_passes_core_job_and_has_no_wall_clock_timeout(self, mock_budget_wait):
+        job = _make_mock_job()
+        AgentRFTJob(job).wait(max_budget_usd=45, warn_at_percent=(50,))
+        mock_budget_wait.assert_called_once_with(
+            job,
+            max_budget_usd=45,
+            max_billed_tokens=None,
+            poll=60,
+            timeout=None,
+            warn_at_percent=(50,),
+        )
+
+    @patch("sagemaker.train.budget.job.wait_with_budget")
+    def test_budget_wait_keeps_explicit_poll_and_timeout(self, mock_budget_wait):
+        job = _make_mock_job()
+        AgentRFTJob(job).wait(poll=20, timeout=600, max_billed_tokens=1000)
+        mock_budget_wait.assert_called_once_with(
+            job, max_budget_usd=None, max_billed_tokens=1000, poll=20, timeout=600
+        )
+
+    @patch("sagemaker.train.common_utils.job_wait.wait")
+    def test_wait_without_budget_keeps_explicit_no_timeout(self, mock_wait):
+        job = _make_mock_job()
+        rft = AgentRFTJob(job)
+        rft.description = "d"
+        rft.wait(timeout=None)
+        mock_wait.assert_called_once_with(
+            job, poll=5, timeout=None, description="d", max_log_lines=20
         )
 
     def test_from_job(self):

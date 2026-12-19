@@ -12,7 +12,10 @@
 # language governing permissions and limitations under the License.
 """Unit tests for BedrockModelBuilder."""
 
+import io
 import json
+import tarfile
+
 import pytest
 from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
@@ -20,7 +23,11 @@ from botocore.exceptions import ClientError
 from sagemaker.core.resources import TrainingJob
 from sagemaker.core.shapes import ModelArtifacts, OutputDataConfig
 from sagemaker.core.utils.utils import Unassigned
-from sagemaker.serve.bedrock_model_builder import BedrockModelBuilder, _is_nova_model
+from sagemaker.serve.bedrock_model_builder import (
+    BedrockModelBuilder,
+    _is_nova_model,
+    _tar_member_relative_key,
+)
 
 MODULE = "sagemaker.serve.bedrock_model_builder"
 
@@ -100,9 +107,10 @@ class TestInit:
 
     def test_with_model(self):
         m = Mock()
-        with patch.object(
-            BedrockModelBuilder, "_fetch_model_package", return_value=Mock()
-        ), patch.object(BedrockModelBuilder, "_get_s3_artifacts", return_value="s3://b/k"):
+        with (
+            patch.object(BedrockModelBuilder, "_fetch_model_package", return_value=Mock()),
+            patch.object(BedrockModelBuilder, "_get_s3_artifacts", return_value="s3://b/k"),
+        ):
             b = BedrockModelBuilder(model=m)
         assert b.model is m
         assert b.s3_model_artifacts == "s3://b/k"
@@ -128,7 +136,11 @@ class TestClients:
         c1 = b._get_sagemaker_client()
         c2 = b._get_sagemaker_client()
         assert c1 is c2
-        b.boto_session.client.assert_called_once_with("sagemaker")
+        # Built once, through SageMakerClient on the builder's boto session.
+        sagemaker_calls = [
+            c for c in b.boto_session.client.call_args_list if c.args[0] == "sagemaker"
+        ]
+        assert len(sagemaker_calls) == 1
 
     def test_injected_bedrock_client(self):
         b = _builder()
@@ -159,9 +171,11 @@ class TestFetchModelPackage:
         b = _builder()
         b.model = Mock()
         # ModelPackage = type(b.model) so isinstance matches; others are sentinels
-        with patch(f"{MODULE}.ModelPackage", type(b.model)), patch(
-            f"{MODULE}.TrainingJob", _SentinelA
-        ), patch(f"{MODULE}.ModelTrainer", _SentinelB):
+        with (
+            patch(f"{MODULE}.ModelPackage", type(b.model)),
+            patch(f"{MODULE}.TrainingJob", _SentinelA),
+            patch(f"{MODULE}.ModelTrainer", _SentinelB),
+        ):
             result = b._fetch_model_package()
         assert result is b.model
 
@@ -178,9 +192,11 @@ class TestFetchModelPackage:
             def get(arn):
                 return expected
 
-        with patch(f"{MODULE}.ModelPackage", _FakeModelPackage), patch(
-            f"{MODULE}.TrainingJob", type(b.model)
-        ), patch(f"{MODULE}.ModelTrainer", _SentinelA):
+        with (
+            patch(f"{MODULE}.ModelPackage", _FakeModelPackage),
+            patch(f"{MODULE}.TrainingJob", type(b.model)),
+            patch(f"{MODULE}.ModelTrainer", _SentinelA),
+        ):
             result = b._fetch_model_package()
         assert result is expected
 
@@ -195,9 +211,11 @@ class TestFetchModelPackage:
             def get(arn):
                 return expected
 
-        with patch(f"{MODULE}.ModelPackage", _FakeModelPackage), patch(
-            f"{MODULE}.TrainingJob", _SentinelA
-        ), patch(f"{MODULE}.ModelTrainer", type(b.model)):
+        with (
+            patch(f"{MODULE}.ModelPackage", _FakeModelPackage),
+            patch(f"{MODULE}.TrainingJob", _SentinelA),
+            patch(f"{MODULE}.ModelTrainer", type(b.model)),
+        ):
             result = b._fetch_model_package()
         assert result is expected
 
@@ -220,14 +238,13 @@ class TestFetchModelPackage:
             def get(arn):
                 return expected
 
-        with patch(f"{MODULE}.ModelPackage", _FakeModelPackage), patch(
-            f"{MODULE}.TrainingJob", type(None)
-        ), patch(f"{MODULE}.ModelTrainer", type(None)), patch(
-            f"{MODULE}.MultiTurnRLTrainer", type(None)
-        ), patch(
-            f"{MODULE}.AgentRFTJob", type(None)
-        ), patch(
-            f"{MODULE}.BaseTrainer", type(mock_trainer)
+        with (
+            patch(f"{MODULE}.ModelPackage", _FakeModelPackage),
+            patch(f"{MODULE}.TrainingJob", type(None)),
+            patch(f"{MODULE}.ModelTrainer", type(None)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", type(None)),
+            patch(f"{MODULE}.AgentRFTJob", type(None)),
+            patch(f"{MODULE}.BaseTrainer", type(mock_trainer)),
         ):
             result = b._fetch_model_package()
         assert result is expected
@@ -240,12 +257,12 @@ class TestFetchModelPackage:
         mock_trainer._latest_training_job.output_model_package_arn = None
         b.model = mock_trainer
 
-        with patch(f"{MODULE}.TrainingJob", type(None)), patch(
-            f"{MODULE}.ModelTrainer", type(None)
-        ), patch(f"{MODULE}.MultiTurnRLTrainer", type(None)), patch(
-            f"{MODULE}.AgentRFTJob", type(None)
-        ), patch(
-            f"{MODULE}.BaseTrainer", type(mock_trainer)
+        with (
+            patch(f"{MODULE}.TrainingJob", type(None)),
+            patch(f"{MODULE}.ModelTrainer", type(None)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", type(None)),
+            patch(f"{MODULE}.AgentRFTJob", type(None)),
+            patch(f"{MODULE}.BaseTrainer", type(mock_trainer)),
         ):
             result = b._fetch_model_package()
         assert result is None
@@ -257,12 +274,12 @@ class TestFetchModelPackage:
         mock_trainer._latest_training_job = None
         b.model = mock_trainer
 
-        with patch(f"{MODULE}.TrainingJob", type(None)), patch(
-            f"{MODULE}.ModelTrainer", type(None)
-        ), patch(f"{MODULE}.MultiTurnRLTrainer", type(None)), patch(
-            f"{MODULE}.AgentRFTJob", type(None)
-        ), patch(
-            f"{MODULE}.BaseTrainer", type(mock_trainer)
+        with (
+            patch(f"{MODULE}.TrainingJob", type(None)),
+            patch(f"{MODULE}.ModelTrainer", type(None)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", type(None)),
+            patch(f"{MODULE}.AgentRFTJob", type(None)),
+            patch(f"{MODULE}.BaseTrainer", type(mock_trainer)),
         ):
             result = b._fetch_model_package()
         assert result is None
@@ -294,8 +311,11 @@ class TestGetS3Artifacts:
         b = _builder()
         b.model = Mock()
         b.model_package = _make_model_package(c)
-        with patch(f"{MODULE}.TrainingJob", type(b.model)), patch.object(
-            BedrockModelBuilder, "_get_checkpoint_uri_from_manifest", return_value="s3://b/ckpt"
+        with (
+            patch(f"{MODULE}.TrainingJob", type(b.model)),
+            patch.object(
+                BedrockModelBuilder, "_get_checkpoint_uri_from_manifest", return_value="s3://b/ckpt"
+            ),
         ):
             result = b._get_s3_artifacts()
         assert result == "s3://b/ckpt"
@@ -577,8 +597,11 @@ class TestDeploy:
             "importedModelArn": "arn:aws:bedrock:us-west-2:123:imported-model/abc",
         }
 
-        with patch(f"{MODULE}.time.sleep"), patch.object(
-            b, "_extract_tar_gz_to_s3", return_value="s3://b/extracted/checkpoints/hf/"
+        with (
+            patch(f"{MODULE}.time.sleep"),
+            patch.object(
+                b, "_extract_tar_gz_to_s3", return_value="s3://b/extracted/checkpoints/hf/"
+            ),
         ):
             result = b.deploy(job_name="j", imported_model_name="m", role_arn="r")
 
@@ -602,8 +625,11 @@ class TestDeploy:
             "importedModelName": "m",
         }
 
-        with patch(f"{MODULE}.time.sleep"), patch.object(
-            b, "_extract_tar_gz_to_s3", return_value="s3://b/extracted/checkpoints/hf/"
+        with (
+            patch(f"{MODULE}.time.sleep"),
+            patch.object(
+                b, "_extract_tar_gz_to_s3", return_value="s3://b/extracted/checkpoints/hf/"
+            ),
         ):
             b.deploy(job_name="j", imported_model_name="m", role_arn="r")
 
@@ -707,11 +733,10 @@ class TestDeploy:
         b._bedrock_client = Mock()
         b._bedrock_client.create_custom_model.return_value = {"modelArn": "model-arn"}
 
-        with patch(
-            f"{MODULE}.resolve_and_validate_role", return_value="auto-role"
-        ) as mock_resolve, patch.object(
-            b, "create_deployment", return_value={"ok": True}
-        ) as mock_create_deploy:
+        with (
+            patch(f"{MODULE}.resolve_and_validate_role", return_value="auto-role") as mock_resolve,
+            patch.object(b, "create_deployment", return_value={"ok": True}) as mock_create_deploy,
+        ):
             b.deploy(custom_model_name="m")
 
         mock_resolve.assert_called_once_with(
@@ -736,9 +761,10 @@ class TestDeploy:
             "importedModelName": "m",
         }
 
-        with patch(
-            f"{MODULE}.resolve_and_validate_role", return_value="auto-role"
-        ) as mock_resolve, patch(f"{MODULE}.time.sleep"):
+        with (
+            patch(f"{MODULE}.resolve_and_validate_role", return_value="auto-role") as mock_resolve,
+            patch(f"{MODULE}.time.sleep"),
+        ):
             b.deploy(job_name="j", imported_model_name="m")
 
         mock_resolve.assert_called_once_with(
@@ -824,17 +850,15 @@ class TestDeploy:
         )
         mock_trainer._latest_training_job = mock_training_job
 
-        with patch(f"{MODULE}.ModelPackage", _SentinelA), patch(
-            f"{MODULE}.TrainingJob", _SentinelB
-        ), patch(f"{MODULE}.ModelTrainer", type(mock_trainer)), patch(
-            f"{MODULE}.MultiTurnRLTrainer", _SentinelA
-        ), patch(
-            f"{MODULE}.AgentRFTJob", _SentinelA
-        ), patch(
-            f"{MODULE}.is_restricted_model_package", return_value=False
-        ), patch(
-            f"{MODULE}.Session"
-        ) as mock_session:
+        with (
+            patch(f"{MODULE}.ModelPackage", _SentinelA),
+            patch(f"{MODULE}.TrainingJob", _SentinelB),
+            patch(f"{MODULE}.ModelTrainer", type(mock_trainer)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", _SentinelA),
+            patch(f"{MODULE}.AgentRFTJob", _SentinelA),
+            patch(f"{MODULE}.is_restricted_model_package", return_value=False),
+            patch(f"{MODULE}.Session") as mock_session,
+        ):
             mock_session.return_value.boto_session = Mock()
             b = BedrockModelBuilder(model=mock_trainer)
 
@@ -1188,17 +1212,15 @@ class TestGetS3ArtifactsFromTrainingJob:
         mock_training_job.model_artifacts.s3_model_artifacts = "s3://bucket/checkpoint/"
         mock_trainer._latest_training_job = mock_training_job
 
-        with patch(f"{MODULE}.ModelPackage", _SentinelA), patch(
-            f"{MODULE}.TrainingJob", _SentinelB
-        ), patch(f"{MODULE}.ModelTrainer", type(mock_trainer)), patch(
-            f"{MODULE}.MultiTurnRLTrainer", _SentinelA
-        ), patch(
-            f"{MODULE}.AgentRFTJob", _SentinelA
-        ), patch(
-            f"{MODULE}.is_restricted_model_package", return_value=False
-        ), patch(
-            f"{MODULE}.Session"
-        ) as mock_session:
+        with (
+            patch(f"{MODULE}.ModelPackage", _SentinelA),
+            patch(f"{MODULE}.TrainingJob", _SentinelB),
+            patch(f"{MODULE}.ModelTrainer", type(mock_trainer)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", _SentinelA),
+            patch(f"{MODULE}.AgentRFTJob", _SentinelA),
+            patch(f"{MODULE}.is_restricted_model_package", return_value=False),
+            patch(f"{MODULE}.Session") as mock_session,
+        ):
             mock_session.return_value.boto_session = Mock()
             b = BedrockModelBuilder(model=mock_trainer)
 
@@ -1209,17 +1231,15 @@ class TestGetS3ArtifactsFromTrainingJob:
         mock_trainer = Mock()
         mock_trainer._latest_training_job = None
 
-        with patch(f"{MODULE}.ModelPackage", _SentinelA), patch(
-            f"{MODULE}.TrainingJob", _SentinelB
-        ), patch(f"{MODULE}.ModelTrainer", type(mock_trainer)), patch(
-            f"{MODULE}.MultiTurnRLTrainer", _SentinelA
-        ), patch(
-            f"{MODULE}.AgentRFTJob", _SentinelA
-        ), patch(
-            f"{MODULE}.is_restricted_model_package", return_value=False
-        ), patch(
-            f"{MODULE}.Session"
-        ) as mock_session:
+        with (
+            patch(f"{MODULE}.ModelPackage", _SentinelA),
+            patch(f"{MODULE}.TrainingJob", _SentinelB),
+            patch(f"{MODULE}.ModelTrainer", type(mock_trainer)),
+            patch(f"{MODULE}.MultiTurnRLTrainer", _SentinelA),
+            patch(f"{MODULE}.AgentRFTJob", _SentinelA),
+            patch(f"{MODULE}.is_restricted_model_package", return_value=False),
+            patch(f"{MODULE}.Session") as mock_session,
+        ):
             mock_session.return_value.boto_session = Mock()
             b = BedrockModelBuilder(model=mock_trainer)
 
@@ -1312,9 +1332,11 @@ class TestResolveModelSourceId:
         )
         b.s3_model_artifacts = None
 
-        with patch(f"{MODULE}.TrainingJob", _SentinelA), patch(
-            f"{MODULE}.ModelTrainer", _SentinelB
-        ), patch(f"{MODULE}.BaseTrainer", _SentinelC):
+        with (
+            patch(f"{MODULE}.TrainingJob", _SentinelA),
+            patch(f"{MODULE}.ModelTrainer", _SentinelB),
+            patch(f"{MODULE}.BaseTrainer", _SentinelC),
+        ):
             result = b._resolve_nova_model_source_id()
 
         assert result == "arn:aws:sagemaker:us-west-2:123456789012:model-package/my-pkg"
@@ -1326,9 +1348,11 @@ class TestResolveModelSourceId:
         b.model_package = None
         b.s3_model_artifacts = "s3://my-bucket/checkpoints/"
 
-        with patch(f"{MODULE}.TrainingJob", _SentinelA), patch(
-            f"{MODULE}.ModelTrainer", _SentinelB
-        ), patch(f"{MODULE}.BaseTrainer", _SentinelC):
+        with (
+            patch(f"{MODULE}.TrainingJob", _SentinelA),
+            patch(f"{MODULE}.ModelTrainer", _SentinelB),
+            patch(f"{MODULE}.BaseTrainer", _SentinelC),
+        ):
             result = b._resolve_nova_model_source_id()
 
         assert result == "s3://my-bucket/checkpoints/"
@@ -1490,10 +1514,13 @@ class TestOSSModelReuseDeploy:
             "modelName": "existing",
         }
 
-        with patch(
-            f"{MODULE}.find_existing_imported_model",
-            return_value="arn:aws:bedrock:us-west-2:123:imported-model/existing",
-        ), patch(f"{MODULE}.find_existing_model_import_job") as mock_find_job:
+        with (
+            patch(
+                f"{MODULE}.find_existing_imported_model",
+                return_value="arn:aws:bedrock:us-west-2:123:imported-model/existing",
+            ),
+            patch(f"{MODULE}.find_existing_model_import_job") as mock_find_job,
+        ):
             result = b.deploy(
                 job_name="j", imported_model_name="m", role_arn="r", reuse_resources=True
             )
@@ -1517,9 +1544,11 @@ class TestOSSModelReuseDeploy:
             "importedModelName": "reused-model",
         }
 
-        with patch(f"{MODULE}.find_existing_imported_model", return_value=None), patch(
-            f"{MODULE}.find_existing_model_import_job", return_value=job_arn
-        ), patch(f"{MODULE}.time.sleep"):
+        with (
+            patch(f"{MODULE}.find_existing_imported_model", return_value=None),
+            patch(f"{MODULE}.find_existing_model_import_job", return_value=job_arn),
+            patch(f"{MODULE}.time.sleep"),
+        ):
             result = b.deploy(
                 job_name="j", imported_model_name="m", role_arn="r", reuse_resources=True
             )
@@ -1539,9 +1568,11 @@ class TestOSSModelReuseDeploy:
             "importedModelName": "new-model",
         }
 
-        with patch(f"{MODULE}.find_existing_imported_model", return_value=None), patch(
-            f"{MODULE}.find_existing_model_import_job", return_value=None
-        ), patch(f"{MODULE}.time.sleep"):
+        with (
+            patch(f"{MODULE}.find_existing_imported_model", return_value=None),
+            patch(f"{MODULE}.find_existing_model_import_job", return_value=None),
+            patch(f"{MODULE}.time.sleep"),
+        ):
             result = b.deploy(
                 job_name="j", imported_model_name="m", role_arn="r", reuse_resources=True
             )
@@ -1559,8 +1590,9 @@ class TestOSSModelReuseDeploy:
             "importedModelName": "m",
         }
 
-        with patch(f"{MODULE}.find_existing_imported_model") as mock_find, patch(
-            f"{MODULE}.time.sleep"
+        with (
+            patch(f"{MODULE}.find_existing_imported_model") as mock_find,
+            patch(f"{MODULE}.time.sleep"),
         ):
             b.deploy(job_name="j", imported_model_name="m", role_arn="r")
 
@@ -1587,9 +1619,11 @@ class TestOSSModelReuseDeploy:
             "importedModelName": "m",
         }
 
-        with patch(f"{MODULE}.find_existing_imported_model") as mock_find, patch(
-            f"{MODULE}.find_existing_model_import_job", return_value=None
-        ), patch(f"{MODULE}.time.sleep"):
+        with (
+            patch(f"{MODULE}.find_existing_imported_model") as mock_find,
+            patch(f"{MODULE}.find_existing_model_import_job", return_value=None),
+            patch(f"{MODULE}.time.sleep"),
+        ):
             mock_find.return_value = None
             b.deploy(job_name="j", imported_model_name="m", role_arn="r", reuse_resources=True)
 
@@ -1609,9 +1643,11 @@ class TestOSSModelReuseDeploy:
         }
         user_tag = {"key": "team", "value": "ml-platform"}
 
-        with patch(f"{MODULE}.find_existing_imported_model", return_value=None), patch(
-            f"{MODULE}.find_existing_model_import_job", return_value=None
-        ), patch(f"{MODULE}.time.sleep"):
+        with (
+            patch(f"{MODULE}.find_existing_imported_model", return_value=None),
+            patch(f"{MODULE}.find_existing_model_import_job", return_value=None),
+            patch(f"{MODULE}.time.sleep"),
+        ):
             b.deploy(
                 job_name="j",
                 imported_model_name="m",
@@ -1625,3 +1661,126 @@ class TestOSSModelReuseDeploy:
         assert user_tag in tags
         source_tag = {"key": "sagemaker.amazonaws.com/model-source", "value": "s3://bucket/path/"}
         assert source_tag in tags
+
+
+# ── _extract_tar_gz_to_s3 ───────────────────────────────────────────────────
+
+
+def _tar_gz_bytes(members):
+    """Build an in-memory tar.gz from (name, content) pairs.
+
+    A content of None adds a directory entry instead of a file.
+    """
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, content in members:
+            info = tarfile.TarInfo(name=name)
+            if content is None:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            else:
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+    return buf.getvalue()
+
+
+def _extract_with_members(members):
+    """Run _extract_tar_gz_to_s3 against a fake S3 client and return put_object keys."""
+    s3_client = Mock()
+    s3_client.list_objects_v2.return_value = {"KeyCount": 0}
+    s3_client.get_object.return_value = {"Body": io.BytesIO(_tar_gz_bytes(members))}
+    b = object.__new__(BedrockModelBuilder)
+    b.boto_session = Mock()
+    b.boto_session.client.return_value = s3_client
+
+    uri = b._extract_tar_gz_to_s3("s3://bucket/jobs/run/output/model.tar.gz")
+
+    assert uri == "s3://bucket/jobs/run/output/extracted/"
+    return {c.kwargs["Key"]: c.kwargs["Body"] for c in s3_client.put_object.call_args_list}
+
+
+class TestTarMemberRelativeKey:
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("config.json", "config.json"),
+            ("checkpoints/hf/config.json", "checkpoints/hf/config.json"),
+            ("./config.json", "config.json"),
+            ("./checkpoints//hf/./config.json", "checkpoints/hf/config.json"),
+            ("model..safetensors", "model..safetensors"),
+            ("a\\b.json", "a\\b.json"),
+        ],
+    )
+    def test_normalizes_relative_names(self, name, expected):
+        assert _tar_member_relative_key(name) == expected
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            ".",
+            "./",
+            "/config.json",
+            "\\config.json",
+            "C:/config.json",
+            "../config.json",
+            "a/../../config.json",
+            "a\\..\\config.json",
+        ],
+    )
+    def test_rejects_unsupported_names(self, name):
+        assert _tar_member_relative_key(name) is None
+
+
+class TestExtractTarGzToS3:
+    def test_uploads_members_under_extract_prefix(self):
+        keys = _extract_with_members(
+            [("config.json", b"{}"), ("./checkpoints/hf/model.safetensors", b"weights")]
+        )
+
+        assert keys == {
+            "jobs/run/output/extracted/config.json": b"{}",
+            "jobs/run/output/extracted/checkpoints/hf/model.safetensors": b"weights",
+        }
+
+    def test_skips_directory_members(self):
+        keys = _extract_with_members(
+            [("./", None), ("./checkpoints", None), ("./checkpoints/config.json", b"{}")]
+        )
+
+        assert keys == {"jobs/run/output/extracted/checkpoints/config.json": b"{}"}
+
+    def test_names_normalizing_to_same_key_keep_last_member(self):
+        keys = _extract_with_members([("./config.json", b"first"), ("config.json", b"second")])
+
+        assert keys == {"jobs/run/output/extracted/config.json": b"second"}
+
+    def test_skips_members_with_unsupported_paths(self, caplog):
+        with caplog.at_level("WARNING"):
+            keys = _extract_with_members(
+                [("config.json", b"{}"), ("../other/file.txt", b"x"), ("/abs/file.txt", b"y")]
+            )
+
+        assert keys == {"jobs/run/output/extracted/config.json": b"{}"}
+        assert "Skipped 2 archive member(s)" in caplog.text
+
+    def test_raises_with_skipped_count_when_all_members_skipped(self):
+        with pytest.raises(RuntimeError, match="2 archive member\\(s\\) were skipped"):
+            _extract_with_members([("../file.txt", b"x"), ("/abs/file.txt", b"y")])
+
+    def test_raises_when_archive_has_no_files(self):
+        with pytest.raises(RuntimeError, match="No files found"):
+            _extract_with_members([("./", None)])
+
+    def test_skips_extraction_when_prefix_exists(self):
+        s3_client = Mock()
+        s3_client.list_objects_v2.return_value = {"KeyCount": 1}
+        b = object.__new__(BedrockModelBuilder)
+        b.boto_session = Mock()
+        b.boto_session.client.return_value = s3_client
+
+        uri = b._extract_tar_gz_to_s3("s3://bucket/jobs/model.tar.gz")
+
+        assert uri == "s3://bucket/jobs/extracted/"
+        s3_client.get_object.assert_not_called()
+        s3_client.put_object.assert_not_called()

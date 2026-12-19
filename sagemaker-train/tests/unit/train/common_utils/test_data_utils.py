@@ -23,6 +23,24 @@ class TestIsMultimodalData(unittest.TestCase):
     """Test multimodal data detection functionality."""
 
     @patch(PATCH_LOAD)
+    def test_pipeline_variable_is_not_scanned(self, mock_load):
+        """A dataset known only at pipeline execution has no records to read."""
+        from sagemaker.core.workflow.parameters import ParameterString
+
+        self.assertFalse(is_multimodal_data(ParameterString(name="TrainData")))
+        mock_load.assert_not_called()
+
+    @patch(PATCH_LOAD)
+    def test_dataset_source_placeholder_is_not_scanned(self, mock_load):
+        """A DatasetSource whose ARN is a pipeline variable has no records to read."""
+        from sagemaker.core.workflow.parameters import ParameterString
+        from sagemaker.core.training.configs import DatasetSource
+
+        dataset = DatasetSource(dataset_arn=ParameterString(name="TrainDatasetArn"))
+        self.assertFalse(is_multimodal_data(dataset))
+        mock_load.assert_not_called()
+
+    @patch(PATCH_LOAD)
     def test_detects_image_content(self, mock_load):
         """Test detection of image content in messages."""
         data = [

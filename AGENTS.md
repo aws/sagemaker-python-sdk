@@ -70,6 +70,37 @@ in scope. Mappings follow [`migration.md`](./migration.md).
 Removed in v3 with **no** direct replacement (do not invent shims): MXNet, Chainer,
 RLEstimator, Training Compiler.
 
+## Experimental APIs
+
+Some v3 APIs are marked **experimental**: a class, function or parameter decorated with
+`@experimental(since="3.x.y")` or `@experimental_parameter(...)` from
+`sagemaker.core.experimental`. Such an API ships in a regular release but sits outside the
+compatibility promise: it may change or be removed in a later **minor** release without a
+deprecation cycle (user-facing policy:
+[Experimental APIs](https://sagemaker.readthedocs.io/en/stable/lifecycle.html#experimental-apis)).
+You can recognize one by the decorator above its definition in the source, the
+"Experimental (added in ...)" warning box in its docstring and API reference page, the
+`SageMakerExperimentalWarning` it emits when used, or programmatically with
+`sagemaker.core.experimental.is_experimental(obj)`.
+
+When **writing usage code**:
+
+- Prefer a stable API when one covers the task; use an experimental one when the task needs
+  it or the user asks for it.
+- When you use one, **say so** in your answer and in a code comment, and **pin the exact
+  `sagemaker` version** the snippet was written against (e.g. `pip install sagemaker==3.28.0`),
+  because a later minor release may change the API.
+- Keep experimental APIs out of production templates, shared libraries and CI pipelines
+  unless the user explicitly accepts the risk.
+- Do not silence `SageMakerExperimentalWarning` in generated code unless the user asks; the
+  warning is how the end user learns the API may change.
+- Do not guess an API's status from memory: check the installed version's source or docstring.
+
+When **contributing** a new public API whose contract or shapes may still change after it
+ships, mark it with `@experimental(since="<first release>")` as the outermost decorator, and
+remove the decorator (noting it in the PR description) once it is stable. Details:
+[CONTRIBUTING.md § Mark New APIs as Experimental](./CONTRIBUTING.md#mark-new-apis-as-experimental).
+
 ## Contributing workflow
 
 - **Setup:** create a virtualenv, then install the package with test extras (see
@@ -91,7 +122,9 @@ RLEstimator, Training Compiler.
 2. **Self-check** the output for any banned v2 pattern (if a migration MCP tool such as
    `sagemaker-sdk-helper` is available, call its validate/transform tools).
 3. If a v2 pattern is found, fix it to v3 and re-check until clean.
-4. Only then present the code.
+4. If the code uses an **experimental** API (see [Experimental APIs](#experimental-apis)),
+   say so and pin the exact `sagemaker` version.
+5. Only then present the code.
 
 ## Code conventions (examples & docstrings)
 

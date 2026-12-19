@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Optional, Tuple, Union
 from botocore.exceptions import ClientError
 
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
+from sagemaker.core.shapes import DatasetSource
 from sagemaker.core.s3 import parse_s3_url
 from sagemaker.ai_registry.dataset import DataSet
 
@@ -234,10 +236,22 @@ def is_multimodal_data(dataset: Union[str, "DataSet"]) -> bool:
     Args:
         dataset: S3 URI or local dataset (.jsonl or .json), or a DataSet object.
             For DataSet objects, the .source attribute is used to get the S3 URI.
+            A PipelineVariable, or a DatasetSource whose ARN is one, is not scanned
+            and returns False. A DatasetSource with a literal ARN is checked like the
+            ARN string.
 
     Returns:
         True if multimodal fields detected, False otherwise
     """
+
+    if isinstance(dataset, DatasetSource):
+        dataset = dataset.dataset_arn
+    if isinstance(dataset, PipelineVariable):
+        logger.info(
+            "Training dataset is a pipeline variable and cannot be scanned before execution. "
+            "Treating it as text-only. Set is_multimodal explicitly for multimodal data."
+        )
+        return False
 
     logger.debug(f"Auto-detecting whether dataset is multimodal: {dataset}")
 

@@ -1,6 +1,6 @@
 """RLAIF (Reinforcement Learning from AI Feedback) trainer for SageMaker fine-tuning."""
 
-from typing import Any, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Union
 import logging
 from sagemaker.train.base_trainer import BaseTrainer
 from sagemaker.train.common import TrainingType, CustomizationTechnique, JOB_TYPE
@@ -11,6 +11,7 @@ from sagemaker.core.resources import (
     ModelPackage,
 )
 from sagemaker.core.shapes import VpcConfig
+from sagemaker.core.training.configs import TrainingJobCompute
 from sagemaker.core.workflow.pipeline_capture import capture_training_request
 from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_by_pipeline
 from sagemaker.train.defaults import TrainDefaults
@@ -24,6 +25,7 @@ from sagemaker.train.common_utils.finetune_utils import (
     _validate_and_resolve_model_package_group,
     _extract_evaluator_arn,
     _resolve_model_and_name,
+    _resolve_model_with_checkpoint,
     _create_input_data_config,
     _convert_input_data_to_channels,
     _create_output_config,
@@ -107,6 +109,10 @@ class RLAIFTrainer(BaseTrainer):
         mlflow_resource_arn (Optional[Union[str, MlflowTrackingServer]]):
             The MLflow tracking server ARN for experiment tracking.
             If not specified, uses default MLflow experience.
+            Serverful (SMTJ) compute: the job is linked to an MLflow run only when you also
+            pass ``mlflow_experiment_id`` and ``mlflow_run_id`` of a run created in advance in
+            this app. With the app and names alone, the container logs to the run its recipe
+            names and nothing ties that run to the job.
         mlflow_experiment_name (Optional[str]):
             The MLflow experiment name for organizing runs.
         mlflow_run_name (Optional[str]):
@@ -136,6 +142,44 @@ class RLAIFTrainer(BaseTrainer):
             Configuration for SNS notifications on job status changes. Requires 'sns_topic_arn'.
             Optional keys: 'events' ["Completed", "Failed", "Stopped"], 'event_bus_arn',
             and 'job_name_prefix'. If not specified, no notifications are sent.
+        compute (Optional[TrainingJobCompute]):
+            Run on serverful SageMaker Training Job instances (``TrainingJobCompute`` with
+            ``instance_type`` or ``instance_preferences``) instead of serverless. The recipe
+            comes from the model, technique and training type (or ``recipe_name``), never from
+            the instance. The judge is the Bedrock model in ``reward_model_id``; the job's
+            execution role needs ``bedrock:InvokeModel`` on it. Custom evaluator prompts
+            (an Evaluator, an evaluator ARN or a registered prompt name) are not available
+            serverful; use a preset ``reward_prompt`` name.
+            The verl RL recipes need an instance with 8 or more GPUs, because the recipe
+            fixes ``trainer.n_gpus_per_node`` at 8.
+            With ``instance_preferences`` the recipe is rendered once, from the first entry, and
+            the whole ordered list is sent to the service, which may place the job on any entry.
+            The recipe's node and GPU counts are fixed in the recipe (``trainer.num_nodes``,
+            ``devices``, ``n_gpus_per_node``), not taken from the entry the job lands on, and
+            the container reads the real topology at run time. The verl SFT and DPO recipes
+            adapt to it; other families are not verified. A mixed list is therefore safe only
+            for recipes that adapt.
+            Default None (serverless).
+        recipe_name (Optional[str]):
+            Serverful (SMTJ) compute only. Name of the Hub recipe to use, as listed by
+            ``list_serverful_recipes``. Without it the recipe is chosen from the model,
+            technique and training type, never from the instance. The named instance(s) must
+            fit the recipe's supported instances.
+        mlflow_experiment_id (Optional[str]):
+            Serverful (SMTJ) compute only. ID of the experiment that holds ``mlflow_run_id``.
+            Needs ``mlflow_resource_arn`` and ``mlflow_run_id``.
+        mlflow_run_id (Optional[str]):
+            Serverful (SMTJ) compute only. ID of an MLflow run created in advance in the app
+            ``mlflow_resource_arn``. The job is linked to it through the
+            ``SageMaker.Mlflow*`` hyperparameters, so its metrics land in that run. Needs
+            ``mlflow_resource_arn`` and ``mlflow_experiment_id``.
+            Under a ``PipelineSession`` the id is written into the pipeline definition, so every
+            execution of that pipeline logs to the same run.
+        enforce_sequence_length (bool):
+            Serverful (SMTJ) compute only. By default length options (``max_prompt_length``,
+            ``max_response_length``) are not capped at the recipe's sequence length, so a larger
+            value is sent as given and the instance must hold it. Set True to keep the recipe's
+            sequence length as the ceiling. Serverless always keeps the ceiling.
     """
 
     _customization_technique = CustomizationTechnique.RLAIF.value
@@ -162,17 +206,45 @@ class RLAIFTrainer(BaseTrainer):
         sequence_length: Optional[str] = None,
         is_multimodal: Optional[bool] = None,
         notifications: Optional[Dict[str, Any]] = None,
+        compute: Optional[TrainingJobCompute] = None,
+        recipe_name: Optional[str] = None,
+        mlflow_experiment_id: Optional[str] = None,
+        mlflow_run_id: Optional[str] = None,
+        enforce_sequence_length: bool = False,
         **kwargs,
     ):
-        super().__init__(notifications=notifications, **kwargs)
+        super().__init__(
+            notifications=notifications,
+            recipe_name=recipe_name,
+            mlflow_experiment_id=mlflow_experiment_id,
+            mlflow_run_id=mlflow_run_id,
+            enforce_sequence_length=enforce_sequence_length,
+            **kwargs,
+        )
+
+        self.compute = compute
+        if compute is not None and not isinstance(compute, TrainingJobCompute):
+            raise TypeError(
+                "compute must be a TrainingJobCompute instance (serverful) or None "
+                f"(serverless), got {type(compute).__name__}"
+            )
 
         # Resolve model and model name
-        self.model, self._model_name = _resolve_model_and_name(model, self.sagemaker_session)
+        self.model, self._model_name, self.model_source = _resolve_model_with_checkpoint(
+            model,
+            self.base_model_name,
+            compute,
+            self.sagemaker_session,
+            resolve_fn=_resolve_model_and_name,
+        )
 
         self.training_type = training_type
-        self.model_package_group = _validate_and_resolve_model_package_group(
-            model, model_package_group
-        )
+        if compute is None:
+            self.model_package_group = _validate_and_resolve_model_package_group(
+                model, model_package_group
+            )
+        else:
+            self.model_package_group = model_package_group
         self.reward_model_id = self._validate_reward_model_id(reward_model_id)
         self.reward_prompt = reward_prompt
         self.mlflow_resource_arn = mlflow_resource_arn
@@ -196,6 +268,8 @@ class RLAIFTrainer(BaseTrainer):
                 self.sagemaker_session
                 or TrainDefaults.get_sagemaker_session(sagemaker_session=self.sagemaker_session),
                 sequence_length=self.sequence_length,
+                compute=self.compute,
+                recipe_name=recipe_name if isinstance(compute, TrainingJobCompute) else None,
             )
         )
 
@@ -243,6 +317,7 @@ class RLAIFTrainer(BaseTrainer):
         telemetry_params=BASE_TRAINER_TELEMETRY_PARAMS
         + [
             ("custom_reward_function", TelemetryParamType.ATTR_EXISTS),
+            ("compute", TelemetryParamType.ATTR_TYPE),
         ],
     )
     @runnable_by_pipeline
@@ -254,6 +329,7 @@ class RLAIFTrainer(BaseTrainer):
         wait_timeout: Optional[int] = None,
         poll: int = 5,
         dry_run: bool = False,
+        on_submit: Optional[Callable[[TrainingJob], None]] = None,
     ):
         """Execute the RLAIF training job.
 
@@ -275,10 +351,31 @@ class RLAIFTrainer(BaseTrainer):
                 If True, runs all validation (IAM, hyperparameters, infrastructure, data paths)
                 without submitting a job. Returns None on success, raises on validation failure.
                 Defaults to False.
+            on_submit (Optional[Callable[[TrainingJob], None]]):
+                Called once with the created ``TrainingJob`` as soon as the service accepts
+                it, before any wait. Use it to record the job name or ARN of a long run.
+                Not called for a ``dry_run``.
 
         Returns:
             TrainingJob: The SageMaker training job object, or None if dry_run=True.
         """
+        if isinstance(self.compute, TrainingJobCompute):
+            if getattr(self, "_evaluator_arn", None):
+                raise ValueError(
+                    "A custom reward_prompt (an Evaluator, an evaluator ARN or a registered "
+                    "prompt name) is not available with serverful compute. Use a preset "
+                    "reward_prompt name, or run on serverless compute."
+                )
+            return self._train_serverful_smtj(
+                training_dataset=training_dataset,
+                validation_dataset=validation_dataset,
+                wait=wait,
+                wait_timeout=wait_timeout,
+                poll=poll,
+                dry_run=dry_run,
+                on_submit=on_submit,
+            )
+
         sagemaker_session = TrainDefaults.get_sagemaker_session(
             sagemaker_session=self.sagemaker_session
         )
@@ -393,6 +490,7 @@ class RLAIFTrainer(BaseTrainer):
         except Exception as e:
             logger.error("Error: %s", e)
             raise e
+        self._record_submitted_job(training_job, on_submit)
 
         if wait:
             from sagemaker.train.common_utils.trainer_wait import wait as _wait
@@ -407,7 +505,6 @@ class RLAIFTrainer(BaseTrainer):
             except TimeoutExceededError as e:
                 logger.error("Error: %s", e)
 
-        self._latest_training_job = training_job
         return training_job
 
     def _process_hyperparameters(self):

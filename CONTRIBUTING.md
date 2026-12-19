@@ -17,6 +17,7 @@ information to effectively respond to your bug report or contribution.
   * [Run the Integration Tests](#run-the-integration-tests)
   * [Make and Test Your Change](#make-and-test-your-change)
   * [Instrument New Features with Telemetry](#instrument-new-features-with-telemetry)
+  * [Mark New APIs as Experimental](#mark-new-apis-as-experimental)
   * [Lint Your Change](#lint-your-change)
   * [Commit Your Change](#commit-your-change)
   * [Send a Pull Request](#send-a-pull-request)
@@ -139,6 +140,37 @@ that an AI coding agent (or a person) can follow — at
 To use it, point your agent at the SOP and provide its parameters (at minimum `target_path`
 and `feature_name`); the SOP documents the rest. The SOP is a guide you invoke on demand — it
 does **not** run automatically on pull requests — so you can equally follow its steps by hand.
+
+### Mark New APIs as Experimental
+
+If a new public API may still change based on user feedback, mark it **experimental**. It
+can then ship in a minor release and still change or be removed later without a deprecation
+cycle. Use `@experimental` from `sagemaker.core.experimental` for a class or function, or
+`@experimental_parameter` for one new parameter of an otherwise stable API, and always set
+`since=` to the release the API first ships in:
+
+```python
+from sagemaker.core.experimental import experimental, experimental_parameter
+
+@experimental(since="3.28.0")
+class PromptOptimizer:
+    """Optimize a prompt against a deployed model."""
+
+class Evaluator:
+    @experimental_parameter("grader", since="3.28.0")
+    def evaluate(self, dataset: str, grader: Optional[Grader] = None):
+        """Evaluate a dataset."""
+```
+
+The decorator adds an "Experimental" warning box to the docstring (rendered in the API
+reference) and emits a `SageMakerExperimentalWarning` when the API is used; users read what
+that means for them in [Experimental APIs](https://sagemaker.readthedocs.io/en/stable/lifecycle.html#experimental-apis).
+Keep `@experimental` as the outermost decorator, so the warning points at the caller's line
+and nothing above it (such as `@dataclass`) replaces the wrapped `__init__`; the exceptions
+are `@staticmethod`, `@classmethod` and `@property`, which go above it. Remove the decorator
+once the API is stable, and call that out in the PR description so it lands in the release
+notes. `sagemaker.core.experimental.list_experimental()` lists every experimental API with
+its `since` release.
 
 ### Lint Your Change
 

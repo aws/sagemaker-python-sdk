@@ -8,7 +8,7 @@ import pytest
 
 from sagemaker.ai_registry.dataset import DataSet
 from sagemaker.core.resources import Base, Job, ModelPackage, MlflowApp
-from sagemaker.core.shapes import Tag
+from sagemaker.core.shapes import StoppingCondition, Tag
 from sagemaker.core.workflow.execution_variables import ExecutionVariable
 from sagemaker.core.workflow.functions import Join
 from sagemaker.core.workflow.parameters import ParameterString
@@ -131,6 +131,7 @@ class TestJobConfigDocument:
         trainer.accept_eula = True
         trainer.kms_key_arn = overrides.get("kms_key_arn")
         trainer.networking = overrides.get("networking")
+        trainer.stopping_condition = overrides.get("stopping_condition")
         trainer.model = overrides.get("model", "test-model-id")
         trainer.validation_dataset = overrides.get("validation_dataset")
         trainer._model_arn = overrides.get("model_arn", MODEL_ARN)
@@ -321,6 +322,7 @@ class TestMlflowConfigNone:
         trainer.accept_eula = True
         trainer.kms_key_arn = None
         trainer.networking = None
+        trainer.stopping_condition = None
         trainer.model = "test-model-id"
         trainer.validation_dataset = None
         trainer._model_arn = MODEL_ARN
@@ -786,6 +788,7 @@ class TestDryRun:
         trainer.accept_eula = True
         trainer.kms_key_arn = None
         trainer.networking = None
+        trainer.stopping_condition = None
         trainer.model = "test-model-id"
         trainer.validation_dataset = None
         trainer._model_arn = MODEL_ARN
@@ -966,6 +969,7 @@ class TestPipelineCapture:
         trainer.accept_eula = True
         trainer.kms_key_arn = overrides.get("kms_key_arn")
         trainer.networking = None
+        trainer.stopping_condition = overrides.get("stopping_condition")
         trainer.model = "test-model-id"
         trainer.validation_dataset = None
         trainer._model_arn = MODEL_ARN
@@ -1217,7 +1221,7 @@ class TestPipelineCapture:
 
     def test_captured_request_matches_job_create_with_both_tag_forms(self):
         """The studio dicts and a user `Tag` object converge on the same wire form."""
-        tags = [Tag(key="Project", value="beta"), {"key": "Team", "value": "verse"}]
+        tags = [Tag(key="Project", value="beta"), {"key": "Team", "value": "team-a"}]
         direct = self._direct_create_kwargs(
             self._make_trainer(sagemaker_session=self._direct_session(), tags=tags)
         )
@@ -1234,7 +1238,7 @@ class TestPipelineCapture:
             {"Key": "sagemaker-sdk:jumpstart-model-id", "Value": "test-model"},
             {"Key": "sagemaker-sdk:jumpstart-hub-name", "Value": "SageMakerPublicHub"},
             {"Key": "Project", "Value": "beta"},
-            {"Key": "Team", "Value": "verse"},
+            {"Key": "Team", "Value": "team-a"},
         ]
 
     def test_tags_are_always_present_in_the_captured_request(self):
@@ -1262,6 +1266,20 @@ class TestPipelineCapture:
         )._build_job_config_document()
         assert isinstance(captured, dict)
         assert captured == json.loads(direct)
+
+    def test_stopping_condition_reaches_both_routes(self):
+        """StoppingCondition is in the captured JobStep request and the direct document."""
+        sc = StoppingCondition(max_runtime_in_seconds=3600)
+        session = self._pipeline_session()
+        trainer = self._make_trainer(sagemaker_session=session, stopping_condition=sc)
+        captured = self._capture(trainer, session).args["JobConfigDocument"]
+        direct = json.loads(
+            self._make_trainer(
+                sagemaker_session=self._direct_session(), stopping_condition=sc
+            )._build_job_config_document()
+        )
+        assert captured["StoppingCondition"] == {"MaxRuntimeInSeconds": 3600}
+        assert captured == direct
 
     def test_direct_document_is_byte_identical_to_the_previous_behaviour(self):
         """Criterion: the direct path is unchanged, indentation included."""
@@ -1345,3 +1363,132 @@ class TestPipelineCapture:
             execute_job_functions(step_args)
         assert session.context is not None, "dry_run suppressed the capture"
         assert any("dry_run is ignored" in r.message for r in caplog.records)
+
+
+class TestStoppingCondition:
+    """``stopping_condition`` maps to ``StoppingCondition.MaxRuntimeInSeconds`` in the doc."""
+
+    @pytest.mark.parametrize("seconds", [60, 3600, 604800])
+    def test_valid_max_runtime(self, seconds):
+        MultiTurnRLTrainer._validate_stopping_condition(
+            StoppingCondition(max_runtime_in_seconds=seconds)
+        )
+
+    def test_none_ok(self):
+        MultiTurnRLTrainer._validate_stopping_condition(None)
+
+    @pytest.mark.parametrize("seconds", [0, 59, 604801])
+    def test_out_of_range_raises(self, seconds):
+        with pytest.raises(ValueError, match="between 60 and 604800"):
+            MultiTurnRLTrainer._validate_stopping_condition(
+                StoppingCondition(max_runtime_in_seconds=seconds)
+            )
+
+    def test_missing_max_runtime_raises(self):
+        with pytest.raises(ValueError, match="max_runtime_in_seconds must be an integer"):
+            MultiTurnRLTrainer._validate_stopping_condition(StoppingCondition())
+
+    def test_bool_max_runtime_raises(self):
+        sc = StoppingCondition.model_construct(max_runtime_in_seconds=True)
+        with pytest.raises(ValueError, match="max_runtime_in_seconds must be an integer"):
+            MultiTurnRLTrainer._validate_stopping_condition(sc)
+
+    def test_dict_rejected(self):
+        with pytest.raises(ValueError, match="must be a sagemaker.core.shapes.StoppingCondition"):
+            MultiTurnRLTrainer._validate_stopping_condition({"MaxRuntimeInSeconds": 3600})
+
+    @pytest.mark.parametrize("field", ["max_wait_time_in_seconds", "max_pending_time_in_seconds"])
+    def test_unsupported_fields_raise(self, field):
+        sc = StoppingCondition(max_runtime_in_seconds=3600, **{field: 7200})
+        with pytest.raises(ValueError, match="Only max_runtime_in_seconds is supported"):
+            MultiTurnRLTrainer._validate_stopping_condition(sc)
+
+    def test_included_in_job_config(self):
+        trainer = TestJobConfigDocument()._make_trainer()
+        trainer.stopping_condition = StoppingCondition(max_runtime_in_seconds=7200)
+        doc = json.loads(trainer._build_job_config_document())
+        assert doc["StoppingCondition"] == {"MaxRuntimeInSeconds": 7200}
+
+    def test_omitted_when_not_set(self):
+        trainer = TestJobConfigDocument()._make_trainer()
+        trainer.stopping_condition = None
+        assert "StoppingCondition" not in trainer._build_job_config()
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            StoppingCondition(),
+            StoppingCondition(max_runtime_in_seconds=3600, max_wait_time_in_seconds=7200),
+        ],
+    )
+    def test_reassigned_after_init_is_revalidated(self, bad):
+        """The attribute is public, so the doc build re-validates it."""
+        trainer = TestJobConfigDocument()._make_trainer()
+        trainer.stopping_condition = bad
+        with pytest.raises(ValueError, match="stopping_condition"):
+            trainer._build_job_config()
+
+    @patch("sagemaker.train.multi_turn_rl_trainer.AgentRFTJob")
+    @patch("sagemaker.train.multi_turn_rl_trainer.Job")
+    @patch("sagemaker.train.multi_turn_rl_trainer.TrainDefaults.get_role")
+    def test_train_sends_stopping_condition(self, mock_get_role, mock_job_cls, mock_rft_job):
+        mock_get_role.return_value = ROLE_ARN
+        trainer = TestDryRun()._make_trainer()
+        trainer.mlflow_app_arn = MLFLOW_ARN
+        trainer.tags = None
+        trainer.stopping_condition = StoppingCondition(max_runtime_in_seconds=86400)
+
+        trainer.train(wait=False)
+
+        doc = json.loads(mock_job_cls.create.call_args.kwargs["job_config_document"])
+        assert doc["StoppingCondition"] == {"MaxRuntimeInSeconds": 86400}
+
+    @patch("sagemaker.train.multi_turn_rl_trainer._resolve_model_and_name")
+    @patch.object(MultiTurnRLTrainer, "_validate_networking")
+    @patch.object(MultiTurnRLTrainer, "_validate_agent_config")
+    @patch("sagemaker.train.multi_turn_rl_trainer.BaseTrainer.__init__", return_value=None)
+    def test_init_rejects_invalid_before_resolving_model(
+        self, _base_init, _agent, _net, mock_resolve_model
+    ):
+        with pytest.raises(ValueError, match="between 60 and 604800"):
+            MultiTurnRLTrainer(
+                model="test-model-id",
+                agent_env=BEDROCK_AGENT_ARN,
+                stopping_condition=StoppingCondition(max_runtime_in_seconds=10),
+            )
+        mock_resolve_model.assert_not_called()
+
+    @patch(
+        "sagemaker.train.multi_turn_rl_trainer._validate_eula_for_gated_model", return_value=True
+    )
+    @patch("sagemaker.train.multi_turn_rl_trainer._get_fine_tuning_options_and_model_arn")
+    @patch(
+        "sagemaker.train.multi_turn_rl_trainer._resolve_model_and_name",
+        return_value=("test-model-id", "test-model"),
+    )
+    @patch("sagemaker.train.multi_turn_rl_trainer._validate_s3_path_exists")
+    @patch.object(MultiTurnRLTrainer, "_resolve_intermediate_checkpoint_mpg", return_value=MPG_ARN)
+    @patch.object(MultiTurnRLTrainer, "_resolve_model_package_group", return_value=MPG_ARN)
+    def test_init_stores_stopping_condition_and_doc_carries_it(
+        self, _mpg, _ckpt, _s3, _resolve, mock_options, _eula
+    ):
+        hp = MagicMock()
+        hp.to_dict.return_value = {}
+        hp._specs = {}
+        mock_options.return_value = (hp, MODEL_ARN, False)
+        session = MagicMock()
+        session.sagemaker_config = {}
+        sc = StoppingCondition(max_runtime_in_seconds=7200)
+
+        trainer = MultiTurnRLTrainer(
+            model="test-model-id",
+            agent_env=BEDROCK_AGENT_ARN,
+            training_dataset=S3_DATA,
+            mlflow_app_arn="arn:aws:sagemaker:us-west-2:123456789012:mlflow-app/app",
+            s3_output_path=S3_OUTPUT,
+            sagemaker_session=session,
+            stopping_condition=sc,
+        )
+
+        assert trainer.stopping_condition is sc
+        assert trainer._build_job_config()["StoppingCondition"] == {"MaxRuntimeInSeconds": 7200}

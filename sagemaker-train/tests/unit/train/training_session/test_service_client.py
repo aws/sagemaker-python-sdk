@@ -1301,8 +1301,13 @@ def _record_core_clients(monkeypatch):
     class _FakeBotoSession:
         def __init__(self, region_name=None):
             recorded["regions"].append(region_name)
+            self.region_name = region_name
 
-        def client(self, service, endpoint_url=None, config=None):
+        def client(self, service, region_name=None, endpoint_url=None, config=None):
+            # SageMakerClient also builds the runtime/feature store/metrics clients;
+            # only the sagemaker client is under test here.
+            if service != "sagemaker":
+                return object()
             recorded["client_calls"].append(
                 {
                     "service": service,

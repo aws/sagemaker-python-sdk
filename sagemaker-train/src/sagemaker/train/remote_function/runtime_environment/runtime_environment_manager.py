@@ -374,13 +374,10 @@ class RuntimeEnvironmentManager:
 
     def _python_version_in_conda_env(self, env_name):
         """Returns python version inside a conda environment"""
-        cmd = f"{self._get_conda_exe()} run -n {env_name} python --version"
+        self._validate_env_name(env_name)
+        cmd = [self._get_conda_exe(), "run", "-n", env_name, "python", "--version"]
         try:
-            output = (
-                subprocess.check_output(shlex.split(cmd), stderr=subprocess.STDOUT)
-                .decode("utf-8")
-                .strip()
-            )
+            output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode("utf-8").strip()
             # convert 'Python 3.7.16' to [3, 7, 16]
             version = output.split("Python ")[1].split(".")
             return version[0] + "." + version[1]

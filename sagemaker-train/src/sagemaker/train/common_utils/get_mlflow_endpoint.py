@@ -26,9 +26,9 @@ Example:
         print(f"MLflow endpoint: {endpoint_url}")
 """
 
-import boto3
 from botocore.exceptions import ClientError
 
+from sagemaker.core.utils.utils import SageMakerClient
 from sagemaker.train.common_utils.constants import (
     _ErrorConstants,
     _TrainingJobConstants,
@@ -65,7 +65,7 @@ def _get_mlflow_tracking_server_endpoint(
         raise ValueError(_ValidationConstants.EMPTY_REGION_MSG)
 
     try:
-        client = boto3.client("sagemaker", region_name=region.strip())
+        client = SageMakerClient(region_name=region.strip()).sagemaker_client
 
         response = client.describe_mlflow_tracking_server(
             TrackingServerName=tracking_server_name.strip()

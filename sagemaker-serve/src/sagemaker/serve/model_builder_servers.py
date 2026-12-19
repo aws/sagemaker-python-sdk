@@ -93,6 +93,19 @@ _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES = frozenset(
 )
 
 
+def _cuda_13_inference_ami(image_uri: Optional[str], instance_type: Optional[str]) -> Optional[str]:
+    """The CUDA 13 inference AMI for a cu130 DLC on a compatible instance family, else None."""
+    if not isinstance(image_uri, str) or not isinstance(instance_type, str):
+        return None
+    # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
+    # recognizes a tag ending in ``-cu130`` without requiring a suffix.
+    if "cu130" not in image_uri.rpartition(":")[2].split("-"):
+        return None
+    if instance_type.rsplit(".", 1)[0] not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
+        return None
+    return _CUDA_13_INFERENCE_AMI
+
+
 class _ModelBuilderServers(object):
     # pylint: disable=attribute-defined-outside-init
     # Mixin sets attributes on the composed ModelBuilder instance during
@@ -352,20 +365,7 @@ class _ModelBuilderServers(object):
         """Resolve a CUDA-compatible inference AMI without overriding the caller."""
         if inference_ami_version is not None:
             return inference_ami_version
-        if not isinstance(self.image_uri, str) or not isinstance(instance_type, str):
-            return inference_ami_version
-
-        # DLC CUDA versions are hyphen-delimited tag tokens. Splitting also
-        # recognizes a tag ending in ``-cu130`` without requiring a suffix.
-        image_tag = self.image_uri.rpartition(":")[2]
-        if "cu130" not in image_tag.split("-"):
-            return inference_ami_version
-
-        instance_family = instance_type.rsplit(".", 1)[0]
-        if instance_family not in _CUDA_13_INFERENCE_AMI_COMPATIBLE_FAMILIES:
-            return inference_ami_version
-
-        return _CUDA_13_INFERENCE_AMI
+        return _cuda_13_inference_ami(self.image_uri, instance_type)
 
     def _build_for_hf_server(self, model_server: ModelServer) -> Model:
         """Build a HuggingFace model for a hub-download serving container.
@@ -1029,7 +1029,8 @@ class _ModelBuilderServers(object):
             Model: Configured model ready for JumpStart deployment.
 
         Raises:
-            ValueError: If the JumpStart image URI is not supported.
+            ValueError: If no JumpStart image URI resolves for the instance type, or it is not
+                supported.
         """
         from sagemaker.core.jumpstart.factory.utils import get_init_kwargs
 
@@ -1054,6 +1055,10 @@ class _ModelBuilderServers(object):
             hub_content_name = getattr(self, "hub_content_name", None)
             if hub_content_name:
                 init_kwargs_params["model_id"] = hub_content_name
+        if self.image_uri:
+            # The caller's image is used as is, so JumpStart need not publish one for the
+            # instance type.
+            init_kwargs_params["image_uri"] = self.image_uri
         init_kwargs = get_init_kwargs(**init_kwargs_params)
 
         # Configure image URI and environment variables
@@ -1064,6 +1069,15 @@ class _ModelBuilderServers(object):
 
             validate_hub_ecr_address(init_kwargs.image_uri)
         self.image_uri = self.image_uri or init_kwargs.image_uri
+        if not self.image_uri:
+            instance_type = getattr(init_kwargs, "instance_type", None) or self.instance_type
+            config_name = getattr(init_kwargs, "config_name", None)
+            config_detail = f" in deployment config '{config_name}'" if config_name else ""
+            raise ValueError(
+                f"JumpStart model '{self.model}' has no inference image for instance type "
+                f"'{instance_type}'{config_detail}. Choose an instance type the config publishes "
+                "an image for, or pass image_uri."
+            )
 
         if hasattr(init_kwargs, "env") and init_kwargs.env:
             self.env_vars.update(init_kwargs.env)

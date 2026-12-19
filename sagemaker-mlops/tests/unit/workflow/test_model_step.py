@@ -292,6 +292,60 @@ def test_repack_step_volume_kms_key_accepts_pipeline_variable():
     assert kwargs["volume_kms_key_id"] is volume_key
 
 
+def _repack_kwargs_for(model_kms_key, repack_model_step_settings=None):
+    """Build a ModelStep for an S3-source runtime repack and return the
+    _RepackModelStep kwargs."""
+    from sagemaker.serve.model_builder import ModelBuilder
+    from sagemaker.mlops.workflow import model_step as ms
+
+    ps = _pipeline_session()
+    builder = Mock(spec=ModelBuilder)
+    builder.sagemaker_session = ps
+    builder.model_name = "my-model"
+    builder.role_arn = "arn:aws:iam::111122223333:role/R"
+    builder.s3_model_data_url = "s3://orig/model.tar.gz"
+    builder.entry_point = "inference.py"
+    builder.source_dir = "s3://code-bucket/code/sourcedir.tar.gz"
+    builder.source_code = Mock(requirements="requirements.txt")
+    builder.vpc_config = None
+    builder.model_kms_key = model_kms_key
+    step_args = _FakeModelStepArgs(builder, {id(builder)})
+    fake_repack = Mock()
+    fake_repack.properties.ModelArtifacts.S3ModelArtifacts = "s3://repacked/model.tar.gz"
+    with patch("sagemaker.core.workflow.utilities.validate_step_args_input"):
+        with patch.object(ms, "_RepackModelStep", return_value=fake_repack) as mock_repack:
+            ms.ModelStep(
+                name="step",
+                step_args=step_args,
+                repack_model_step_settings=repack_model_step_settings,
+            )
+    _, kwargs = mock_repack.call_args
+    return kwargs
+
+
+def test_repack_step_gets_source_kms_key_from_model():
+    """GH #6649: the staged copy of an s3:// source_dir must use the model's KMS key."""
+    kwargs = _repack_kwargs_for("arn:aws:kms:us-west-2:111122223333:key/abc")
+    assert kwargs["source_kms_key"] == "arn:aws:kms:us-west-2:111122223333:key/abc"
+
+
+def test_repack_step_omits_source_kms_key_when_model_has_none():
+    """With no model KMS key, source_kms_key is not sent (previous behavior)."""
+    kwargs = _repack_kwargs_for(None)
+    assert "source_kms_key" not in kwargs
+
+
+def test_repack_step_source_kms_key_respects_user_override():
+    """An explicit source_kms_key in repack_model_step_settings wins over the model key."""
+    kwargs = _repack_kwargs_for(
+        "arn:aws:kms:us-west-2:111122223333:key/abc",
+        repack_model_step_settings={"source_kms_key": "my-source-key"},
+    )
+    assert kwargs["source_kms_key"] == "my-source-key"
+    # the model key still reaches the volume and output settings
+    assert kwargs["volume_kms_key_id"] == "arn:aws:kms:us-west-2:111122223333:key/abc"
+
+
 def test_no_repack_step_for_unrecognized_model_type():
     """An object that is neither a core Model nor a ModelBuilder yields no repack step."""
     from sagemaker.mlops.workflow import model_step as ms
@@ -307,3 +361,67 @@ def test_no_repack_step_for_unrecognized_model_type():
 
     assert step.steps == []
     mock_repack.assert_not_called()
+
+
+def test_register_base_model_in_model_step_with_training_output():
+    """register(base_model=...) under a PipelineSession captures a logged, uncompressed-weights
+    CreateModelPackage request linked to the training job whose output folder it registers."""
+    import boto3
+
+    from sagemaker.core.shapes.shapes import BaseModel
+    from sagemaker.core.workflow.functions import Join
+    from sagemaker.core.workflow.pipeline_context import PipelineSession
+    from sagemaker.mlops.workflow.model_step import ModelStep
+    from sagemaker.mlops.workflow.steps import TrainingStep
+    from sagemaker.serve.model_builder import ModelBuilder
+
+    role = "arn:aws:iam::111122223333:role/R"
+    telemetry = "sagemaker.core.telemetry.telemetry_logging"
+    train_step = TrainingStep(name="Train")
+    model_artifacts = train_step.properties.ModelArtifacts.S3ModelArtifacts
+
+    with (
+        patch(f"{telemetry}.resolve_value_from_config", return_value=False),
+        patch(f"{telemetry}._send_telemetry_request"),
+        patch("sagemaker.serve.model_builder.resolve_and_validate_role", return_value=role),
+        patch.object(PipelineSession, "default_bucket", return_value="test-bucket"),
+    ):
+        session = PipelineSession(
+            boto_session=boto3.Session(
+                region_name="us-west-2",
+                aws_access_key_id="testing",
+                aws_secret_access_key="testing",
+            )
+        )
+        builder = ModelBuilder(
+            s3_model_data_url=model_artifacts, role_arn=role, sagemaker_session=session
+        )
+        step_args = builder.register(
+            model_package_group_name="my-group",
+            base_model=BaseModel(
+                hub_content_name="meta-textgeneration-llama-3-2-1b-instruct",
+                hub_content_version="1.0.0",
+            ),
+        )
+        step = ModelStep(name="Register", step_args=step_args)
+
+    container = step.arguments["InferenceSpecification"]["Containers"][0]
+    s3_data_source = container["ModelDataSource"]["S3DataSource"]
+
+    assert step.arguments["ModelPackageGroupName"] == "my-group"
+    assert set(container) == {"ModelDataSource", "BaseModel", "IsCheckpoint"}
+    assert isinstance(s3_data_source["S3Uri"], Join)
+    assert s3_data_source["S3Uri"].expr == {
+        "Std:Join": {"On": "", "Values": [model_artifacts.expr, "/"]}
+    }
+    assert s3_data_source["S3DataType"] == "S3Prefix"
+    assert s3_data_source["CompressionType"] == "None"
+    assert container["BaseModel"] == {
+        "HubContentName": "meta-textgeneration-llama-3-2-1b-instruct",
+        "HubContentVersion": "1.0.0",
+    }
+    assert container["IsCheckpoint"] is False
+    assert step.arguments["ModelPackageRegistrationType"] == "Logged"
+    assert step.arguments["CustomerMetadataProperties"]["trainingJobArn"].expr == {
+        "Get": "Steps.Train.TrainingJobArn"
+    }

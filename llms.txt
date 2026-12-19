@@ -34,6 +34,14 @@ instructions so AI coding agents generate correct, current (v3) SDK code.
   of a mapping, consult the migration guide below or call the migration MCP tool.
 - No hardcoded account IDs, role ARNs, regions, or bucket names. Use `get_execution_role()` and
   `Session().default_bucket()`.
+- **Experimental APIs:** some v3 APIs are decorated with `@experimental(since="3.x.y")` from
+  `sagemaker.core.experimental`. They show an "Experimental" box in the API reference, emit
+  `SageMakerExperimentalWarning` on every use, and may change or be removed in a later minor
+  release without a deprecation cycle. Prefer a stable API when one covers the task. When you
+  use an experimental one, say so, pin the exact `sagemaker` version (`sagemaker==3.x.y`), keep
+  it out of production templates unless the user accepts the risk, and do not silence the
+  warning in generated code unless asked. Check the installed source or docstring rather than
+  guessing an API's status.
 
 ## Migration
 
@@ -49,6 +57,7 @@ instructions so AI coding agents generate correct, current (v3) SDK code.
 ## Documentation
 
 - [SageMaker Python SDK docs (Read the Docs)](https://sagemaker.readthedocs.io/): API reference and guides
+- [Experimental APIs policy](https://sagemaker.readthedocs.io/en/stable/lifecycle.html#experimental-apis): what the `@experimental` marker means and how to control its warning
 - [Source repository](https://github.com/aws/sagemaker-python-sdk)
 - [Contributing guide](https://github.com/aws/sagemaker-python-sdk/blob/master/CONTRIBUTING.md)
 

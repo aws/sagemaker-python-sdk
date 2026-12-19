@@ -1,5 +1,69 @@
 # Changelog
 
+## v1.33.0 (2026-12-16)
+
+### Changes
+
+- Version bump for dependency alignment with the 3.33.0 release (no functional changes).
+
+
+## v1.32.0 (2026-12-09)
+
+### Changes
+
+- Version bump for dependency alignment with the 3.32.0 release (no functional changes).
+
+
+## v1.31.0 (2026-11-29)
+
+### New Features
+
+- feat(prompt-opt): BedrockAdvancedPromptOptimizationStep and PromptOptimizer on a per-step APO pipeline (#2384)
+- feat(evaluate): GenAIEvaluator SAGEMAKER candidates and pipeline-variable evaluation candidates in pipelines (#2268, #2282)
+- feature: register a fine-tuned model package with a base model (#2419)
+
+### Bug Fixes
+
+- fix(train): accept pipeline variables as fine-tune dataset and hyperparameters (#2403)
+
+### Dependencies
+
+- Raise the sagemaker-core, sagemaker-train and sagemaker-serve minimum versions to 2.31.0, 1.31.0 and 1.31.0
+
+
+## v1.30.0 (2026-11-16)
+
+### New Features
+
+- feat: support managed pipelines in Pipeline.start and Pipeline.get_all (#6581)
+- feat(workflow): Add IfExpression and Omit for step arguments (#6567)
+- feature: Add pipeline version alias support to Pipeline (#6574)
+- feature: Add HubContentStep and Session.import_hub_content (#6565)
+
+### Bug Fixes
+
+- fix: use a distinct source URI for the FP pipeline version context (#6540)
+
+
+## v1.29.0 (2026-11-04)
+
+### Tests
+
+- test(mlops): add prompt field to DPO preference integ dataset (#6553)
+
+
+## v1.28.0 (2026-10-29)
+
+### New Features
+
+- feat(mlops): Add AthenaStep pipeline step (#6508)
+
+### Bug Fixes
+
+- fix: set VolumeKmsKeyId on ModelStep runtime repack job (#6537)
+- fix: use pipeline code_hash for FrameworkProcessor sourcedir upload (#6494)
+
+
 ## v1.27.0 (2026-10-21)
 
 ### New Features

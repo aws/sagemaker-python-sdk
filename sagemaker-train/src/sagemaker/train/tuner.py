@@ -577,8 +577,16 @@ class HyperparameterTuner(object):
             import tempfile
 
             session = model_trainer.sagemaker_session
-            bucket = session.default_bucket()
-            s3_key = f"{key_prefix}/sourcedir/sourcedir.tar.gz"
+            # Resolve bucket and prefix the same way as create_input_data_channel, so the
+            # source lands next to sm_drivers and honors default_bucket_prefix and the
+            # output-path fallback when the role can't write the default bucket (#6555).
+            source_key_prefix = f"{key_prefix}/sourcedir"
+            if session.default_bucket_prefix:
+                source_key_prefix = f"{session.default_bucket_prefix}/{source_key_prefix}"
+            bucket, staging_prefix = model_trainer._resolve_staging_bucket()
+            if staging_prefix:
+                source_key_prefix = f"{staging_prefix}/{source_key_prefix}"
+            s3_key = f"{source_key_prefix}/sourcedir.tar.gz"
 
             with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
                 tar_path = tmp.name
@@ -590,7 +598,10 @@ class HyperparameterTuner(object):
                             arcname = os.path.relpath(fpath, source_code.source_dir)
                             tar.add(fpath, arcname=arcname)
                 s3_client = session.boto_session.client("s3", region_name=session.boto_region_name)
-                s3_client.upload_file(tar_path, bucket, s3_key)
+                # Encrypt staged source with the trainer's output KMS key (parity with
+                # create_input_data_channel); None when no key is set. See issue #6555.
+                extra_args = model_trainer._resolve_upload_extra_args()
+                s3_client.upload_file(tar_path, bucket, s3_key, ExtraArgs=extra_args)
                 model_trainer.hyperparameters["sagemaker_submit_directory"] = (
                     f"s3://{bucket}/{s3_key}"
                 )
@@ -646,6 +657,8 @@ class HyperparameterTuner(object):
                 ``train()`` method of the associated model_trainer to see what other
                 arguments are needed.
         """
+        self._validate_detailed_observability_config()
+
         if self.model_trainer is not None:
             self._train_with_model_trainer(inputs, job_name, **kwargs)
         else:
@@ -653,6 +666,24 @@ class HyperparameterTuner(object):
 
         if wait:
             self.latest_tuning_job.wait()
+
+    def _validate_detailed_observability_config(self) -> None:
+        """Reject a ModelTrainer that sets any detailed observability configuration.
+
+        Hyperparameter tuning jobs don't support ``DetailedObservabilityConfig``, so without
+        this check the training jobs would run without the metrics the ModelTrainer asked for.
+        """
+        model_trainers = (
+            [self.model_trainer]
+            if self.model_trainer is not None
+            else list(self.model_trainer_dict.values())
+        )
+        for model_trainer in model_trainers:
+            if getattr(model_trainer, "_detailed_observability_config", None) is not None:
+                raise ValueError(
+                    "Hyperparameter tuning does not support 'detailed_observability_config'. "
+                    "Remove with_detailed_observability_config() from the ModelTrainer to tune it."
+                )
 
     def _train_with_model_trainer(self, inputs, job_name):
         """Start tuning for tuner instances that have the ``model_trainer`` field set."""

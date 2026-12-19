@@ -12,6 +12,7 @@ from typing import Any, Optional, Type, Union
 from pydantic import validator
 
 from .base_evaluator import BaseEvaluator
+from sagemaker.core.workflow.pipeline_context import runnable_by_pipeline
 from .constants import EvalType
 from .execution import EvaluationPipelineExecution
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
@@ -421,8 +422,13 @@ class CustomScorerEvaluator(BaseEvaluator):
         ]
         + BASE_EVALUATOR_TELEMETRY_PARAMS,
     )
+    @runnable_by_pipeline
     def evaluate(self, dry_run: bool = False) -> EvaluationPipelineExecution:
         """Create and start a custom scorer evaluation job.
+
+        Under a ``PipelineSession`` the ``CreateTrainingJob`` request is captured for
+        ``TrainingStep`` and ``None`` is returned. Capture applies to the default
+        serverless (SageMaker Pipelines) backend only.
 
         Supports multiple compute backends via the ``compute`` parameter set at
         construction time:
@@ -527,6 +533,9 @@ class CustomScorerEvaluator(BaseEvaluator):
         template_str = self._select_template(
             CUSTOM_SCORER_TEMPLATE_BASE_MODEL_ONLY, CUSTOM_SCORER_TEMPLATE
         )
+
+        if self._is_pipeline_capture:
+            return self._capture_evaluation_step(template_str, template_context)
 
         # Render pipeline definition
         pipeline_definition = self._render_pipeline_definition(template_str, template_context)

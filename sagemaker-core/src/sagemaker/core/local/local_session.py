@@ -100,7 +100,9 @@ class LocalSagemakerClient(object):  # pylint: disable=too-many-public-methods
 
         Returns: (dict) DescribeUserProfile response.
         """
-        boto_client = self.sagemaker_session.boto_session.client("sagemaker")
+        from sagemaker.core.utils.utils import SageMakerClient
+
+        boto_client = SageMakerClient(session=self.sagemaker_session.boto_session).sagemaker_client
         return boto_client.describe_user_profile(
             DomainId=DomainId, UserProfileName=UserProfileName, **kwargs
         )

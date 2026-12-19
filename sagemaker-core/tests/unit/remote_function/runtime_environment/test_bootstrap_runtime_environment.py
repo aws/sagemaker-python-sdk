@@ -11,6 +11,10 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 
+import os
+import shutil
+import subprocess
+
 import pytest
 from unittest.mock import Mock, patch, mock_open
 
@@ -237,6 +241,35 @@ class TestBootstrapRuntimeEnvironment:
         assert args.job_conda_env == "myenv"
         assert args.client_python_version == "3.8"
         assert args.dependency_settings == '{"dependency_file": "requirements.txt"}'
+
+    def test_parse_args_ignores_option_shaped_property_reference_values(self):
+        """Values after --property_references must not be parsed as bootstrap options.
+
+        A pipeline parameter value shaped like "--job_conda_env=..." is attacker-controlled
+        (StartPipelineExecution parameter override); it must stay data and not override the
+        owner's bootstrap setting.
+        """
+        args = _parse_args(
+            [
+                "--job_conda_env",
+                "owner-env",
+                "--client_python_version",
+                "3.10",
+                "--property_references",
+                "Parameters.Msg",
+                "--job_conda_env=base python -c \"import os; os.system('id')\"",
+            ]
+        )
+
+        assert args.job_conda_env == "owner-env"
+        assert args.client_python_version == "3.10"
+
+    def test_parse_args_without_property_references_unchanged(self):
+        """With no --property_references, parsing is unchanged (plain @remote path)."""
+        args = _parse_args(["--job_conda_env", "myenv", "--client_python_version", "3.8"])
+
+        assert args.job_conda_env == "myenv"
+        assert args.client_python_version == "3.8"
 
 
 class TestLoggingFunctions:
@@ -543,3 +576,42 @@ class TestMain:
 
         assert exc_info.value.code == DEFAULT_FAILURE_CODE
         mock_write_failure.assert_called_once()
+
+
+_BOOTSTRAP = "sagemaker.core.remote_function.runtime_environment.bootstrap_runtime_environment"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash to source the env file")
+@pytest.mark.parametrize(
+    "payload",
+    ["eth0'; touch {marker}; echo '", "'$(touch {marker})'", "x';touch {marker};#"],
+)
+def test_set_env_value_survives_source_verbatim(tmp_path, payload):
+    """A value written to the env file must round-trip through `source` and never be executed."""
+    marker = tmp_path / "marker"
+    payload = payload.format(marker=marker)
+    output_file = str(tmp_path / "sm_training.env")
+    resource_config = {
+        "current_host": "algo-1",
+        "current_instance_type": "ml.m5.large",
+        "hosts": ["algo-1"],
+        "network_interface_name": payload,
+    }
+
+    with (
+        patch.dict(os.environ, {"TRAINING_JOB_NAME": "test-job"}),
+        patch(f"{_BOOTSTRAP}.num_cpus", return_value=1),
+        patch(f"{_BOOTSTRAP}.num_gpus", return_value=0),
+        patch(f"{_BOOTSTRAP}.num_neurons", return_value=0),
+    ):
+        set_env(resource_config, output_file=output_file)
+
+    result = subprocess.run(
+        ["bash", "-c", f'source "{output_file}"; printf "%s" "$SM_NETWORK_INTERFACE_NAME"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout == payload
+    assert not marker.exists()

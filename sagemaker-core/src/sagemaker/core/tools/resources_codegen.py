@@ -16,6 +16,7 @@ from functools import lru_cache
 
 import os
 import json
+from typing import Optional
 from sagemaker.core.utils.code_injection.codec import pascal_to_snake
 from sagemaker.core.config_schema import SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA
 from sagemaker.core.utils.exceptions import IntelligentDefaultsError
@@ -29,10 +30,14 @@ from sagemaker.core.tools.constants import (
     LOGGER_STRING,
     CONFIG_SCHEMA_FILE_NAME,
     PYTHON_TYPES_TO_BASIC_JSON_TYPES,
+    RESOURCE_SHADOWED_SHAPE_NAMES,
     CONFIGURABLE_ATTRIBUTE_SUBSTRINGS,
     RESOURCE_WITH_LOGS,
     DEFAULT_TIMEOUT_MESSAGE,
     RESOURCE_TIMEOUT_MESSAGES,
+    RESOURCE_IDENTIFIER_ALIASES,
+    CREATE_OPERATION_OVERRIDES,
+    RESOURCE_NAME_ATTRIBUTES,
 )
 from sagemaker.core.tools.method import Method, MethodType
 from sagemaker.core.utils.utils import (
@@ -42,7 +47,7 @@ from sagemaker.core.utils.utils import (
     remove_html_tags,
     escape_special_rst_characters,
 )
-from sagemaker.core.tools.resources_extractor import ResourcesExtractor
+from sagemaker.core.tools.resources_extractor import ResourcesExtractor, read_operation_name
 from sagemaker.core.tools.shapes_extractor import ShapesExtractor
 from sagemaker.core.tools.templates import (
     CALL_OPERATION_API_NO_ARG_TEMPLATE,
@@ -71,6 +76,7 @@ from sagemaker.core.tools.templates import (
     CREATE_METHOD_TEMPLATE_WITHOUT_DEFAULTS,
     IMPORT_METHOD_TEMPLATE,
     FAILED_STATUS_ERROR_TEMPLATE,
+    STOPPED_STATUS_ERROR_TEMPLATE,
     GET_NAME_METHOD_TEMPLATE,
     GET_ALL_METHOD_NO_ARGS_TEMPLATE,
     GET_ALL_METHOD_WITH_ARGS_TEMPLATE,
@@ -105,6 +111,49 @@ GLOBAL_DEFAULTS = "GlobalDefaults"
 REFRESH_IDENTIFIER_FALLBACKS = {
     "ModelPackage": {"ModelPackageName": "model_package_arn"},
 }
+
+# Some resources must be described by ARN whenever the ARN is known, because the name
+# alone resolves in the caller's account. A managed pipeline is owned by AWS (its ARN has
+# the account "aws"), so DescribePipeline with only its name fails. refresh() uses the ARN
+# attribute when it is assigned and falls back to the name otherwise.
+REFRESH_IDENTIFIER_PREFERRED = {
+    "Pipeline": {"PipelineName": "pipeline_arn"},
+}
+
+# Some List APIs return a summary member that the Describe API does not. A resource class
+# is generated from the Describe output, so ResourceIterator drops such members when it
+# builds the resource from the summary (`extra="forbid"` leaves no other option). This
+# maps a resource to the summary members it keeps as optional attributes. ListHubContents
+# returns OriginalCreationTime, the model-level catalog date, while DescribeHubContent
+# returns only the version-level CreationTime.
+LIST_SUMMARY_EXTRA_ATTRIBUTES = {
+    "HubContent": {"OriginalCreationTime": "Optional[datetime.datetime] = Unassigned()"},
+}
+
+# Hand-written behavior for a generated resource class. The generator emits
+# ``class <Resource>(<mixin>, Base)`` so the mixin's properties and methods sit beside the
+# generated API methods on the one public class, and the hand-written code stays in its
+# own module where it can be tested without regenerating resources.py.
+RESOURCE_MIXINS = {
+    "Endpoint": ("sagemaker.core.endpoint", "EndpointMixin"),
+    "HubContent": ("sagemaker.core.hub_content", "HubContentMixin"),
+}
+
+# Some List APIs take an input member that the resource's Describe input requires but the
+# list summary does not return (ListHubContents takes HubName, HubContentInfo omits it).
+# get_all() cannot build a resource from such a summary unless the list argument is
+# copied onto every resource. This maps a resource to the list-input members to copy, as
+# {summary-less member: resource attribute}.
+GET_ALL_INPUT_ATTRIBUTES = {
+    "HubContent": {"HubName": "hub_name"},
+    # ListCandidates summaries omit LeaderboardArn, which refresh() and delete() need.
+    "Candidate": {"LeaderboardArn": "leaderboard_arn"},
+}
+
+# A resource whose mixin writes its own ``get_all``. HubContent serves the list from the
+# hub catalog cache (``sagemaker.core.hub_content``), so the generator emits no ``get_all``
+# for it and the hand-written classmethod is the one on the class.
+HAND_WRITTEN_GET_ALL_RESOURCES = frozenset(("HubContent",))
 
 
 class ResourcesCodeGen:
@@ -154,7 +203,7 @@ class ResourcesCodeGen:
 
         # Initialize the resources and shapes extractors
         self.resources_extractor = ResourcesExtractor()
-        self.shapes_extractor = ShapesExtractor()
+        self.shapes_extractor = ShapesExtractor(qualified_shape_names=RESOURCE_SHADOWED_SHAPE_NAMES)
 
         # Extract the resources plan and shapes DAG
         self.resources_plan = self.resources_extractor.get_resource_plan()
@@ -196,6 +245,9 @@ class ResourcesCodeGen:
             "from rich.status import Status",
             "from rich.style import Style",
             "from sagemaker.core.shapes import *",
+            # Qualified access for shape names a resource class shadows (see
+            # RESOURCE_SHADOWED_SHAPE_NAMES), e.g. ``shapes.Tag`` vs resource ``Tag``.
+            "from sagemaker.core import shapes",
             "from sagemaker.core.helper.pipeline_variable import StrPipeVar",
             "from sagemaker.core.utils.code_injection.codec import transform",
             "from sagemaker.core.utils.code_injection.constants import Color",
@@ -208,6 +260,9 @@ class ResourcesCodeGen:
             "from sagemaker.core.serializers.base import BaseSerializer",
             "from sagemaker.core.deserializers.base import BaseDeserializer",
         ]
+        imports.extend(
+            f"from {module} import {mixin}" for module, mixin in sorted(RESOURCE_MIXINS.values())
+        )
 
         formated_imports = "\n".join(imports)
         formated_imports += "\n\n"
@@ -354,6 +409,14 @@ class ResourcesCodeGen:
         # Initialize an empty string for the resource class
         resource_class = ""
 
+        if self._identifier_aliases(resource_name) and {"start", "stop"} & set(object_methods):
+            # start()/stop() do not consult RESOURCE_IDENTIFIER_ALIASES yet; generating them would
+            # emit a reference to an attribute the resource does not have.
+            raise NotImplementedError(
+                f"{resource_name} has an identifier alias and a start/stop operation; teach "
+                "generate_start_method/generate_stop_method the alias first"
+            )
+
         # _get_class_attributes will return value only if the resource has get or get_all method
         if class_attribute_info := self._get_class_attributes(resource_name, class_methods):
             class_attributes, class_attributes_string, attributes_and_documentation = (
@@ -361,7 +424,7 @@ class ResourcesCodeGen:
             )
 
             # Start defining the class
-            resource_class = f"class {resource_name}(Base):\n"
+            resource_class = f"class {resource_name}({self._resource_bases(resource_name)}):\n"
 
             class_documentation_string = f"Class representing resource {resource_name}\n\n"
             class_documentation_string += "Attributes:\n"
@@ -390,7 +453,9 @@ class ResourcesCodeGen:
             resource_class += add_indent(class_attributes_string, 4)
 
             resource_lower = convert_to_snake_case(resource_name)
-            get_name_method = self.generate_get_name_method(resource_lower=resource_lower)
+            get_name_method = self.generate_get_name_method(
+                resource_lower=resource_lower, resource_name=resource_name
+            )
             resource_class += add_indent(get_name_method, 4)
 
             if defaults_decorator_method:
@@ -455,13 +520,17 @@ class ResourcesCodeGen:
             if import_method := self._evaluate_method(resource_name, "import", class_methods):
                 resource_class += add_indent(import_method, 4)
 
-            if list_method := self._evaluate_method(resource_name, "get_all", class_methods):
+            if resource_name in HAND_WRITTEN_GET_ALL_RESOURCES:
+                list_method = ""
+            else:
+                list_method = self._evaluate_method(resource_name, "get_all", class_methods)
+            if list_method:
                 resource_class += add_indent(list_method, 4)
 
         else:
             # If there's no 'get' or 'list' or 'create' method, generate a class with no attributes
             resource_attributes = []
-            resource_class = f"class {resource_name}(Base):\n"
+            resource_class = f"class {resource_name}({self._resource_bases(resource_name)}):\n"
             class_documentation_string = f"Class representing resource {resource_name}\n"
             resource_class += add_indent(f'"""\n{class_documentation_string}\n"""\n', 4)
 
@@ -473,6 +542,70 @@ class ResourcesCodeGen:
 
         # Return the class definition
         return resource_class
+
+    def _read_operation(self, resource_name: str) -> Optional[str]:
+        """Return the operation that reads one resource (Describe<R>, else Get<R>), or None."""
+        return read_operation_name(self.operations, resource_name)
+
+    def _identifier_aliases(self, resource_name: str) -> dict:
+        """Return the input member -> response member identifier aliases of a resource."""
+        return RESOURCE_IDENTIFIER_ALIASES.get(resource_name, {})
+
+    def _output_members(self, operation_name: str) -> dict:
+        """Return the members of an operation's output shape ({} when it has no output)."""
+        output = self.operations[operation_name].get("output")
+        return self.shapes[output["shape"]]["members"] if output else {}
+
+    def _required_identifiers(self, resource_name: str) -> list:
+        """Return the read operation's required input members, aliases applied.
+
+        These are the members that identify one resource; the aliased ones are replaced by the
+        response member that supplies them (PascalCase).
+        """
+        read_input_shape = self.operations[self._read_operation(resource_name)]["input"]["shape"]
+        aliases = self._identifier_aliases(resource_name)
+        return [
+            aliases.get(member, member)
+            for member in self.shapes[read_input_shape].get("required", [])
+        ]
+
+    def _aliased_identifiers(self, resource_name: str, resource_attributes: list) -> dict:
+        """Map aliased input members to the resource attribute that supplies them.
+
+        Both sides are snake_case. Only aliases whose attribute the resource has are returned, so
+        object methods can pass ``self.<attribute>`` for the member and drop it from their
+        arguments.
+        """
+        return {
+            convert_to_snake_case(member): convert_to_snake_case(attribute)
+            for member, attribute in self._identifier_aliases(resource_name).items()
+            if convert_to_snake_case(attribute) in resource_attributes
+        }
+
+    @staticmethod
+    def _create_operation(resource_name: str) -> str:
+        """Return the operation behind a resource's create() (Create<R> unless overridden)."""
+        return CREATE_OPERATION_OVERRIDES.get(resource_name, "Create" + resource_name)
+
+    def _list_summaries_member(self, list_output_members: dict) -> tuple:
+        """Return (key, member) of the list output member that holds the summaries.
+
+        That is the first list-typed member other than NextToken. A response can carry scalar
+        members before the list (ListCandidates returns LeaderboardArn first), so the first
+        non-NextToken member is not always the list.
+        """
+        candidates = [
+            (key, value) for key, value in list_output_members.items() if key != "NextToken"
+        ]
+        if not candidates:
+            raise ValueError(
+                "List output has no summaries member, only NextToken: "
+                f"{sorted(list_output_members)}"
+            )
+        for key, value in candidates:
+            if self.shapes[value["shape"]].get("type") == "list":
+                return key, value
+        return candidates[0]
 
     def _get_class_attributes(self, resource_name: str, class_methods: list) -> tuple:
         """Get the class attributes for a resource.
@@ -490,13 +623,12 @@ class ResourcesCodeGen:
         """
         if "get" in class_methods:
             # Get the operation and shape for the 'get' method
-            get_operation = self.operations["Describe" + resource_name]
+            get_operation = self.operations[self._read_operation(resource_name)]
             get_operation_shape = get_operation["output"]["shape"]
 
             # Use 'get' operation input as the required class attributes.
             # These are the mimumum identifing attributes for a resource object (ie, required for refresh())
-            get_operation_input_shape = get_operation["input"]["shape"]
-            required_attributes = self.shapes[get_operation_input_shape].get("required", [])
+            required_attributes = self._required_identifiers(resource_name)
 
             # Generate the class attributes based on the shape
             class_attributes, class_attributes_string = (
@@ -535,8 +667,15 @@ class ResourcesCodeGen:
                 class_attributes["hub_name"] = "Optional[str] = Unassigned()"
                 class_attributes_string = class_attributes_string.replace("hub_name: str", "")
                 class_attributes_string = (
-                    class_attributes_string + "hub_name: Optional[str] = Unassigned()"
+                    class_attributes_string + "hub_name: Optional[str] = Unassigned()\n"
                 )
+            for member, annotation in LIST_SUMMARY_EXTRA_ATTRIBUTES.get(resource_name, {}).items():
+                attribute = convert_to_snake_case(member)
+                class_attributes[attribute] = annotation
+                class_attributes_string += f"{attribute}: {annotation}\n"
+                attributes_and_documentation[member] = self.shapes_extractor.combined_shapes[
+                    self._list_summary_shape(resource_name)
+                ]["members"][member].get("documentation")
             if resource_name == "Endpoint":
                 class_attributes["serializer"] = "Optional[BaseSerializer] = None"
                 class_attributes_string = class_attributes_string.replace(
@@ -561,14 +700,8 @@ class ResourcesCodeGen:
             list_operation_output_members = self.shapes[list_operation_output_shape]["members"]
 
             # Use the object shape of 'get_all' operation output as the required class attributes.
-            filtered_list_operation_output_members = next(
-                {key: value}
-                for key, value in list_operation_output_members.items()
-                if key != "NextToken"
-            )
-
-            summaries_key = next(iter(filtered_list_operation_output_members))
-            summaries_shape_name = filtered_list_operation_output_members[summaries_key]["shape"]
+            _, summaries_member = self._list_summaries_member(list_operation_output_members)
+            summaries_shape_name = summaries_member["shape"]
             summary_name = self.shapes[summaries_shape_name]["member"]["shape"]
             required_attributes = self.shapes[summary_name].get("required", [])
             # Generate the class attributes based on the shape
@@ -583,7 +716,7 @@ class ResourcesCodeGen:
             return class_attributes, class_attributes_string, attributes_and_documentation
         elif "create" in class_methods:
             # Get the operation and shape for the 'create' method
-            create_operation = self.operations["Create" + resource_name]
+            create_operation = self.operations[self._create_operation(resource_name)]
             create_operation_input_shape = create_operation["input"]["shape"]
             create_operation_output_shape = create_operation["output"]["shape"]
             # Generate the class attributes based on the input and output shape
@@ -708,12 +841,19 @@ class ResourcesCodeGen:
         is_class_method: bool,
         resource_attributes: list = [],
         exclude_list: list = [],
+        *,
+        identifier_aliases: dict = None,
     ) -> str:
         """Generate the operation input arguments string.
 
         Args:
             resource_operation (dict): The resource operation dictionary.
             is_class_method (bool): Indicates method is class method, else object method.
+            resource_attributes (list): Object methods pass ``self.<attr>`` for input members that
+                are resource attributes.
+            exclude_list (list): Snake-case members left out of the arguments.
+            identifier_aliases (dict, optional): Object methods pass ``self.<attribute>`` for the
+                snake-case input member it maps to (see RESOURCE_IDENTIFIER_ALIASES).
 
         Returns:
             str: The formatted operation input arguments string.
@@ -728,13 +868,17 @@ class ResourcesCodeGen:
                 if convert_to_snake_case(member) not in exclude_list
             )
         else:
+            identifier_aliases = identifier_aliases or {}
             args = []
             for member in input_shape_members:
-                if convert_to_snake_case(member) not in exclude_list:
-                    if convert_to_snake_case(member) in resource_attributes:
-                        args.append(f"'{member}': self.{convert_to_snake_case(member)}")
+                snake_member = convert_to_snake_case(member)
+                if snake_member not in exclude_list:
+                    if snake_member in resource_attributes:
+                        args.append(f"'{member}': self.{snake_member}")
+                    elif snake_member in identifier_aliases:
+                        args.append(f"'{member}': self.{identifier_aliases[snake_member]}")
                     else:
-                        args.append(f"'{member}': {convert_to_snake_case(member)}")
+                        args.append(f"'{member}': {snake_member}")
 
         operation_input_args = ",\n".join(args)
         operation_input_args += ","
@@ -781,6 +925,8 @@ class ResourcesCodeGen:
         resource_operation: dict,
         resource_attributes: list,
         identifier_fallbacks: dict = None,
+        identifier_preferred: dict = None,
+        identifier_aliases: dict = None,
     ) -> str:
         """Generate the operation input arguments string.
 
@@ -793,6 +939,12 @@ class ResourcesCodeGen:
             identifier_fallbacks (dict, optional): Maps an input member name to a resource
                 attribute to fall back to when the member's own attribute is Unassigned
                 (e.g. {"ModelPackageName": "model_package_arn"}). See issue #5606.
+            identifier_preferred (dict, optional): Maps an input member name to a resource
+                attribute to use instead of the member's own attribute whenever it is
+                assigned (e.g. {"PipelineName": "pipeline_arn"}).
+            identifier_aliases (dict, optional): Maps a snake-case input member that is not a
+                resource attribute to the attribute that supplies it (see
+                RESOURCE_IDENTIFIER_ALIASES); the member is passed as ``self.<attribute>``.
 
         Returns:
             str: The formatted operation input arguments string.
@@ -801,11 +953,24 @@ class ResourcesCodeGen:
         input_shape_members = list(self.shapes[input_shape_name]["members"].keys())
 
         identifier_fallbacks = identifier_fallbacks or {}
+        identifier_preferred = identifier_preferred or {}
+        identifier_aliases = identifier_aliases or {}
         args = list()
         for member in input_shape_members:
             snake_member = convert_to_snake_case(member)
-            if snake_member in resource_attributes:
-                if member in identifier_fallbacks:
+            # An aliased member is never a resource attribute itself; update() passes the aliased
+            # member in resource_attributes (its exclude list), so the alias is checked first.
+            if snake_member in identifier_aliases:
+                args.append(f"'{member}': self.{identifier_aliases[snake_member]}")
+            elif snake_member in resource_attributes:
+                if member in identifier_preferred:
+                    preferred_attr = identifier_preferred[member]
+                    args.append(
+                        f"'{member}': self.{preferred_attr} "
+                        f"if not isinstance(self.{preferred_attr}, Unassigned) "
+                        f"else self.{snake_member}"
+                    )
+                elif member in identifier_fallbacks:
                     fallback_attr = identifier_fallbacks[member]
                     args.append(
                         f"'{member}': self.{snake_member} "
@@ -855,17 +1020,21 @@ class ResourcesCodeGen:
         method_args = add_indent(method_args)
         return method_args
 
-    def _generate_get_args(self, resource_name: str, operation_input_shape_name: str) -> str:
+    def _generate_get_args(
+        self, resource_name: str, operation_input_shape_name: str, operation_name: str = None
+    ) -> str:
         """Generates a resource identifier based on the required members for the Describe and Create operations.
 
         Args:
             resource_name (str): The name of the resource.
             operation_input_shape_name (str): The name of the input shape for the operation.
+            operation_name (str): The operation whose response supplies the identifiers the input
+                lacks (default ``Create<Resource>``).
 
         Returns:
             str: The generated resource identifier.
         """
-        describe_operation = self.operations["Describe" + resource_name]
+        describe_operation = self.operations[self._read_operation(resource_name)]
         describe_operation_input_shape_name = describe_operation["input"]["shape"]
 
         required_members = self.shapes_extractor.get_required_members(
@@ -876,10 +1045,20 @@ class ResourcesCodeGen:
             operation_input_shape_name
         )
 
+        aliases = self._identifier_aliases(resource_name)
         identifiers = []
         for member in required_members:
             if member not in operation_required_members:
-                identifiers.append(f"{member}=response['{snake_to_pascal(member)}']")
+                response_key = aliases.get(snake_to_pascal(member), snake_to_pascal(member))
+                if response_key in aliases.values() and response_key not in self._output_members(
+                    operation_name or "Create" + resource_name
+                ):
+                    raise KeyError(
+                        f"{resource_name}: the identifier alias {response_key} is not a member of "
+                        f"the {operation_name or 'Create' + resource_name} response, so the "
+                        "resource could not be read back after it"
+                    )
+                identifiers.append(f"{member}=response['{response_key}']")
             else:
                 identifiers.append(f"{member}={member}")
 
@@ -896,7 +1075,7 @@ class ResourcesCodeGen:
             str: The formatted Create Method template.
         """
         # Get the operation and shape for the 'create' method
-        operation_name = "Create" + resource_name
+        operation_name = self._create_operation(resource_name)
         operation_metadata = self.operations[operation_name]
         operation_input_shape_name = operation_metadata["input"]["shape"]
 
@@ -923,9 +1102,11 @@ class ResourcesCodeGen:
             include_intelligent_defaults_errors=True,
         )
 
-        if "Describe" + resource_name in self.operations:
+        if self._read_operation(resource_name):
             # If the resource has Describe method, call Describe API and return its value
-            get_args = self._generate_get_args(resource_name, operation_input_shape_name)
+            get_args = self._generate_get_args(
+                resource_name, operation_input_shape_name, operation_name
+            )
 
             # Format the method using the CREATE_METHOD_TEMPLATE
             if kwargs["needs_defaults_decorator"]:
@@ -1106,7 +1287,9 @@ class ResourcesCodeGen:
         # Convert the operation name to snake case
         operation = convert_to_snake_case(operation_name)
 
-        get_args = self._generate_get_args(resource_name, operation_input_shape_name)
+        get_args = self._generate_get_args(
+            resource_name, operation_input_shape_name, operation_name
+        )
 
         docstring = self._generate_docstring(
             title=f"Import a {resource_name} resource",
@@ -1133,16 +1316,20 @@ class ResourcesCodeGen:
         # Return the formatted method
         return formatted_method
 
-    def generate_get_name_method(self, resource_lower: str) -> str:
+    def generate_get_name_method(self, resource_lower: str, resource_name: str = None) -> str:
         """Autogenerate the method that would return the identifier of the object
 
         Args:
-            resource_name: Name of Resource
+            resource_lower: Snake-case name of the resource.
+            resource_name: Name of the resource, used to look up RESOURCE_NAME_ATTRIBUTES.
 
         Returns:
             str: Formatted Get Name Method
         """
-        return GET_NAME_METHOD_TEMPLATE.format(resource_lower=resource_lower)
+        name_attribute = RESOURCE_NAME_ATTRIBUTES.get(resource_name, f"{resource_lower}_name")
+        return GET_NAME_METHOD_TEMPLATE.format(
+            resource_lower=resource_lower, name_attribute=name_attribute
+        )
 
     def generate_update_method(self, resource_name: str, **kwargs) -> str:
         """Auto-generate the UPDATE method for a resource.
@@ -1161,12 +1348,17 @@ class ResourcesCodeGen:
         required_members = self.shapes[operation_input_shape_name]["required"]
 
         # Exclude any required attributes that are already present as resource attributes and are also identifiers
+        aliases = self._aliased_identifiers(resource_name, kwargs["resource_attributes"])
         exclude_required_attributes = []
         for member in required_members:
             snake_member = convert_to_snake_case(member)
             if snake_member in kwargs["resource_attributes"] and any(
                 id in snake_member for id in ["name", "arn", "id"]
             ):
+                exclude_required_attributes.append(snake_member)
+            elif snake_member in aliases:
+                # The alias supplies it from self; an optional aliased member would stay a (dead)
+                # parameter, so aliases are expected on required identifiers.
                 exclude_required_attributes.append(snake_member)
 
         # Generate the arguments for the 'update' method
@@ -1175,7 +1367,7 @@ class ResourcesCodeGen:
         )
 
         operation_input_args = self._generate_operation_input_necessary_args(
-            operation_metadata, exclude_required_attributes
+            operation_metadata, exclude_required_attributes, identifier_aliases=aliases
         )
 
         # Convert the resource name to snake case
@@ -1191,7 +1383,7 @@ class ResourcesCodeGen:
             operation_input_shape_name=operation_input_shape_name,
             include_session_region=False,
             include_return_resource_docstring=True,
-            exclude_resource_attrs=kwargs["resource_attributes"],
+            exclude_resource_attrs=kwargs["resource_attributes"] + list(aliases),
         )
 
         # Format the method using the CREATE_METHOD_TEMPLATE
@@ -1228,7 +1420,7 @@ class ResourcesCodeGen:
         Returns:
             str: The formatted Get Method template.
         """
-        operation_name = "Describe" + resource_name
+        operation_name = self._read_operation(resource_name)
         operation_metadata = self.operations[operation_name]
         resource_operation_input_shape_name = operation_metadata["input"]["shape"]
         resource_operation_output_shape_name = operation_metadata["output"]["shape"]
@@ -1321,20 +1513,23 @@ class ResourcesCodeGen:
         Returns:
             str: The formatted refresh Method template.
         """
-        operation_name = "Describe" + resource_name
+        operation_name = self._read_operation(resource_name)
         operation_metadata = self.operations[operation_name]
         resource_operation_input_shape_name = operation_metadata["input"]["shape"]
         resource_operation_output_shape_name = operation_metadata["output"]["shape"]
 
         # Generate the arguments for the 'refresh' method
+        aliases = self._aliased_identifiers(resource_name, kwargs["resource_attributes"])
         refresh_args = self._generate_method_args(
-            resource_operation_input_shape_name, kwargs["resource_attributes"]
+            resource_operation_input_shape_name, kwargs["resource_attributes"] + list(aliases)
         )
 
         operation_input_args = self._generate_operation_input_necessary_args(
             operation_metadata,
             kwargs["resource_attributes"],
             identifier_fallbacks=REFRESH_IDENTIFIER_FALLBACKS.get(resource_name),
+            identifier_preferred=REFRESH_IDENTIFIER_PREFERRED.get(resource_name),
+            identifier_aliases=aliases,
         )
 
         operation = convert_to_snake_case(operation_name)
@@ -1371,12 +1566,13 @@ class ResourcesCodeGen:
         operation_metadata = self.operations[operation_name]
         resource_operation_input_shape_name = operation_metadata["input"]["shape"]
 
-        # Generate the arguments for the 'update' method
+        # Generate the arguments for the 'delete' method
+        aliases = self._aliased_identifiers(resource_name, kwargs["resource_attributes"])
         delete_args = self._generate_method_args(
-            resource_operation_input_shape_name, kwargs["resource_attributes"]
+            resource_operation_input_shape_name, kwargs["resource_attributes"] + list(aliases)
         )
         operation_input_args = self._generate_operation_input_necessary_args(
-            operation_metadata, kwargs["resource_attributes"]
+            operation_metadata, kwargs["resource_attributes"], identifier_aliases=aliases
         )
 
         operation = convert_to_snake_case(operation_name)
@@ -1534,16 +1730,17 @@ class ResourcesCodeGen:
             effective_resource_attributes = [
                 attr for attr in resource_attributes if attr not in exclude_resource_attrs_override
             ]
+            aliases = self._aliased_identifiers(method.resource_name, effective_resource_attributes)
             method_args += (
                 self._generate_method_args(
-                    operation_input_shape_name, effective_resource_attributes
+                    operation_input_shape_name, effective_resource_attributes + list(aliases)
                 )
                 + "\n"
             )
             operation_input_args = self._generate_operation_input_args_updated(
-                operation_metadata, False, effective_resource_attributes
+                operation_metadata, False, effective_resource_attributes, identifier_aliases=aliases
             )
-            exclude_resource_attrs = effective_resource_attributes
+            exclude_resource_attrs = effective_resource_attributes + list(aliases)
         method_args += add_indent("session: Optional[Session] = None,\n", 4)
         method_args += add_indent("region: Optional[str] = None,", 4)
 
@@ -1666,13 +1863,18 @@ class ResourcesCodeGen:
         else:
             decorator = ""
             method_args = add_indent("self,\n", 4)
+            aliases = self._aliased_identifiers(method.resource_name, resource_attributes)
             method_args += self._generate_method_args(
-                operation_input_shape_name, exclude_list + resource_attributes
+                operation_input_shape_name, exclude_list + resource_attributes + list(aliases)
             )
             operation_input_args = self._generate_operation_input_args_updated(
-                operation_metadata, False, resource_attributes, exclude_list
+                operation_metadata,
+                False,
+                resource_attributes,
+                exclude_list,
+                identifier_aliases=aliases,
             )
-            exclude_resource_attrs = resource_attributes
+            exclude_resource_attrs = resource_attributes + list(aliases)
         method_args += add_indent("session: Optional[Session] = None,\n", 4)
         method_args += add_indent("region: Optional[str] = None,", 4)
 
@@ -1685,13 +1887,8 @@ class ResourcesCodeGen:
         get_list_operation_output_shape = operation_metadata["output"]["shape"]
         list_operation_output_members = self.shapes[get_list_operation_output_shape]["members"]
 
-        filtered_list_operation_output_members = next(
-            {key: value}
-            for key, value in list_operation_output_members.items()
-            if key != "NextToken"
-        )
-        summaries_key = next(iter(filtered_list_operation_output_members))
-        summaries_shape_name = filtered_list_operation_output_members[summaries_key]["shape"]
+        summaries_key, summaries_member = self._list_summaries_member(list_operation_output_members)
+        summaries_shape_name = summaries_member["shape"]
         summary_name = self.shapes[summaries_shape_name]["member"]["shape"]
 
         list_method = convert_to_snake_case(method.operation_name)
@@ -1714,6 +1911,21 @@ class ResourcesCodeGen:
             "list_method_kwargs=operation_input_args",
         ]
 
+        # An object method lists resources of its own type under its own identifiers
+        # (ListHubContentVersions lists the versions of one HubContent). The summaries
+        # omit the identifiers the list call was made with, so copy them onto every
+        # resource or the first refresh() fails with a missing required parameter.
+        if (
+            method.method_type == MethodType.OBJECT.value
+            and method.return_type == method.resource_name
+        ):
+            input_attributes = GET_ALL_INPUT_ATTRIBUTES.get(method.resource_name, {})
+            if input_attributes:
+                extra_init = ", ".join(
+                    f"'{attribute}': self.{attribute}" for attribute in input_attributes.values()
+                )
+                resource_iterator_args_list.append(f"extra_init_data={{{extra_init}}}")
+
         resource_iterator_args = ",\n".join(resource_iterator_args_list)
         resource_iterator_args = add_indent(resource_iterator_args, 8)
         serialize_operation_input = SERIALIZE_INPUT_TEMPLATE.format(
@@ -1734,7 +1946,7 @@ class ResourcesCodeGen:
             operation_input_shape_name=operation_input_shape_name,
             include_session_region=True,
             return_string=return_string,
-            exclude_resource_attrs=exclude_resource_attrs,
+            exclude_resource_attrs=exclude_list + (exclude_resource_attrs or []),
         )
 
         return GENERIC_METHOD_TEMPLATE.format(
@@ -1758,11 +1970,11 @@ class ResourcesCodeGen:
         Returns:
             str: The failure reason reference for resource object
         """
-        describe_output = self.operations["Describe" + resource_name]["output"]["shape"]
+        describe_output = self.operations[self._read_operation(resource_name)]["output"]["shape"]
         shape_members = self.shapes[describe_output]
 
         for member in shape_members["members"]:
-            if "FailureReason" in member or "StatusMessage" in member:
+            if "FailureReason" in member or "StatusMessage" in member or member == "StatusReason":
                 return f"self.{convert_to_snake_case(member)}"
 
         return "'(Unknown)'"
@@ -1829,14 +2041,18 @@ if not isinstance(self.resource_config, Unassigned):
             resource_name=resource_name, reason=failure_reason
         )
         formatted_failed_block = add_indent(formatted_failed_block, 16)
+        formatted_stopped_block = STOPPED_STATUS_ERROR_TEMPLATE.format(
+            resource_name=resource_name, reason=failure_reason
+        )
+        formatted_stopped_block = add_indent(formatted_stopped_block, 16)
 
         logs_arg = ""
         logs_arg_doc = ""
         init_wait_logs = ""
         print_wait_logs = ""
         if resource_name in RESOURCE_WITH_LOGS:
-            logs_arg = "logs: Optional[bool] = False,"
-            logs_arg_doc = "logs: Whether to print logs while waiting.\n"
+            logs_arg = "\n    logs: Optional[bool] = False,"
+            logs_arg_doc = "\n        logs: Whether to print logs while waiting."
 
             instance_count = self._get_instance_count_ref(resource_name)
             init_wait_logs = add_indent(
@@ -1851,6 +2067,7 @@ if not isinstance(self.resource_config, Unassigned):
             terminal_resource_states=terminal_resource_states,
             status_key_path=status_key_path,
             failed_error_block=formatted_failed_block,
+            stopped_error_block=formatted_stopped_block,
             resource_name=resource_name,
             logs_arg=logs_arg,
             logs_arg_doc=logs_arg_doc,
@@ -1913,7 +2130,11 @@ if not isinstance(self.resource_config, Unassigned):
             status_key_path += f'.{convert_to_snake_case(member["name"])}'
 
         formatted_failed_block = ""
-        if any("delete_failed" in state.lower() for state in resource_states):
+        # The emitted check matches both spellings (templates.DELETE_FAILED_STATUS_CHECK).
+        if any(
+            "delete_failed" in state.lower() or "deletefailed" in state.lower()
+            for state in resource_states
+        ):
             failure_reason = self._get_failure_reason_ref(resource_name)
             formatted_failed_block = DELETE_FAILED_STATUS_CHECK.format(
                 resource_name=resource_name, reason=failure_reason
@@ -1934,6 +2155,20 @@ if not isinstance(self.resource_config, Unassigned):
         )
         return formatted_method
 
+    @staticmethod
+    def _resource_bases(resource_name: str) -> str:
+        """Return the base-class list of a generated resource class."""
+        mixin = RESOURCE_MIXINS.get(resource_name)
+        return f"{mixin[1]}, Base" if mixin else "Base"
+
+    def _list_summary_shape(self, resource_name: str) -> str:
+        """Return the summary shape name of the resource's List API output."""
+        operation_name = "List" + resource_name + "s"
+        output_shape = self.operations[operation_name]["output"]["shape"]
+        output_members = self.shapes[output_shape]["members"]
+        _, summaries_member = self._list_summaries_member(output_members)
+        return self.shapes[summaries_member["shape"]]["member"]["shape"]
+
     def generate_get_all_method(self, resource_name: str) -> str:
         """Auto-Generate 'get_all' class Method [list API] for a resource.
 
@@ -1952,29 +2187,34 @@ if not isinstance(self.resource_config, Unassigned):
         get_list_operation_output_shape = self.operations[operation_name]["output"]["shape"]
         list_operation_output_members = self.shapes[get_list_operation_output_shape]["members"]
 
-        filtered_list_operation_output_members = next(
-            {key: value}
-            for key, value in list_operation_output_members.items()
-            if key != "NextToken"
-        )
-
-        summaries_key = next(iter(filtered_list_operation_output_members))
-        summaries_shape_name = filtered_list_operation_output_members[summaries_key]["shape"]
+        summaries_key, summaries_member = self._list_summaries_member(list_operation_output_members)
+        summaries_shape_name = summaries_member["shape"]
 
         summary_name = self.shapes[summaries_shape_name]["member"]["shape"]
+        # List-input members copied onto each listed object (GET_ALL_INPUT_ATTRIBUTES) must
+        # exist on the list request, or the generated get_all() would reference an unknown name.
+        list_input_members = self.shapes[operation_input_shape_name]["members"]
+        for member in GET_ALL_INPUT_ATTRIBUTES.get(resource_name, {}):
+            if member not in list_input_members:
+                raise KeyError(
+                    f"GET_ALL_INPUT_ATTRIBUTES[{resource_name!r}] names {member}, which is not a "
+                    f"member of the {operation_name} request"
+                )
         summary_members = self.shapes[summary_name]["members"].keys()
 
-        if "Describe" + resource_name in self.operations:
-            get_operation = self.operations["Describe" + resource_name]
-            get_operation_input_shape = get_operation["input"]["shape"]
-            get_operation_required_input = self.shapes[get_operation_input_shape].get(
-                "required", []
-            )
+        if self._read_operation(resource_name):
+            get_operation_required_input = self._required_identifiers(resource_name)
         else:
             get_operation_required_input = []
 
         custom_key_mapping_str = ""
-        if any(member not in summary_members for member in get_operation_required_input):
+        input_attributes = GET_ALL_INPUT_ATTRIBUTES.get(resource_name, {})
+        missing_members = [
+            member
+            for member in get_operation_required_input
+            if member not in summary_members and member not in input_attributes
+        ]
+        if missing_members:
             if "MonitoringJobDefinitionSummary" == summary_name:
                 custom_key_mapping = {
                     "monitoring_job_definition_name": "job_definition_name",
@@ -2002,6 +2242,13 @@ if not isinstance(self.resource_config, Unassigned):
         if custom_key_mapping_str:
             resource_iterator_args_list.append("custom_key_mapping=custom_key_mapping")
 
+        if input_attributes:
+            extra_init = ", ".join(
+                f"'{attribute}': {convert_to_snake_case(member)}"
+                for member, attribute in input_attributes.items()
+            )
+            resource_iterator_args_list.append(f"extra_init_data={{{extra_init}}}")
+
         exclude_list = ["next_token", "max_results"]
         get_all_args = self._generate_method_args(operation_input_shape_name, exclude_list)
 
@@ -2026,7 +2273,8 @@ if not isinstance(self.resource_config, Unassigned):
         resource_iterator_args = ",\n".join(resource_iterator_args_list)
         resource_iterator_args = add_indent(resource_iterator_args, 8)
 
-        # generate docstring
+        # generate docstring. The paging members are not parameters: ResourceIterator
+        # pages for the caller, so they stay out of the docstring too.
         docstring = self._generate_docstring(
             title=f"Get all {resource_name} resources",
             operation_name=operation_name,
@@ -2035,6 +2283,7 @@ if not isinstance(self.resource_config, Unassigned):
             include_session_region=True,
             include_return_resource_docstring=False,
             return_string=f"Returns:\n" f"    Iterator for listed {resource_name} resources.\n",
+            exclude_resource_attrs=exclude_list,
         )
 
         formatted_method = GET_ALL_METHOD_WITH_ARGS_TEMPLATE.format(
@@ -2065,7 +2314,7 @@ if not isinstance(self.resource_config, Unassigned):
             resource_name = row["resource_name"]
             # Get the operation and shape for the 'get' method
             if self._is_get_in_class_methods(row["class_methods"]):
-                get_operation = self.operations["Describe" + resource_name]
+                get_operation = self.operations[self._read_operation(resource_name)]
                 get_operation_shape = get_operation["output"]["shape"]
 
                 # Generate the class attributes based on the shape
@@ -2113,8 +2362,12 @@ if not isinstance(self.resource_config, Unassigned):
         output = f"{GENERATED_CLASSES_LOCATION}/{CONFIG_SCHEMA_FILE_NAME}"
         # Open the output file
         with open(output, "w") as file:
-            # Generate and write the license to the file
+            # pydocstyle (D100) checks this file; resources.py and shapes.py are excluded from it.
             file.write(
+                '"""JSON schema definition for the SageMaker Python SDK configuration file."""\n\n'
+            )
+            file.write(
+                '"""JSON schema definition for the SageMaker Python SDK configuration file."""\n\n'
                 f"SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {json.dumps(combined_config_schema, indent=4)}"
             )
 

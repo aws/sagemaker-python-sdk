@@ -446,8 +446,8 @@ class TestDeploymentConfigForFineTunedModels(unittest.TestCase):
         configs = b.list_deployment_configs(instance_type="ml.g5.12xlarge")
         self.assertEqual(len(configs), 1)
         self.assertEqual(configs[0]["DeploymentArgs"]["InstanceType"], "ml.g5.12xlarge")
-        # Unnamed config's identifier tracks the materialized instance.
-        self.assertEqual(configs[0]["DeploymentConfigName"], "ml.g5.12xlarge")
+        # Unnamed config keeps its stable name (its own primary instance), whatever the filter.
+        self.assertEqual(configs[0]["DeploymentConfigName"], "ml.g5.2xlarge")
         # The config's own env travels with it.
         self.assertEqual(
             configs[0]["DeploymentArgs"]["Environment"]["OPTION_TENSOR_PARALLEL_DEGREE"], "4"
@@ -1285,7 +1285,11 @@ class TestDeploymentConfigInvariants(unittest.TestCase):
                     self.assertIn("BenchmarkMetrics", c)
                     self.assertIn("AccelerationConfigs", c)
                     self.assertIn("IsDefault", c)
-                    self.assertEqual(set(c["DeploymentArgs"]), self._DEPLOYMENT_ARGS_KEYS)
+                    # Fine-tuned configs also report the instance types they offer.
+                    self.assertEqual(
+                        set(c["DeploymentArgs"]),
+                        self._DEPLOYMENT_ARGS_KEYS | {"SupportedInstanceTypes"},
+                    )
                 num_default = sum(1 for c in listed if c["IsDefault"])
                 expected_default = sum(1 for cfg in configs if cfg.get("Profile") == "Default")
                 self.assertEqual(num_default, expected_default)

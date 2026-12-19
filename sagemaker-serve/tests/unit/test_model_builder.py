@@ -342,7 +342,13 @@ class ModelCustomizationTest(unittest.TestCase):
         """Test getting instance resources from EC2."""
         mock_ec2 = Mock()
         mock_ec2.describe_instance_types.return_value = {
-            "InstanceTypes": [{"VCpuInfo": {"DefaultVCpus": 8}, "MemoryInfo": {"SizeInMiB": 32768}}]
+            "InstanceTypes": [
+                {
+                    "InstanceType": "g5.2xlarge",
+                    "VCpuInfo": {"DefaultVCpus": 8},
+                    "MemoryInfo": {"SizeInMiB": 32768},
+                }
+            ]
         }
         self.mock_session.boto_session.client.return_value = mock_ec2
 
@@ -355,6 +361,7 @@ class ModelCustomizationTest(unittest.TestCase):
         cpus, memory = builder._get_instance_resources("ml.g5.2xlarge")
         self.assertEqual(cpus, 8)
         self.assertEqual(memory, 32768)
+        mock_ec2.describe_instance_types.assert_called_once_with(InstanceTypes=["g5.2xlarge"])
 
     @patch("sagemaker.serve.model_builder.InferenceComponent")
     @patch("sagemaker.core.resources.Tag")
@@ -981,6 +988,173 @@ class ModelCustomizationTest(unittest.TestCase):
                 call_kwargs = mock_deploy_mc.call_args[1]
                 self.assertEqual(call_kwargs["inference_config"], inference_config)
                 self.assertEqual(result, mock_endpoint)
+
+    def _deploy_model_customization_with_mocks(self, endpoint_exists, **deploy_kwargs):
+        """Run _deploy_model_customization (non-LORA) with the core resources mocked."""
+        from sagemaker.core.shapes import InferenceComponentComputeResourceRequirements
+        from sagemaker.core.resources import (
+            Endpoint,
+            EndpointConfig,
+            InferenceComponent,
+            Action,
+            Association,
+            Artifact,
+        )
+
+        mock_endpoint = Mock()
+        mock_ic = Mock()
+        mock_ic.inference_component_arn = (
+            "arn:aws:sagemaker:us-east-1:123456789012:inference-component/test-ic"
+        )
+        mock_action = Mock()
+        mock_action.action_arn = "arn:aws:sagemaker:us-east-1:123456789012:action/test-action"
+        mock_artifact = Mock()
+        mock_artifact.artifact_arn = (
+            "arn:aws:sagemaker:us-east-1:123456789012:artifact/test-artifact"
+        )
+
+        mock_container = Mock()
+        mock_container.base_model.recipe_name = "test-recipe"
+        mock_container.model_data_source.s3_data_source.s3_uri = "s3://bucket/model"
+        mock_model_package = Mock()
+        mock_model_package.inference_specification.containers = [mock_container]
+
+        builder = ModelBuilder(
+            model=self.mock_training_job,
+            role_arn="arn:aws:iam::123456789012:role/SageMakerRole",
+            sagemaker_session=self.mock_session,
+            image_uri="test-image:latest",
+            instance_type="ml.g5.2xlarge",
+        )
+        builder._cached_compute_requirements = InferenceComponentComputeResourceRequirements(
+            min_memory_required_in_mb=1024, number_of_cpu_cores_required=1
+        )
+        builder.built_model = Mock()
+        builder.built_model.model_name = "test-model"
+
+        if endpoint_exists:
+            endpoint_get = {"return_value": mock_endpoint}
+        else:
+            endpoint_get = {
+                "side_effect": ClientError(
+                    {"Error": {"Code": "ValidationException"}}, "GetEndpoint"
+                )
+            }
+
+        with patch.object(builder, "_fetch_model_package", return_value=mock_model_package):
+            with patch.object(builder, "_fetch_peft", return_value=None):
+                with patch.object(builder, "_is_nova_model", return_value=False):
+                    with patch.object(EndpointConfig, "create") as mock_ec_create:
+                        with patch.object(Endpoint, "get", **endpoint_get):
+                            with patch.object(
+                                Endpoint, "create", return_value=mock_endpoint
+                            ) as mock_ep_create:
+                                with patch.object(
+                                    InferenceComponent, "create", return_value=mock_ic
+                                ):
+                                    with patch.object(
+                                        InferenceComponent, "get", return_value=mock_ic
+                                    ):
+                                        with patch.object(
+                                            Action, "create", return_value=mock_action
+                                        ):
+                                            with patch.object(
+                                                Artifact, "get_all", return_value=[mock_artifact]
+                                            ):
+                                                with patch.object(
+                                                    Association, "add", return_value=None
+                                                ):
+                                                    with patch(
+                                                        "sagemaker.serve.model_builder.logger"
+                                                    ) as mock_logger:
+                                                        result = (
+                                                            builder._deploy_model_customization(
+                                                                endpoint_name="test-endpoint",
+                                                                instance_type="ml.g5.2xlarge",
+                                                                initial_instance_count=1,
+                                                                **deploy_kwargs,
+                                                            )
+                                                        )
+
+        self.assertEqual(result, mock_endpoint)
+        return mock_ec_create, mock_ep_create, mock_logger
+
+    def test_deploy_model_customization_new_endpoint_passes_tracing_config(self):
+        """tracing_config reaches EndpointConfig.create when a new endpoint is created."""
+        from sagemaker.core.shapes import TracingConfig
+
+        tracing_config = TracingConfig(
+            enable_tracing=True,
+            initial_sampling_percentage=50,
+            large_payload_delivery_s3_uri="s3://bucket/traces",
+            kms_key_id="alias/trace-archive",
+        )
+
+        mock_ec_create, mock_ep_create, _ = self._deploy_model_customization_with_mocks(
+            endpoint_exists=False, tracing_config=tracing_config
+        )
+
+        mock_ec_create.assert_called_once()
+        call_kwargs = mock_ec_create.call_args[1]
+        self.assertIs(call_kwargs["tracing_config"], tracing_config)
+        self.assertEqual(call_kwargs["endpoint_config_name"], "test-endpoint")
+        self.assertEqual(
+            call_kwargs["execution_role_arn"], "arn:aws:iam::123456789012:role/SageMakerRole"
+        )
+        mock_ep_create.assert_called_once()
+
+    def test_deploy_model_customization_without_tracing_config_leaves_endpoint_config_unchanged(
+        self,
+    ):
+        """Without tracing_config, EndpointConfig.create gets the same arguments as before."""
+        mock_ec_create, _, _ = self._deploy_model_customization_with_mocks(endpoint_exists=False)
+
+        mock_ec_create.assert_called_once()
+        call_kwargs = mock_ec_create.call_args[1]
+        self.assertEqual(
+            set(call_kwargs),
+            {
+                "endpoint_config_name",
+                "production_variants",
+                "execution_role_arn",
+                "enable_network_isolation",
+            },
+        )
+
+    def test_deploy_model_customization_existing_endpoint_warns_on_tracing_config(self):
+        """With an existing endpoint, tracing_config is ignored with a warning."""
+        from sagemaker.core.shapes import TracingConfig
+
+        tracing_config = TracingConfig(enable_tracing=True, initial_sampling_percentage=50)
+
+        mock_ec_create, mock_ep_create, mock_logger = self._deploy_model_customization_with_mocks(
+            endpoint_exists=True, tracing_config=tracing_config
+        )
+
+        mock_ec_create.assert_not_called()
+        mock_ep_create.assert_not_called()
+        warnings = [call[0][0] for call in mock_logger.warning.call_args_list]
+        self.assertTrue(any("tracing_config" in message for message in warnings))
+
+    def test_deploy_passes_tracing_config_to_model_customization(self):
+        """deploy() forwards tracing_config through **kwargs to _deploy_model_customization."""
+        from sagemaker.core.shapes import TracingConfig
+
+        tracing_config = TracingConfig(enable_tracing=True, initial_sampling_percentage=50)
+        builder = ModelBuilder(
+            model=Mock(),
+            role_arn="arn:aws:iam::123456789012:role/SageMakerRole",
+            sagemaker_session=self.mock_session,
+            image_uri="test-image:latest",
+            instance_type="ml.g5.12xlarge",
+        )
+        builder.built_model = Mock()
+
+        with patch.object(builder, "_is_model_customization", return_value=True):
+            with patch.object(builder, "_deploy_model_customization") as mock_deploy_mc:
+                builder.deploy(endpoint_name="test-endpoint", tracing_config=tracing_config)
+
+        self.assertIs(mock_deploy_mc.call_args[1]["tracing_config"], tracing_config)
 
 
 class TestLoraAcceptEula(unittest.TestCase):

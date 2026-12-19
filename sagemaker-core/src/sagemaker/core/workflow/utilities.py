@@ -171,7 +171,9 @@ def get_code_hash(step: Entity) -> str:
 
     if isinstance(step, TrainingStep) and step.step_args:
         model_trainer = step.step_args.func_args[0]
-        source_code = model_trainer.source_code
+        # Serverless trainers and evaluators (SFTTrainer, CustomScorerEvaluator) are Pydantic
+        # models with no source_code field, so plain attribute access raises at upsert.
+        source_code = getattr(model_trainer, "source_code", None)
         if source_code:
             source_dir = source_code.source_dir
             requirements = source_code.requirements

@@ -10,11 +10,22 @@ the recipe override spec (so the rendered recipe's ``train_files`` /
 ``ModelTrainer.from_recipe``.
 """
 
+import os
 from unittest.mock import patch, MagicMock
 
 import pytest
+from omegaconf import OmegaConf
 
+from sagemaker.core.training.configs import TrainingJobCompute
+from sagemaker.core.workflow.parameters import ParameterFloat, ParameterString
+from sagemaker.core.workflow.pipeline_context import (
+    PipelineSession,
+    _StepArguments,
+    runnable_by_pipeline,
+)
+from sagemaker.core.workflow.utilities import execute_job_functions
 from sagemaker.train.base_trainer import BaseTrainer
+from sagemaker.train.model_trainer import ModelTrainer
 
 
 class _ConcreteTrainer(BaseTrainer):
@@ -408,3 +419,183 @@ class TestValidateInstanceType:
 
         # Any instance type is accepted; the method returns None to signal skip.
         assert trainer._validate_instance_type("ml.g5.xlarge", MagicMock()) is None
+
+
+class TestPipelineCapture:
+    """In a PipelineSession the serverful path composes one TrainingStep.
+
+    The finetune trainer's ``train`` and ``ModelTrainer.train`` are both wrapped by
+    ``runnable_by_pipeline``. The inner call's step arguments must reach the outer
+    replay, or no CreateTrainingJob request is captured.
+    """
+
+    class _PipelineTrainer(_ConcreteTrainer):
+        @runnable_by_pipeline
+        def train(self, training_dataset=None, validation_dataset=None, wait=True, **kwargs):
+            return self._train_serverful_smtj(
+                training_dataset=training_dataset,
+                validation_dataset=validation_dataset,
+                wait=wait,
+                **kwargs,
+            )
+
+    @staticmethod
+    def _pipeline_session():
+        session = PipelineSession.__new__(PipelineSession)
+        session._context = None
+        session.boto_session = MagicMock()
+        session.boto_session.region_name = "us-west-2"
+        session.sagemaker_config = {}
+        session.default_bucket = lambda: "bucket"
+        session.default_bucket_prefix = None
+        return session
+
+    @pytest.mark.parametrize(
+        "dataset", ["s3://my-bucket/data/train/", ParameterString(name="TrainData")]
+    )
+    def test_replay_captures_inner_training_job_request(self, dataset):
+        session = self._pipeline_session()
+        trainer = self._PipelineTrainer(sagemaker_session=session)
+        trainer.role = "arn:aws:iam::123456789012:role/Role"
+        trainer.training_dataset = dataset
+        rendered = {}
+
+        def _capture_render(content, spec):
+            rendered.update(spec)
+            return content
+
+        trainer.compute = TrainingJobCompute(instance_type="ml.g5.12xlarge", instance_count=1)
+        trainer.hyperparameters = MagicMock()
+        trainer.hyperparameters._specs = {}
+        trainer.hyperparameters._user_set = None
+        trainer.hyperparameters.to_dict.return_value = {}
+
+        def _model_trainer(training_recipe, **kwargs):
+            # The recipe parse is not under test; build the trainer it would return.
+            return ModelTrainer(**kwargs)
+
+        with (
+            patch(
+                "sagemaker.train.defaults.resolve_and_validate_role",
+                return_value="arn:aws:iam::123456789012:role/Role",
+            ),
+            patch(
+                "sagemaker.train.base_trainer.resolve_serverful_recipe",
+                return_value=({"Name": "llmft-recipe"}, "llmft"),
+            ),
+            patch("sagemaker.train.base_trainer.get_recipe_s3_uri", return_value="s3://b/r.yaml"),
+            patch("sagemaker.train.base_trainer._validate_hyperparameter_values"),
+            patch("sagemaker.train.base_trainer._get_smhp_instance_type_enum", return_value=None),
+            patch("sagemaker.train.base_trainer._get_smhp_replicas_enum", return_value=None),
+            patch(
+                "sagemaker.train.common_utils.finetune_utils._get_smtj_override_spec",
+                return_value={},
+            ),
+            patch(
+                "sagemaker.train.common_utils.finetune_utils._render_recipe_placeholders",
+                side_effect=_capture_render,
+            ),
+            patch(
+                "sagemaker.train.model_trainer.ModelTrainer.from_recipe",
+                side_effect=_model_trainer,
+            ),
+            patch("sagemaker.train.base_trainer.validate_data_path_exists") as mock_validate,
+        ):
+            step_args = trainer.train()
+            assert isinstance(step_args, _StepArguments)
+            execute_job_functions(step_args)
+
+        request = session.context.args
+        assert request["AlgorithmSpecification"]["TrainingImage"] == trainer.training_image
+        assert request["ResourceConfig"]["InstanceType"] == "ml.g5.12xlarge"
+        assert request["InputDataConfig"][0]["ChannelName"] == "train"
+        assert request["InputDataConfig"][0]["DataSource"]["S3DataSource"]["S3Uri"] is dataset
+        assert rendered["data_path"]["default"] == "/opt/ml/input/data/train"
+        # The dataset may be a pipeline parameter, so it is not checked at capture time.
+        mock_validate.assert_not_called()
+
+
+class TestPipelineVariableHyperparameters:
+    """Serverful compute refuses a pipeline variable hyperparameter by name."""
+
+    LLMFT_RECIPE = (
+        "run:\n"
+        "  name: sft\n"
+        "  model_type: llm_finetuning_aws\n"
+        "training_config:\n"
+        "  learning_rate: {{learning_rate}}\n"
+    )
+
+    def _capture(self, recipe_template, hyperparameters):
+        session = TestPipelineCapture._pipeline_session()
+        session._region_name = "us-west-2"
+        session.upload_data = MagicMock(return_value="s3://bucket/recipe")
+        trainer = TestPipelineCapture._PipelineTrainer(sagemaker_session=session)
+        trainer._model_name = "llama-3-8b"
+        trainer.role = "arn:aws:iam::123456789012:role/Role"
+        trainer.training_dataset = "s3://my-bucket/data/train/"
+        trainer.compute = TrainingJobCompute(instance_type="ml.g5.12xlarge", instance_count=1)
+        trainer.hyperparameters = MagicMock()
+        trainer.hyperparameters._specs = {}
+        trainer.hyperparameters._user_set = None
+        trainer.hyperparameters.to_dict.return_value = hyperparameters
+
+        def _download(bucket, key, path):
+            with open(path, "w") as f:
+                f.write(recipe_template)
+
+        session.boto_session.client.return_value.download_file.side_effect = _download
+        built = {}
+        from_recipe = ModelTrainer.from_recipe
+
+        def _from_recipe(**kwargs):
+            built["trainer"] = from_recipe(**kwargs)
+            return built["trainer"]
+
+        with (
+            patch(
+                "sagemaker.train.defaults.resolve_and_validate_role",
+                return_value="arn:aws:iam::123456789012:role/Role",
+            ),
+            patch(
+                "sagemaker.train.base_trainer.resolve_serverful_recipe",
+                return_value=({"Name": "llmft-recipe"}, "llmft"),
+            ),
+            patch("sagemaker.train.base_trainer.get_recipe_s3_uri", return_value="s3://b/r.yaml"),
+            patch("sagemaker.train.base_trainer._validate_hyperparameter_values"),
+            patch("sagemaker.train.base_trainer._get_smhp_instance_type_enum", return_value=None),
+            patch("sagemaker.train.base_trainer._get_smhp_replicas_enum", return_value=None),
+            patch(
+                "sagemaker.train.common_utils.finetune_utils._get_smtj_override_spec",
+                return_value={},
+            ),
+            patch(
+                "sagemaker.train.model_trainer.ModelTrainer.from_recipe",
+                side_effect=_from_recipe,
+            ),
+        ):
+            execute_job_functions(trainer.train())
+        recipe_dir = built["trainer"]._temp_recipe_train_dir.name
+        return session.context.args, os.path.join(recipe_dir, "recipe.yaml")
+
+    def test_pipeline_variable_is_refused_with_its_key(self):
+        with pytest.raises(ValueError, match=r"Hyperparameters \['learning_rate'\] are pipeline"):
+            self._capture(self.LLMFT_RECIPE, {"learning_rate": ParameterFloat(name="LearningRate")})
+
+    def test_every_pipeline_variable_is_named(self):
+        recipe = self.LLMFT_RECIPE + "  max_epochs: {{max_epochs}}\n"
+
+        with pytest.raises(ValueError, match=r"\['learning_rate', 'max_epochs'\]"):
+            self._capture(
+                recipe,
+                {
+                    "learning_rate": ParameterFloat(name="LearningRate"),
+                    "max_epochs": ParameterFloat(name="Epochs"),
+                },
+            )
+
+    def test_literal_value_is_rendered_into_the_recipe(self):
+        request, recipe_path = self._capture(self.LLMFT_RECIPE, {"learning_rate": 0.0002})
+
+        assert not request.get("Environment")
+        assert OmegaConf.load(recipe_path).training_config.learning_rate == 0.0002

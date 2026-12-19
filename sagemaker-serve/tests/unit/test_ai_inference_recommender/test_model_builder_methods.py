@@ -314,6 +314,78 @@ class TestRunRecommendationJob:
         out = AIRecommendationJob.create.call_args.kwargs["output_config"]
         assert out.model_package_group_identifier == "mpg"
 
+    def test_adapters_as_model_packages_build_adapter_source(self, patch_session, patch_resources):
+        _, _, AIRecommendationJob = patch_resources
+        run_recommendation_job(
+            builder=_builder(),
+            workload=Workload.synthetic(tokenizer="t"),
+            performance_target="throughput",
+            adapters={"sql": "arn:aws:sagemaker:us-west-2:1:model-package/sql/1"},
+        )
+        source = AIRecommendationJob.create.call_args.kwargs["adapter_source"]
+        assert source.model_package_arns[0].adapter_id == "sql"
+        assert (
+            source.model_package_arns[0].model_package_arn
+            == "arn:aws:sagemaker:us-west-2:1:model-package/sql/1"
+        )
+        # The union carries one form only; the other member stays unassigned.
+        assert not isinstance(source.s3_uris, list)
+
+    def test_adapters_in_s3_build_adapter_source(self, patch_session, patch_resources):
+        _, _, AIRecommendationJob = patch_resources
+        run_recommendation_job(
+            builder=_builder(),
+            workload=Workload.synthetic(tokenizer="t"),
+            performance_target="throughput",
+            adapters={"sql": "s3://b/sql/", "chat": "s3://b/chat/"},
+        )
+        source = AIRecommendationJob.create.call_args.kwargs["adapter_source"]
+        assert [(e.adapter_id, e.s3_uri) for e in source.s3_uris] == [
+            ("sql", "s3://b/sql/"),
+            ("chat", "s3://b/chat/"),
+        ]
+        assert not isinstance(source.model_package_arns, list)
+
+    def test_more_than_ten_adapters_are_rejected(self, patch_session, patch_resources):
+        _, _, AIRecommendationJob = patch_resources
+        with pytest.raises(ValueError, match="1 to 10"):
+            run_recommendation_job(
+                builder=_builder(),
+                workload=Workload.synthetic(tokenizer="t"),
+                performance_target="throughput",
+                adapters={f"a{i}": f"s3://b/a{i}/" for i in range(11)},
+            )
+        AIRecommendationJob.create.assert_not_called()
+
+    def test_empty_adapters_are_rejected_by_the_union_builder(self):
+        from sagemaker.serve.ai_inference_recommender._model_builder_methods import _adapter_source
+
+        with pytest.raises(ValueError, match="1 to 10"):
+            _adapter_source({})
+
+    def test_mixed_adapter_sources_are_rejected(self, patch_session, patch_resources):
+        _, _, AIRecommendationJob = patch_resources
+        with pytest.raises(ValueError, match="not a mix"):
+            run_recommendation_job(
+                builder=_builder(),
+                workload=Workload.synthetic(tokenizer="t"),
+                performance_target="throughput",
+                adapters={
+                    "sql": "arn:aws:sagemaker:us-west-2:1:model-package/sql/1",
+                    "chat": "s3://b/chat/",
+                },
+            )
+        AIRecommendationJob.create.assert_not_called()
+
+    def test_no_adapters_leaves_adapter_source_unset(self, patch_session, patch_resources):
+        _, _, AIRecommendationJob = patch_resources
+        run_recommendation_job(
+            builder=_builder(),
+            workload=Workload.synthetic(tokenizer="t"),
+            performance_target="throughput",
+        )
+        assert AIRecommendationJob.create.call_args.kwargs["adapter_source"] is None
+
     def test_advanced_optimization_default_true(self, patch_session, patch_resources):
         _, _, AIRecommendationJob = patch_resources
         run_recommendation_job(

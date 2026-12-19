@@ -196,6 +196,22 @@ def test_explicit_config_retries_win_over_env(no_user_retry_settings, monkeypatc
     assert client.sagemaker_client.meta.config.retries["total_max_attempts"] == 7
 
 
+def test_get_other_client_builds_a_service_client_once_per_instance():
+    session = _session("AKIAOTHERCLIENT00000", "us-west-2")
+    client = SageMakerClient(session=session, region_name="eu-west-1")
+
+    cloudwatch = client.get_other_client("cloudwatch")
+    logs = client.get_other_client("logs")
+
+    assert cloudwatch.meta.service_model.service_name == "cloudwatch"
+    assert logs.meta.service_model.service_name == "logs"
+    assert cloudwatch.meta.region_name == logs.meta.region_name == "eu-west-1"
+    assert _access_key(cloudwatch) == "AKIAOTHERCLIENT00000"
+    assert client.get_other_client("cloudwatch") is cloudwatch
+    same_instance = SageMakerClient(session=session, region_name="eu-west-1")
+    assert same_instance.get_other_client("logs") is logs
+
+
 def test_distinct_config_objects_get_distinct_clients():
     session_a = _session("AKIAFIRSTSESSION0000", REGION_A)
     config_1 = Config(connect_timeout=1)

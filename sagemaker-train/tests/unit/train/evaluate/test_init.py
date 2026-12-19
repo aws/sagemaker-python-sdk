@@ -149,10 +149,10 @@ class TestModuleAll:
             assert cls in __all__, f"{cls} not found in __all__"
 
     def test_all_items_count(self):
-        """Test that __all__ contains exactly 12 items."""
+        """Test that __all__ contains exactly 14 items."""
         from sagemaker.train.evaluate import __all__
 
-        assert len(__all__) == 12
+        assert len(__all__) == 14
 
     def test_all_items_are_strings(self):
         """Test that all items in __all__ are strings."""
@@ -436,6 +436,7 @@ class TestNamespaceIsolation:
             "BaseEvaluator",
             "BenchMarkEvaluator",
             "CustomScorerEvaluator",
+            "GenAIEvaluator",
             "InspectAIEvaluator",
             "LLMAsJudgeEvaluator",
             "MultiTurnRLEvaluator",
@@ -446,6 +447,7 @@ class TestNamespaceIsolation:
             "get_builtin_metrics",
             # Execution classes
             "EvaluationPipelineExecution",
+            "GenAIEvaluationExecution",
             "PipelineExecutionStatus",
             "StepDetail",
         }

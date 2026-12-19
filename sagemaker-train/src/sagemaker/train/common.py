@@ -1,14 +1,22 @@
 """Common types and options shared across SageMaker training modules."""
 
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from enum import Enum
 from sagemaker.core.telemetry.telemetry_logging import (
     _telemetry_emitter,
     _emit_failure_telemetry,
 )
 from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.helper.pipeline_variable import PipelineVariable
 
 JOB_TYPE = "FineTuning"
+
+
+def _hyperparameter_string(value):
+    """A hyperparameter value as the training request takes it: a string, or a runtime string."""
+    if isinstance(value, PipelineVariable):
+        return value.to_string()
+    return str(value)
 
 
 class TrainingType(Enum):
@@ -49,6 +57,16 @@ class FineTuningOptions:
     # sequence-length ceiling, so validation checks it.
     _MAX_LENGTH_PARAMS = ("dataset_max_len",)
 
+    # Options that carry a length. With ``_enforce_sequence_length`` off (serverful compute),
+    # their recipe-spec ``max`` and the recipe sequence-length ceiling are not enforced: on
+    # SMTJ the customer picks the settings and an instance that holds them.
+    _LENGTH_PARAMS = ("dataset_max_len", "max_prompt_length", "max_response_length")
+    _enforce_sequence_length = True
+
+    def set_sequence_length_enforcement(self, enforce: bool) -> None:
+        """Turn the recipe sequence-length ceiling on or off for length options."""
+        object.__setattr__(self, "_enforce_sequence_length", bool(enforce))
+
     def validate_length_constraints(self):
         """Enforce that selected lengths fit the recipe's sequence_length.
 
@@ -61,11 +79,16 @@ class FineTuningOptions:
         not on the model family. No-op if sequence_length is unknown or the
         relevant params are absent.
         """
-        if self._sequence_length is None:
+        if self._sequence_length is None or not self._enforce_sequence_length:
             return
 
-        prompt = getattr(self, "max_prompt_length", None)
-        response = getattr(self, "max_response_length", None)
+        # A pipeline variable's value is known only at execution, so it cannot be checked here.
+        def _literal(name):
+            value = getattr(self, name, None)
+            return None if isinstance(value, PipelineVariable) else value
+
+        prompt = _literal("max_prompt_length")
+        response = _literal("max_response_length")
         if prompt is not None and response is not None:
             total = prompt + response
             if total > self._sequence_length:
@@ -77,7 +100,7 @@ class FineTuningOptions:
                 )
 
         for param in self._MAX_LENGTH_PARAMS:
-            max_length = getattr(self, param, None)
+            max_length = _literal(param)
             if max_length is not None and max_length > self._sequence_length:
                 raise ValueError(
                     f"{param} ({max_length}) exceeds the recipe's supported sequence "
@@ -86,13 +109,41 @@ class FineTuningOptions:
                 )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert back to dictionary for hyperparameters with string values."""
-        return {k: str(v) for k in self._specs.keys() if (v := getattr(self, k)) is not None}
+        """Convert back to dictionary for hyperparameters with string values.
+
+        A pipeline variable becomes a runtime string (``to_string()``), because
+        ``str()`` on one raises and the training request takes strings only.
+        """
+        return {
+            k: _hyperparameter_string(v)
+            for k in self._specs.keys()
+            if (v := getattr(self, k)) is not None
+        }
+
+    @property
+    def sequence_length(self) -> Optional[int]:
+        """The recipe's sequence length in tokens (the ceiling the length options follow)."""
+        return self._sequence_length
+
+    def to_spec_dict(self) -> Dict[str, Dict[str, Any]]:
+        """Return every option's spec: ``default``, ``type`` and any ``min``, ``max`` or ``enum``.
+
+        A copy, so the caller can read or serialize it without touching the options. Options
+        defined without a spec dict come back as ``{"default": <value>}``.
+        """
+        import copy
+
+        return {
+            name: copy.deepcopy(spec) if isinstance(spec, dict) else {"default": spec}
+            for name, spec in self._specs.items()
+        }
 
     def to_user_dict(self) -> Dict[str, Any]:
         """Return only user-explicitly-set hyperparameters as string key-value pairs."""
         return {
-            k: str(getattr(self, k)) for k in self._user_set if getattr(self, k, None) is not None
+            k: _hyperparameter_string(getattr(self, k))
+            for k in self._user_set
+            if getattr(self, k, None) is not None
         }
 
     def __setattr__(self, name: str, value: Any):
@@ -103,7 +154,8 @@ class FineTuningOptions:
             # Only validate if initialized (user is setting values)
             if getattr(self, "_initialized", False):
                 spec = self._specs[name]
-                if isinstance(spec, dict):
+                # A pipeline variable is checked by the service at execution, not here.
+                if isinstance(spec, dict) and not isinstance(value, PipelineVariable):
                     try:
                         self._validate_value(name, value, spec)
                     except Exception as exc:
@@ -139,7 +191,8 @@ class FineTuningOptions:
         # Range validation
         if "min" in spec and value < spec["min"]:
             raise ValueError(f"{name} must be >= {spec['min']}, got {value}")
-        if "max" in spec and value > spec["max"]:
+        skip_max = name in self._LENGTH_PARAMS and not self._enforce_sequence_length
+        if "max" in spec and value > spec["max"] and not skip_max:
             raise ValueError(f"{name} must be <= {spec['max']}, got {value}")
 
         # Enum validation
