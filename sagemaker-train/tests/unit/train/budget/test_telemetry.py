@@ -162,3 +162,15 @@ def test_session_clients_and_budget_controls_report_the_service_clients_session(
     spend.training_client = tc
     for holder in (tc, guard, spend):
         assert holder._sagemaker_session is svc._sagemaker_session
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["create_training_client_from_state", "create_training_client_from_state_with_optimizer"],
+)
+def test_a_restore_from_state_sends_one_event(send, method):
+    svc = object.__new__(ServiceClient)
+    svc._sagemaker_session = FakeSMSession()
+    with pytest.raises(Exception):
+        getattr(svc, method)("arn:mp", base_model="m")
+    assert [c.args[-1].split("&")[0] for c in send.call_args_list] == [f"ServiceClient.{method}"]
