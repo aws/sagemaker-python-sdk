@@ -12,7 +12,8 @@
 # language governing permissions and limitations under the License.
 """What is in my data, and can this be labeled?
 
-A first-row read of each input, task detection, and the taxonomy gate.
+A first-row read of each input, task detection, the taxonomy gate, and an image
+job's gold-row count before it is sent.
 """
 
 from __future__ import absolute_import
@@ -20,6 +21,9 @@ from __future__ import absolute_import
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.inputs import (  # noqa: F401
     inspect,
     inspect_labeling_data,
+)
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.gold_size import (  # noqa: F401
+    check_gold_size,
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.task import (  # noqa: F401
     detect,
@@ -37,6 +41,7 @@ __all__ = [
     "inspect_labeling_data",
     "detect",
     "gate",
+    "check_gold_size",
     # helpers
     "parse_label_set",
 ]

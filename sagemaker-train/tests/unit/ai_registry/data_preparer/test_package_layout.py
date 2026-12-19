@@ -102,6 +102,7 @@ OPERATOR_MODULES = [
     "_rows",
     "_run_log",
     "_s3",
+    "inspect.gold_size",
     "inspect.inputs",
     "inspect.task",
     "inspect.taxonomy",
