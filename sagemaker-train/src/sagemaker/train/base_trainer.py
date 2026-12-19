@@ -983,6 +983,7 @@ class BaseTrainer(ABC):
 
         return final_hyperparameters
 
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="BaseTrainer.estimate_cost")
     def estimate_cost(self, **kwargs):
         """Estimate this training run's cost from the trainer's own model, dataset and hyperparameters.
 

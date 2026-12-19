@@ -8,15 +8,16 @@ What you get depends on what is known when you ask:
 
 | When you ask | Training type | Answer |
 | --- | --- | --- |
-| Before launch | SFT | The exact cost: every token comes from your dataset |
+| Before launch | SFT | The cost computed from every token in your dataset |
 | Before launch | RL | The maximum: what the run costs if every response reaches your `max_tokens` cap |
-| After a pilot | RL | A range, expected to 1.5x expected, from tokens measured on your own loop |
+| After a pilot | RL | A range from the expected cost up to 1.5x that, from tokens measured on your own loop |
 | While training | RL | A range from the tokens your session or job has billed so far |
+
+`estimate_cost` covers SFT, RL training sessions and RFT jobs. RLVR jobs bill by the hour and are not covered.
 
 Every figure is at public list price and covers the three billed meters of a training session or RFT job:
 prefill (tokens the model reads), sample (tokens it writes), and train (tokens it is updated on). An SFT job
 bills one per-token rate on every token it processes, so its estimate prices the training tokens at that rate.
-RLVR jobs are billed per hour of training, not per token, and are not covered.
 
 ## Before you launch: the maximum
 
@@ -48,20 +49,20 @@ svc = ServiceClient(region="us-west-2", role_arn="<execution role ARN>")
 loop = dict(prompts_per_step=32, rollouts_per_prompt=4, steps=100, max_tokens=4096)
 print(svc.estimate_cost("<base model>", dataset=rows, **loop).summary())
 # Max $X at list price if every response reaches max_tokens=4096. For a more accurate range, run a pilot
-# (TrainingClient.run_pilot, or --pilot_samples on a recipe).
+# (TrainingClient.run_pilot, or --pilot_samples on a cookbook recipe).
 ```
 
 `rows` is a list of dicts with a `prompt` (or `question`) field, the same rows your loop samples from. For SFT,
-pass `method="sft"`, `epochs`, and rows with `prompt` and `completion`; the answer is exact. An `SFTTrainer`
-is priced at the SFT job rate for its `training_type` (LORA by default, or FULL).
+pass `method="sft"`, `epochs`, and rows with `prompt` and `completion`; the estimate is computed from every token
+in your dataset. An `SFTTrainer` is priced at the SFT job rate for its `training_type` (LORA by default, or FULL).
 
 Use the maximum to choose a `max_tokens` you can afford. Responses are usually much shorter than the cap, so the
 bill lands below it.
 
 ## Get a range: run a pilot
 
-A pilot samples your loop on a few prompts, measures the tokens, and trains nothing. It costs cents and leaves the
-session ready to train.
+A pilot samples your loop on a few prompts, measures the tokens, and trains nothing. It leaves the session ready to
+train.
 
 ```python
 tc = svc.create_lora_training_client("<base model>")
@@ -78,8 +79,9 @@ your loop.
 
 Other ways to pilot:
 
-- **Cookbook recipes:** add `--pilot_samples 128` to your training command. The recipe runs its own rollouts,
-  prints the estimate, and stops before any training step.
+- **[Cookbook recipes](https://github.com/aws/sagemaker-training-sessions-cookbook#estimate-the-cost-before-you-train-rl-recipes):**
+  add `--pilot_samples 128` to your training command. The recipe runs its own rollouts, prints the estimate, and
+  stops before any training step.
 - **RFT jobs:** start the job with `max_steps=1` and the smallest batch, then call `trainer.estimate_cost()` on the
   same trainer. It reads the job's billed tokens and returns the range.
 
@@ -96,13 +98,13 @@ For an RFT job, call `trainer.estimate_cost()` again while the job runs.
 
 ## Recommendations for accurate estimates
 
-1. **SFT: use the exact figure.** It has no estimate in it, only your dataset and epochs.
+1. **SFT: use the dataset figure.** It is computed from every token in your dataset and your epochs.
 2. **RL: pick `max_tokens` from the maximum,** then run a pilot for the range.
 3. **Make the pilot look like your loop.** Same `max_tokens`, same prompt rendering (`prompt_fn`), and the same
    call shape: if your loop asks for one answer per `sample` call, so should the pilot. Prefill is billed once per
    `sample` call, so a different call shape changes the bill.
-4. **Sample enough prompts.** Answer length varies between small draws on some models. 128 samples cost under a
-   dollar on the models we tested and gave a stable figure; 32 were too few for one of them.
+4. **Sample enough prompts.** Answer length varies between small draws on some models. Use at least 128 samples
+   for a stable range.
 5. **Re-estimate around step 5.** This is the figure to plan on.
 6. **Agent loops: pass `max_turns`,** and treat the first real step, not a sampling pilot, as the pilot. An agent
    calls the model several times per rollout and re-reads the conversation each time, which a single-turn estimate
@@ -112,23 +114,6 @@ For an RFT job, call `trainer.estimate_cost()` again while the job runs.
 8. **Your own prices:** `price_per_1m={"prefill": ..., "sample": ..., "train": ...}` (USD per 1M tokens) is
    optional. Pass it to use your own prices (for example private pricing) instead of the list price, or in a
    region that has no list price.
-
-## How accurate the estimates are
-
-We compared each estimate with the final bill on single-turn RL runs of two models on a math dataset, and one agent
-run. Negative means the bill came in below expected:
-
-| Estimate | Bill compared with expected |
-| --- | --- |
-| Maximum before launch (single-turn) | Never exceeded; bills were 2% to 78% of it |
-| Pilot before training, 128 samples | -5% and 0% on the two models |
-| Pilot before training, 32 samples | -38% to +37%; on one model the bill was 57% above expected, outside the range |
-| Re-estimate after step 1 | -23% to +34% (agent run: -10%) |
-| Re-estimate after step 5 | -11% to +26%; never above the high figure |
-
-Small pilots are the main source of error, which is why recommendation 4 asks for more samples and recommendation 5
-asks for a second read. Your bill can be higher or lower than the estimate, mostly because response lengths change
-as the model trains. An estimate is not a guarantee; the budget stop below is what protects a budget.
 
 ## Watch spend and stop at a budget
 
@@ -146,8 +131,8 @@ with SpendLogger(tc, planned_steps=100, service_client=svc), \
 - `BudgetGuard` warns at 80% and, at 100%, saves a checkpoint, stops the session, and raises
   `BudgetExceededError` with the saved model package ARN, so you can resume. Set `max_budget_usd` (USD at list
   price), `max_billed_tokens`, or both. A token budget needs no list price.
-- Both run in your process. If your script crashes, nothing stops the session; for an unattended cap, tag the
-  session and deploy the Budget Controls for AWS stack.
+- Both run in your process. For a cap that keeps working when your script stops, tag the session and deploy
+  [Budget Controls for AWS](https://github.com/awslabs/budget-controls-for-aws).
 
 For an RFT job, pass the budget to `wait`:
 
@@ -167,9 +152,8 @@ runs only while `wait` runs. If the job hasn't stopped `stop_timeout` seconds (d
 
 S3 storage of checkpoints and saved weights, KMS, data transfer, compute outside the training session (your rollout
 or agent environment), and taxes. Prices are public list prices at the time of the call. Your bill can be higher or
-lower than the estimate, mostly because response lengths change as the model trains. An estimate is not a
-guarantee. Usage counters on a session or job update about once a minute, so a read reflects work completed up to a
-minute earlier.
+lower than the estimate, mostly because response lengths change as the model trains. Usage counters on a session
+or job update about once a minute, so a read reflects work completed up to a minute earlier.
 
 ## Limitations
 
@@ -187,7 +171,7 @@ minute earlier.
   no step limit; your loop decides when to stop.
 - **Runs in your process.** `BudgetGuard`, `SpendLogger` and `AgentRFTJob.wait` run in your Python process. If the
   process stops, nothing stops the session or job. For a budget that keeps working, tag the session or job and
-  deploy Budget Controls for AWS.
+  deploy [Budget Controls for AWS](https://github.com/awslabs/budget-controls-for-aws).
 - **Deleted sessions.** After a session is deleted, its usage can no longer be read, so it can't be used for an
   estimate. The charge stays on your bill.
 - **Not a guarantee.** Estimates, spend logs and budget stops are planning tools that run in open-source code in
