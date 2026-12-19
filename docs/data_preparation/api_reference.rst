@@ -192,6 +192,8 @@ Job: run it and read it back
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.run_labeling_round
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.tune_labeling_spec
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.label_corpus
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._auto_label.auto_label
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job._auto_label.AutoLabelResult
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.prepare_round
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.submit_round
 .. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round.read_round
