@@ -151,6 +151,8 @@ OPTION_INVOCATION_KEYS = (
     "source_agreement",
     "confirm_order",
     "ner",
+    "image_embedding",
+    "scoring",
 )
 _JOB_SUMMARY_KEYS = (
     "Status",

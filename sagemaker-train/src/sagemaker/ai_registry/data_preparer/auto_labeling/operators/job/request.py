@@ -351,6 +351,19 @@ def _image_config(  # pylint: disable=too-many-arguments
     The rules are those of :class:`~.shapes.ImageField` and :class:`~.shapes.Detection`,
     raised here as :class:`LabelingRequestError` naming the request field.
     """
+    residency = None
+    if isinstance(image_field, (dict, S.ImageField)):
+        if image_s3_prefix is not None:
+            raise LabelingRequestError(
+                "ImageField: pass the S3 prefix in the image_field object or as "
+                "image_s3_prefix, not both"
+            )
+        given = _object_config(image_field, "ImageField")
+        image_field, image_s3_prefix = given.get("Field"), given.get("S3Prefix")
+        residency = given.get("Residency")
+        unknown = sorted(set(given) - {"Field", "S3Prefix", "Residency"})
+        if unknown:
+            raise LabelingRequestError(f"ImageField has unknown keys {unknown}")
     if not (image_field or image_s3_prefix or match_iou is not None or task == "detection"):
         return {}
     if task not in IMAGE_TASKS:
@@ -370,6 +383,8 @@ def _image_config(  # pylint: disable=too-many-arguments
         msg = e.errors()[0]["msg"] if hasattr(e, "errors") else str(e)
         raise LabelingRequestError(msg.removeprefix("Value error, ")) from None
     out = {"ImageField": {"Field": image_field, "S3Prefix": image_s3_prefix}}
+    if residency is not None:
+        out["ImageField"]["Residency"] = residency  # the typed options check its value
     if match_iou is not None:
         if task != "detection":
             raise LabelingRequestError(
@@ -408,6 +423,7 @@ def _image_features_config(  # pylint: disable=too-many-arguments
     trained_vote,
     group_field,
     image_shift_check=None,
+    image_embedding=None,
 ):
     """The image keys of ``Config`` from plain values; ``{}`` when none is set.
 
@@ -456,11 +472,38 @@ def _image_features_config(  # pylint: disable=too-many-arguments
                 f"got {image_shift_check!r}"
             )
         embedding["ShiftCheck"] = image_shift_check
+    if image_embedding is not None:
+        given = _object_config(image_embedding, "ImageEmbedding")
+        twice = sorted(set(given) & set(embedding))
+        if twice:
+            raise LabelingRequestError(
+                f"ImageEmbedding.{twice[0]} is given both in image_embedding and as its own "
+                "argument; pass it once"
+            )
+        embedding.update(given)  # the typed options check the keys and values
     if embedding:
         out["ImageEmbedding"] = embedding
     if trained_vote is not None:
         out["TrainedVote"] = _trained_vote_config(trained_vote)
     return out
+
+
+def _scoring_config(scoring, target):
+    """``(target, other Scoring keys)`` from a ``scoring`` object and the ``target`` argument."""
+    if scoring is None:
+        return target, {}
+    extra = _object_config(scoring, "Scoring")
+    if "Graders" in extra:
+        raise LabelingRequestError("Scoring.Graders comes from graders, not the scoring object")
+    given = extra.pop("Target", None)
+    if given is not None:
+        if target is not None and target != given:
+            raise LabelingRequestError(
+                f"Scoring.Target is given twice, {target!r} as target and {given!r} in scoring; "
+                "pass one"
+            )
+        target = given
+    return target, extra
 
 
 def _ner_config(ner):
@@ -606,6 +649,8 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     image_shift_check=None,
     masks=None,
     ner=None,
+    image_embedding=None,
+    scoring=None,
     output_field_name: str = "OutputS3Uri",
 ):
     """The labeling ``CreateJob`` document, checked before anything is uploaded or spent.
@@ -698,6 +743,14 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             ``Offsets``, ``AllowOverlap`` and ``MultiType``, each true or false
             (``shapes.Ner``). ``Offsets`` true gives each entity ``start`` and ``end`` in
             Unicode code points, ``end`` excluded, and needs exactly one text field.
+        image_embedding: ``Config.ImageEmbedding`` as an ``S.ImageEmbedding`` or an object:
+            the way to set ``KeptSample``. A key it sets must not also come from
+            ``image_embedding_model``, ``group_field`` or ``image_shift_check``.
+        scoring: ``Config.Scoring`` as an ``S.Scoring`` or an object: the way to set
+            ``Reruns``, ``SubgroupField``, ``PriorTries``, ``CutoffQuantiles`` and
+            ``PerClassCheck``. Its ``Target``, when set, is ``target``; graders come from
+            ``graders``. ``image_field`` may likewise be an ``S.ImageField`` (with
+            ``Residency``), with ``image_s3_prefix`` left ``None``.
 
     Returns:
         ``{"DatasetName", "GenerationConfig", "OutputDataConfig"}`` in the schema 2.0.0
@@ -725,6 +778,7 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     """
     type_value = labeling_type(task)
     validate_dataset_name(dataset_name)
+    target, scoring_extra = _scoring_config(scoring, target)
     # TextFields: non-empty, non-blank, distinct, and no name the output or the review
     # file reserves (the container rejects those; reviewers would never see such a column).
     image = _image_config(
@@ -895,6 +949,7 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         trained_vote=trained_vote,
         group_field=group_field,
         image_shift_check=image_shift_check,
+        image_embedding=image_embedding,
     )
     if masks is not None:
         features["Masks"] = _masks_config(masks)
@@ -932,6 +987,7 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         scoring["Target"] = float(target)
     if grader_cfgs:
         scoring["Graders"] = grader_cfgs
+    scoring.update(scoring_extra)
     if scoring:
         config["Scoring"] = scoring
     if (
@@ -988,7 +1044,13 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             f"ImageEmbedding.GroupField {group!r} is a reserved column name "
             f"({reserved_field_reason(group, PREDICTION_FIELDS[task])})"
         )
-    if features or split_template is not None or review_contradicted_labels is not None:
+    if (
+        features
+        or scoring_extra
+        or split_template is not None
+        or review_contradicted_labels is not None
+        or "Residency" in (image.get("ImageField") or {})
+    ):
         config.update(features)
         _check_typed_options(type_value, config)
     generation_config = {
@@ -1360,6 +1422,8 @@ EXPERIMENTAL_REQUEST_OPTIONS = (
     "source_agreement",
     "confirm_order",
     "ner",
+    "image_embedding",
+    "scoring",
 )
 
 

@@ -747,6 +747,8 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     source_agreement: Optional[Any] = None,
     confirm_order: Optional[str] = None,
     ner: Optional[Any] = None,
+    image_embedding: Optional[Any] = None,
+    scoring: Optional[Any] = None,
 ) -> RoundPlan:
     """Check a round's arguments and inputs and build its request; nothing is uploaded.
 
@@ -864,6 +866,14 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             nearest gold images carry another label goes to review.
         confirm_order: Opt-in, needs ``review_split`` and a trained vote: ``Config.Routing.ConfirmOrder``
             ``"TrainedVoteDoubt"`` puts the confirm rows the trained classifier doubts most first.
+        image_embedding: ``Config.ImageEmbedding`` as an ``S.ImageEmbedding`` or an object,
+            for the keys with no argument of their own (``KeptSample``); its ``ModelId``,
+            ``GroupField`` and ``ShiftCheck`` read as ``image_embedding_model``,
+            ``group_field`` and ``image_shift_check``, which must then be unset.
+        scoring: ``Config.Scoring`` as an ``S.Scoring`` or an object, for ``Reruns``,
+            ``SubgroupField``, ``PriorTries``, ``CutoffQuantiles`` and ``PerClassCheck``; its
+            ``Target`` is ``target``. ``image_field`` may also be an ``S.ImageField``, for
+            ``Residency``, with ``image_s3_prefix`` unset.
         ner: Opt-in, ``ner`` only: ``Config.Ner``, an object or its JSON text with
             ``Offsets`` (each entity gets ``start`` and ``end``, Unicode code points, end
             excluded; needs one text field), ``AllowOverlap`` (with ``Offsets``; spans may
@@ -885,11 +895,12 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     """
     kwargs = dict(locals())  # the first statement: the arguments, and nothing else
     kwargs["region"] = _s3.resolve_region(region)
-    for key in ("masks", "trained_vote"):
+    for key in ("masks", "trained_vote", "image_embedding", "scoring", "image_field"):
         # A typed object is read as its Config object, so the gold-row columns, the request
         # and the run log see the same value as for a dict.
         if hasattr(kwargs[key], "model_dump"):
             kwargs[key] = kwargs[key].model_dump(by_alias=True, exclude_none=True)
+    _flatten_typed_objects(kwargs)
     events: List[Dict[str, Any]] = []
     warnings: List[str] = []
     try:
@@ -900,6 +911,53 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         if events or warnings:
             raise RoundRefused(str(e), events, warnings) from e
         raise
+
+
+def _flatten_typed_objects(kwargs):
+    """Read the typed objects' keys that have an argument of their own into that argument.
+
+    The checks of the round read the arguments (the image column, the group column, the
+    target), so ``ImageField.Field``, ``ImageEmbedding.GroupField`` or ``Scoring.Target`` set
+    in an object get the same checks as when passed alone. What has no argument stays in
+    the object: ``ImageField.Residency``, ``ImageEmbedding.KeptSample`` and the other
+    ``Scoring`` keys.
+    """
+
+    def take(obj_key, pairs):
+        obj = kwargs[obj_key]
+        if obj is None:
+            return
+        if not isinstance(obj, dict):
+            raise DataPreparerOperatorError(f"{obj_key} is an object")
+        obj = dict(obj)
+        for config_key, arg in pairs:
+            if config_key in obj:
+                if kwargs[arg] is not None and kwargs[arg] != obj[config_key]:
+                    raise DataPreparerOperatorError(
+                        f"{arg} is given twice, as {arg} and as {obj_key}.{config_key}; pass one"
+                    )
+                kwargs[arg] = obj.pop(config_key)
+        kwargs[obj_key] = obj or None
+
+    image = kwargs["image_field"]
+    if isinstance(image, dict):
+        if kwargs["image_s3_prefix"] is not None:
+            raise DataPreparerOperatorError(
+                "image_field: pass the S3 prefix in the image_field object or as "
+                "image_s3_prefix, not both"
+            )
+        kwargs["image_field"] = image.get("Field")
+        kwargs["image_s3_prefix"] = image.get("S3Prefix")
+        kwargs["image_residency"] = image.get("Residency")
+    take(
+        "image_embedding",
+        [
+            ("ModelId", "image_embedding_model"),
+            ("GroupField", "group_field"),
+            ("ShiftCheck", "image_shift_check"),
+        ],
+    )
+    take("scoring", [("Target", "target")])
 
 
 def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
@@ -957,6 +1015,9 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     source_agreement=None,
     confirm_order=None,
     ner=None,
+    image_embedding=None,
+    scoring=None,
+    image_residency=None,
 ):
     """The body of :func:`prepare_round`.
 
@@ -1040,6 +1101,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             ("group_field", group_field),
             ("image_shift_check", image_shift_check),
             ("masks", masks),
+            ("image_embedding", image_embedding),
         )
         if value is not None
     ]
@@ -1621,8 +1683,12 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             confidence_recalibration=confidence_recalibration,
             confidence_floor_bypass=bool(confidence_floor_bypass),
             optimizer=opt,
-            image_field=image_field,
-            image_s3_prefix=image_s3_prefix,
+            image_field=(
+                {"Field": image_field, "S3Prefix": image_s3_prefix, "Residency": image_residency}
+                if image_residency is not None
+                else image_field
+            ),
+            image_s3_prefix=None if image_residency is not None else image_s3_prefix,
             match_iou=match_iou,
             image_quality=image_quality,
             image_demos_per_class=image_demos_per_class,
@@ -1638,6 +1704,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             source_agreement=source_agreement,
             confirm_order=confirm_order,
             ner=ner,
+            image_embedding=image_embedding,
+            scoring=scoring,
         )
     except backend.LabelingRequestError as e:
         raise DataPreparerOperatorError(
@@ -1726,9 +1794,20 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         confirm_order=confirm_order,
         ner=_ner_value(ner),
     )
+    options.update(image_embedding=image_embedding, scoring=scoring)
     for key in OPTION_INVOCATION_KEYS:
         if options[key] is not None:
             invocation[key] = options[key]
+    if image_residency is not None:
+        # The object form, so a replay sends Residency too.
+        invocation["image_field"] = {
+            "Field": image_field,
+            "S3Prefix": image_s3_prefix,
+            "Residency": image_residency,
+        }
+        invocation.pop("image_s3_prefix", None)
+    if scoring:
+        invocation["scoring"] = dict(scoring, Target=target) if target is not None else scoring
     return RoundPlan(
         stage=stage,
         is_corpus=is_corpus,
