@@ -526,3 +526,33 @@ def test_duplicate_review_is_a_boolean_sent_only_when_set():
     assert sent["DuplicateReview"] is True
     with pytest.raises(ValidationError):
         S.Masks(**{"Field": "mask", "Format": "png", "DuplicateReview": "yes"})
+
+
+# --- typed objects, as the other object options take them ------------------------------------
+
+
+def test_the_builder_takes_a_typed_masks_object():
+    given = {"Field": "mask", "Format": "rle", "GoldField": "true_mask"}
+    doc = IO._request(masks=_masks(format="rle", gold_field="true_mask"))
+    assert doc["GenerationConfig"]["DatasetOptions"]["Config"]["Masks"] == given
+
+
+def test_prepare_round_takes_a_typed_masks_object_and_keeps_the_mask_columns(kw):
+    rows = _with_true_masks(kw)
+    plan = R.prepare_round(**kw, image_quality="fixed", masks=_masks(gold_field="true_mask"))
+    sent = [json.loads(line) for line in plan.gold_text.splitlines()]
+    for row, gold in zip(rows, sent):
+        assert gold["mask"] == row["mask"] and gold["true_mask"] == "t" + row["mask"]
+    assert json.loads(json.dumps(plan.invocation))["masks"] == {
+        "Field": "mask",
+        "Format": "png",
+        "GoldField": "true_mask",
+    }
+
+
+def test_the_builder_takes_a_typed_trained_vote_object():
+    assert LR._trained_vote_config(S.TrainedVote(role="agree", min_gold_rows=200)) == {
+        "Role": "agree",
+        "MinGoldRows": 200,
+    }
+    assert LR._trained_vote_config(S.TrainedVote()) == LR._trained_vote_config({})

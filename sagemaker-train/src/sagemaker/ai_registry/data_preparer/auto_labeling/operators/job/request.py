@@ -500,7 +500,9 @@ def _object_config(value, name):
 
 
 def _masks_config(masks):
-    """``Config.Masks`` from an object or its JSON text, as given; the typed options check it."""
+    """``Config.Masks`` from an object, an ``S.Masks`` or its JSON text; the typed options check it."""
+    if isinstance(masks, S.Masks):
+        return masks.model_dump(by_alias=True, exclude_none=True)
     if isinstance(masks, str):
         try:
             masks = json.loads(masks)
@@ -520,8 +522,11 @@ def _trained_vote_config(trained_vote):
     """``Config.TrainedVote`` from a role name or a ``{Role?, MinGoldRows?, JuryOn?}`` object.
 
     Role and MinGoldRows are always written (the defaults when unset), so the request says
-    what ran. JuryOn is opt-in: written only when given.
+    what ran. JuryOn is opt-in: written only when given. An ``S.TrainedVote`` is read as
+    its object.
     """
+    if isinstance(trained_vote, S.TrainedVote):
+        trained_vote = trained_vote.model_dump(by_alias=True, exclude_none=True)
     if isinstance(trained_vote, str):
         trained_vote = {"Role": trained_vote}
     if not isinstance(trained_vote, dict) or set(trained_vote) - {"Role", "MinGoldRows", "JuryOn"}:

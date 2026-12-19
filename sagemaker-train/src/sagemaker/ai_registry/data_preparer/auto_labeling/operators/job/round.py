@@ -830,15 +830,16 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             the example picking read (``Config.ImageEmbedding.ModelId``); the job's
             default when ``None``.
         trained_vote: Opt-in, an image ``classification`` corpus run with gold rows and
-            a ``target``: a role name (``cascade``, ``agree``, ``classifier``), a
-            ``{"Role", "MinGoldRows"}`` object or its JSON text (``Config.TrainedVote``).
+            a ``target``: a role name (``cascade``, ``agree``, ``classifier``), an
+            ``S.TrainedVote``, a ``{"Role", "MinGoldRows"}`` object or its JSON text
+            (``Config.TrainedVote``).
         group_field: The row column naming each row's subject (a patient, plant or
             device id; ``Config.ImageEmbedding.GroupField``), kept in one fold.
         image_shift_check: What the job does when its gold images differ from its queue
             images (``Config.ImageEmbedding.ShiftCheck``): ``Withhold`` (the job's
             default when ``None``), ``Warn`` or ``Off``.
-        masks: Opt-in, image ``classification``: ``Config.Masks``, an object or its
-            JSON text with ``Field`` (the row column of each row's given mask) and
+        masks: Opt-in, image ``classification``: ``Config.Masks``, an ``S.Masks``, an object
+            or its JSON text with ``Field`` (the row column of each row's given mask) and
             ``Format`` (``png``, ``rle`` or ``polygon``), and optionally ``GoldField`` (the
             gold rows' true mask), ``IoUThreshold``, ``MaxPixels``, ``MaxPolygonPoints``,
             ``Judge``, ``Corrector``, ``DuplicateReview`` (true sends rows of one image with
@@ -884,6 +885,11 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     """
     kwargs = dict(locals())  # the first statement: the arguments, and nothing else
     kwargs["region"] = _s3.resolve_region(region)
+    for key in ("masks", "trained_vote"):
+        # A typed object is read as its Config object, so the gold-row columns, the request
+        # and the run log see the same value as for a dict.
+        if hasattr(kwargs[key], "model_dump"):
+            kwargs[key] = kwargs[key].model_dump(by_alias=True, exclude_none=True)
     events: List[Dict[str, Any]] = []
     warnings: List[str] = []
     try:
