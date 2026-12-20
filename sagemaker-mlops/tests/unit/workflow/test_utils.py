@@ -634,6 +634,84 @@ class TestRepackModelStep:
         # the caller's URI is still what the repack script is told about
         assert step._source_dir == source_dir_uri
 
+    _SOURCE_CMK = "arn:aws:kms:us-west-2:111122223333:key/00000000-0000-0000-0000-000000000000"
+
+    @staticmethod
+    def _fake_source_download(source_dir, dest_path, session):
+        with tempfile.TemporaryDirectory() as seed:
+            seed_file = os.path.join(seed, "inference.py")
+            with open(seed_file, "w") as fh:
+                fh.write("def model_fn(model_dir):\n    return model_dir\n")
+            with tarfile.open(dest_path, "w:gz") as t:
+                t.add(seed_file, arcname="inference.py")
+
+    def _build_step_with_s3_source(self, session, entry_point, **step_kwargs):
+        with patch("sagemaker.mlops.workflow._utils.image_uris.retrieve") as mock_retrieve:
+            with patch("sagemaker.train.ModelTrainer"):
+                with patch("sagemaker.mlops.workflow._utils.TrainingStep.__init__") as mock_super:
+                    with patch(
+                        "sagemaker.mlops.workflow._utils.download_file_from_url",
+                        side_effect=self._fake_source_download,
+                    ):
+                        mock_retrieve.return_value = "sklearn-image:latest"
+                        mock_super.return_value = None
+                        return _RepackModelStep(
+                            name="repack-step",
+                            sagemaker_session=session,
+                            role="arn:aws:iam::123456789012:role/SageMakerRole",
+                            model_data="s3://bucket/model.tar.gz",
+                            entry_point=entry_point,
+                            source_dir="s3://caller-bucket/caller/prefix/sourcedir.tar.gz",
+                            **step_kwargs,
+                        )
+
+    def test_s3_source_dir_staged_with_source_kms_key(self, mock_session, temp_entry_point):
+        """GH #6649: the staged source archive must be encrypted with source_kms_key."""
+        with patch("sagemaker.mlops.workflow._utils._save_model") as mock_save_model:
+            self._build_step_with_s3_source(
+                mock_session, temp_entry_point, source_kms_key=self._SOURCE_CMK
+            )
+        mock_save_model.assert_called_once()
+        assert mock_save_model.call_args.kwargs["kms_key"] == self._SOURCE_CMK
+
+    def test_s3_source_dir_staged_without_source_kms_key(self, mock_session, temp_entry_point):
+        """Omitting source_kms_key keeps the previous behavior (kms_key=None)."""
+        with patch("sagemaker.mlops.workflow._utils._save_model") as mock_save_model:
+            self._build_step_with_s3_source(mock_session, temp_entry_point)
+        mock_save_model.assert_called_once()
+        assert mock_save_model.call_args.kwargs["kms_key"] is None
+
+    def test_s3_source_dir_staging_passes_bucket_policy_requiring_cmk(
+        self, mock_session, temp_entry_point
+    ):
+        """GH #6649: a bucket policy that requires a specific CMK must accept the staged
+        upload. Runs the real _save_model and checks the PUT the way such a policy does."""
+        mock_session.settings.encrypt_repacked_artifacts = True
+        mock_session._get_account_id_if_default_bucket.return_value = None
+        s3_object = mock_session.boto_session.resource.return_value.Object.return_value
+
+        def bucket_policy_requiring_cmk(path, ExtraArgs=None):
+            extra_args = ExtraArgs or {}
+            if extra_args.get("SSEKMSKeyId") != self._SOURCE_CMK:
+                raise PermissionError(
+                    "AccessDenied: s3:x-amz-server-side-encryption-aws-kms-key-id"
+                )
+
+        s3_object.upload_file.side_effect = bucket_policy_requiring_cmk
+
+        self._build_step_with_s3_source(
+            mock_session, temp_entry_point, source_kms_key=self._SOURCE_CMK
+        )
+        _, kwargs = s3_object.upload_file.call_args
+        assert kwargs["ExtraArgs"] == {
+            "ServerSideEncryption": "aws:kms",
+            "SSEKMSKeyId": self._SOURCE_CMK,
+        }
+
+        # Without the key the same policy rejects the upload, as reported in the issue.
+        with pytest.raises(PermissionError):
+            self._build_step_with_s3_source(mock_session, temp_entry_point)
+
     def test_properties_returns_parent_properties(self, mock_session, temp_entry_point):
         """Test properties returns parent class properties."""
         with patch("sagemaker.mlops.workflow._utils.image_uris.retrieve") as mock_retrieve:

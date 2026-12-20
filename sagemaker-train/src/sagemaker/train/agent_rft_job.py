@@ -20,7 +20,7 @@ import logging
 from typing import Optional
 
 from sagemaker.core.resources import Job
-from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.core.telemetry.constants import Feature
 
 from sagemaker.train.common_utils.log_streamer import (
@@ -117,6 +117,14 @@ class AgentRFTJob:
         self._job.refresh()
         self._cached_config = None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="AgentRFTJob.wait",
+        telemetry_params=[
+            ("max_budget_usd", TelemetryParamType.KWARG_EXISTS),
+            ("max_billed_tokens", TelemetryParamType.KWARG_EXISTS),
+        ],
+    )
     def wait(
         self,
         poll: Optional[int] = None,
@@ -165,6 +173,7 @@ class AgentRFTJob:
             max_log_lines=max_log_lines,
         )
 
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.stream_logs")
     def stream_logs(self, poll: int = 5, start_time=None) -> None:
         """Stream CloudWatch logs for this job in real-time.
 
@@ -196,10 +205,12 @@ class AgentRFTJob:
 
         stream_log_loop(streamer, poll, _get_status)
 
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.stop")
     def stop(self):
         """Stop the job via StopJob API."""
         self._job.stop()
 
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.delete")
     def delete(self):
         """Delete the job via DeleteJob API."""
         self._job.delete()
@@ -232,6 +243,7 @@ class AgentRFTJob:
         config = self._parse_config_document()
         return config.get("ServiceOutput", {}).get("MlflowDetails")
 
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.get_mlflow_url")
     def get_mlflow_url(self) -> str | None:
         """Generate a fresh presigned MLflow URL for this job's experiment/run.
 
@@ -305,6 +317,17 @@ class AgentRFTJob:
     def agent_config(self) -> dict | None:
         """Full AgentConfig section from JobConfigDocument."""
         return self._parse_config_document().get("AgentConfig")
+
+    @property
+    def max_runtime_in_seconds(self) -> int | None:
+        """Maximum runtime in seconds from ``StoppingCondition`` in the JobConfigDocument.
+
+        When the job was created without a StoppingCondition, the service fills in its
+        default (604800 seconds, 7 days) and returns it here. None only if the described
+        document has no StoppingCondition.
+        """
+        stopping_condition = self._parse_config_document().get("StoppingCondition") or {}
+        return stopping_condition.get("MaxRuntimeInSeconds")
 
     # --- Training metrics ---
 
@@ -391,6 +414,7 @@ class AgentRFTJob:
     # --- Class methods ---
 
     @classmethod
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.get")
     def get(cls, job_name: str, session=None) -> AgentRFTJob:
         """Attach to an existing AgentRFT job by name.
 
@@ -405,6 +429,7 @@ class AgentRFTJob:
         return cls.from_job(job)
 
     @classmethod
+    @_telemetry_emitter(feature=Feature.MODEL_CUSTOMIZATION, func_name="AgentRFTJob.get_all")
     def get_all(cls, session=None, **kwargs):
         """List all AgentRFT jobs.
 
@@ -416,8 +441,8 @@ class AgentRFTJob:
             session: Optional boto3 session.
             **kwargs: Additional filter arguments forwarded to Job.get_all.
 
-        Yields:
-            AgentRFTJob instances.
+        Returns:
+            A lazy iterator of AgentRFTJob instances.
         """
-        for job in Job.get_all(job_category=cls.JOB_CATEGORY, session=session, **kwargs):
-            yield cls.from_job(job)
+        jobs = Job.get_all(job_category=cls.JOB_CATEGORY, session=session, **kwargs)
+        return (cls.from_job(job) for job in jobs)

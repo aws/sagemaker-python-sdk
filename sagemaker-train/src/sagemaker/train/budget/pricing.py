@@ -2,7 +2,7 @@
 
 Prices are USD per 1M tokens for the three billed dimensions (prefill, sample, train), read from the
 public Price List API (``pricing:GetProducts``, us-east-1 endpoint) and cached for one hour per
-``(region, model_id, kind)``. The usage type is the one Metering emits:
+``(region, model_id, kind)``. The usage types are:
 
 - training sessions and multi-turn RFT jobs:
   ``<region prefix>MultiTurnRFT:<SKU>-{Prefill|Sample|Train}-<model id>``, where the SKU is
