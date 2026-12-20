@@ -124,11 +124,13 @@ class TestPrepareForTriton(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             utils.model_path = tmpdir
-            utils._prepare_for_triton()
+            mock_hmac.return_value = "a" * 64
+            result = utils._prepare_for_triton()
 
             mock_config.assert_called_once()
             mock_pack.assert_called_once()
             mock_hmac.assert_called_once()
+            self.assertEqual(result, "a" * 64)
 
 
 class TestExportPytorchToOnnx(unittest.TestCase):
@@ -278,10 +280,13 @@ class TestHMACSignin(unittest.TestCase):
             # Create dummy serve.pkl
             (pkl_path / "serve.pkl").write_bytes(b"dummy content")
 
-            utils._compute_integrity_hash()
+            digest = utils._compute_integrity_hash()
 
-            # metadata.json should be created with the SHA-256 hash
+            # metadata.json should be created with the SHA-256 hash, which is also returned
             self.assertTrue((pkl_path / "metadata.json").exists())
+            import hashlib
+
+            self.assertEqual(digest, hashlib.sha256(b"dummy content").hexdigest())
 
 
 class TestAutoDetectImageForTriton(unittest.TestCase):

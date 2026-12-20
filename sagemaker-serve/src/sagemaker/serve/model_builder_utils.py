@@ -2990,8 +2990,8 @@ class _ModelBuilderUtils:
             pkl_path = Path(self.model_path).joinpath("model_repository").joinpath("model")
             save_pkl(pkl_path, (self.inference_spec, self.schema_builder))
 
-    def _compute_integrity_hash(self):
-        """Compute SHA-256 hash of serve.pkl and store in metadata.json for integrity check."""
+    def _compute_integrity_hash(self) -> str:
+        """Compute SHA-256 hash of serve.pkl, store it in metadata.json and return it."""
         pkl_path = Path(self.model_path).joinpath("model_repository").joinpath("model")
 
         with open(str(pkl_path.joinpath("serve.pkl")), "rb") as f:
@@ -3000,6 +3000,8 @@ class _ModelBuilderUtils:
 
         with open(str(pkl_path.joinpath("metadata.json")), "wb") as metadata:
             metadata.write(_MetaData(hash_value).to_json())
+
+        return hash_value
 
     def _generate_config_pbtxt(self, pkl_path: Path):
         """Generate Triton config.pbtxt file."""
@@ -3164,8 +3166,13 @@ class _ModelBuilderUtils:
                     "and pack your python dependencies."
                 )
 
-    def _prepare_for_triton(self):
-        """Prepare model artifacts for Triton deployment."""
+    def _prepare_for_triton(self) -> Optional[str]:
+        """Prepare model artifacts for Triton deployment.
+
+        Returns:
+            The SHA-256 digest of ``serve.pkl`` for the caller to pin in the container
+            environment, or None when nothing is pickled (the ONNX path).
+        """
         model_path = Path(self.model_path)
         pkl_path = model_path.joinpath("model_repository").joinpath("model")
         if not pkl_path.exists():
@@ -3189,13 +3196,13 @@ class _ModelBuilderUtils:
                 self._export_pytorch_to_onnx(
                     export_path=export_path, model=self.model, schema_builder=self.schema_builder
                 )
-                return
+                return None
 
             if self.framework == Framework.TENSORFLOW:
                 self._export_tf_to_onnx(
                     export_path=export_path, model=self.model, schema_builder=self.schema_builder
                 )
-                return
+                return None
 
             raise ValueError("%s is not supported" % self.framework)
 
@@ -3207,9 +3214,7 @@ class _ModelBuilderUtils:
 
             self._pack_conda_env(pkl_path=pkl_path)
 
-            self._compute_integrity_hash()
-
-            return
+            return self._compute_integrity_hash()
 
         raise ValueError("Either model or inference_spec should be provided to ModelBuilder.")
 
