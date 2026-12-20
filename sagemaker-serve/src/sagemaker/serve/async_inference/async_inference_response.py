@@ -24,6 +24,21 @@ from sagemaker.core.exceptions import (
 )
 
 
+def read_failure_message(response):
+    """Return the contents of an async failure file as text.
+
+    The failure file holds the endpoint's error description, not model output, so it is
+    read as plain text and never passed through the predictor's output deserializer.
+
+    Args:
+        response (dict): The ``get_object`` response for the failure file.
+
+    Returns:
+        str: The failure file body, decoded as UTF-8 (invalid bytes are replaced).
+    """
+    return response["Body"].read().decode("utf-8", errors="replace")
+
+
 class AsyncInferenceResponse(object):
     """Response from Async Inference endpoint
 
@@ -122,10 +137,7 @@ class AsyncInferenceResponse(object):
                     failure_response = self.predictor_async.s3_client.get_object(
                         Bucket=failure_bucket, Key=failure_key
                     )
-                    failure_response = self.predictor_async.predictor._handle_response(
-                        failure_response
-                    )
-                    raise AsyncInferenceModelError(message=failure_response)
+                    raise AsyncInferenceModelError(message=read_failure_message(failure_response))
                 except ClientError as ex:
                     if ex.response["Error"]["Code"] == "NoSuchKey":
                         raise ObjectNotExistedError(

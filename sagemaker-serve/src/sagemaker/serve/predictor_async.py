@@ -21,6 +21,7 @@ from botocore.exceptions import WaiterError
 from sagemaker.core import s3
 from sagemaker.core.exceptions import PollingTimeoutError, AsyncInferenceModelError
 from sagemaker.serve.async_inference import WaiterConfig, AsyncInferenceResponse
+from sagemaker.serve.async_inference.async_inference_response import read_failure_message
 from sagemaker.core.s3 import parse_s3_url
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.common_utils import name_from_base, sagemaker_timestamp, format_tags
@@ -344,7 +345,7 @@ class AsyncPredictor:
             return result
 
         failure_object = self.s3_client.get_object(Bucket=failure_bucket, Key=failure_key)
-        failure_response = self.predictor._handle_response(response=failure_object)
+        failure_response = read_failure_message(failure_object)
 
         raise (
             AsyncInferenceModelError(message=failure_response)
