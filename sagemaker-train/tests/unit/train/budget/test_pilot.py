@@ -138,10 +138,10 @@ def test_estimate_from_pilot_projects_a_sample_only_pilot_run(fake_tokenizer, gp
     assert isinstance(e, PilotEstimate)
     n = 8 * 4 * 10
     # prefill is billed once per call (two rollouts share a 100-token prompt: 50 a rollout);
-    # single-turn identity: train = prefill + sample, derived, since the pilot trained nothing
-    assert e.expected.tokens == {"prefill": n * 50, "sample": n * 500, "train": n * 550}
+    # each rollout trains on its whole 100-token prompt plus its response, derived since the pilot trained nothing
+    assert e.expected.tokens == {"prefill": n * 50, "sample": n * 500, "train": n * 600}
     assert e.high.usd["total"] == pytest.approx(1.5 * e.expected.usd["total"])
-    assert e.bound.tokens == {"prefill": n * 50, "sample": n * 2000, "train": n * 2050}
+    assert e.bound.tokens == {"prefill": n * 50, "sample": n * 2000, "train": n * 2100}
     assert e.steps_measured == 0 and e.rollouts_measured == 8 and e.measured_response_tokens == 500
     assert e.spent.tokens == {"prefill": 400, "sample": 4000, "train": 0}  # measured from the calls
     assert e.spent.total_usd == pytest.approx(0.0004 * 0.12 + 0.004 * 0.30)
