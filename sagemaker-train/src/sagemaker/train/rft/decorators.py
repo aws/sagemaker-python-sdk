@@ -52,8 +52,10 @@ def sagemaker_rft_handler(func: Callable) -> Callable:
         async def async_wrapper(payload: dict, *args, **kwargs) -> Any:
             metadata = payload.get("metadata") or {}
             inference_params = payload.get("inferenceParams") or payload.get("inference_params")
-            set_rollout_context(metadata, inference_params)
+            # Build the client first: it validates the metadata, and a rejected value must
+            # not leave the rollout context set.
             feedback = RolloutFeedbackClient(metadata)
+            set_rollout_context(metadata, inference_params)
             try:
                 result = await func(payload, *args, **kwargs)
             except Exception as e:
@@ -83,8 +85,10 @@ def sagemaker_rft_handler(func: Callable) -> Callable:
         def sync_wrapper(payload: dict, *args, **kwargs) -> Any:
             metadata = payload.get("metadata") or {}
             inference_params = payload.get("inferenceParams") or payload.get("inference_params")
-            set_rollout_context(metadata, inference_params)
+            # Build the client first: it validates the metadata, and a rejected value must
+            # not leave the rollout context set.
             feedback = RolloutFeedbackClient(metadata)
+            set_rollout_context(metadata, inference_params)
             try:
                 result = func(payload, *args, **kwargs)
             except Exception as e:

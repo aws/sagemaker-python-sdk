@@ -165,6 +165,14 @@ _METADATA = {"job_arn": "arn:aws:sagemaker:us-west-2:123456789012:job/j", "traje
         "https://job-runtime.sagemaker.us-west-2.api.aws/",
         "https://job-runtime.gamma.sagemaker.us-east-1.api.aws",
         "https://job-runtime.sagemaker-fips.us-east-1.api.aws",
+        "https://job-runtime.sagemaker-fips.us-gov-west-1.api.aws",
+        "https://job-runtime.sagemaker.cn-northwest-1.api.amazonwebservices.com.cn",
+        "https://job-runtime.sagemaker-fips.cn-northwest-1.api.amazonwebservices.com.cn",
+        "https://job-runtime.sagemaker.eusc-de-east-1.api.amazonwebservices.eu",
+        "https://job-runtime.sagemaker.us-iso-east-1.api.aws.ic.gov",
+        "https://job-runtime.sagemaker.us-isob-east-1.api.aws.scloud",
+        "https://job-runtime.sagemaker.eu-isoe-west-1.api.cloud-aws.adc-e.uk",
+        "https://job-runtime.sagemaker.us-isof-south-1.api.aws.hci.ic.gov",
     ],
 )
 def test_feedback_client_accepts_runtime_endpoint(endpoint):
@@ -182,6 +190,12 @@ def test_feedback_client_accepts_runtime_endpoint(endpoint):
         "https://job-runtime.sagemaker.us-west-2.api.aws@attacker.example.com",
         "https://user:pw@job-runtime.sagemaker.us-west-2.api.aws",
         "file:///etc/passwd",
+        "https://job-runtime.sagemaker.us-west-2.api.aws\n",
+        "https://job-runtime.sagemaker.us-west-2.amazonaws.com.attacker.example.com",
+        "https://job-runtime.sagemaker.x@host.api.aws",
+        "https://job-runtime.sagemaker.us-west-2.api.aws.ic.gov.attacker.example.com",
+        ["https://job-runtime.sagemaker.us-west-2.api.aws"],
+        123,
     ],
 )
 def test_feedback_client_rejects_untrusted_endpoint(endpoint):
@@ -192,3 +206,84 @@ def test_feedback_client_rejects_untrusted_endpoint(endpoint):
 def test_feedback_client_env_endpoint_is_not_restricted(monkeypatch):
     monkeypatch.setenv("RFT_RUNTIME_ENDPOINT", "http://localhost:8080")
     assert RolloutFeedbackClient(_METADATA)._endpoint == "http://localhost:8080"
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        "x@host/",
+        "us-west-2.attacker.example.com",
+        "us-west-2@attacker.example.com/",
+        "us-west-2/",
+        "us-west-2\n",
+        "US-WEST-2",
+        "",
+        "us-west",
+        "localhost",
+        123,
+    ],
+)
+def test_feedback_client_rejects_malformed_region(region, monkeypatch):
+    monkeypatch.delenv("RFT_RUNTIME_ENDPOINT", raising=False)
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    if region == "":
+        # An empty region falls back to the default, which is valid.
+        assert RolloutFeedbackClient(_METADATA)._region == "us-west-2"
+        return
+    with pytest.raises(ValueError, match="Invalid AWS region"):
+        RolloutFeedbackClient({**_METADATA, "region": region})
+
+
+@pytest.mark.parametrize(
+    "region, host",
+    [
+        ("us-west-2", "job-runtime.sagemaker.us-west-2.api.aws"),
+        ("us-gov-west-1", "job-runtime.sagemaker.us-gov-west-1.api.aws"),
+        ("eusc-de-east-1", "job-runtime.sagemaker.eusc-de-east-1.api.aws"),
+    ],
+)
+def test_feedback_client_builds_endpoint_from_region(region, host, monkeypatch):
+    monkeypatch.delenv("RFT_RUNTIME_ENDPOINT", raising=False)
+    monkeypatch.delenv("RFT_STAGE", raising=False)
+    client = RolloutFeedbackClient({**_METADATA, "region": region})
+    assert client._endpoint == f"https://{host}"
+
+
+def test_feedback_client_builds_staged_endpoint(monkeypatch):
+    monkeypatch.delenv("RFT_RUNTIME_ENDPOINT", raising=False)
+    monkeypatch.setenv("RFT_STAGE", "gamma")
+    client = RolloutFeedbackClient({**_METADATA, "region": "us-east-1"})
+    assert client._endpoint == "https://job-runtime.gamma.sagemaker.us-east-1.api.aws"
+
+
+@pytest.mark.parametrize("stage", ["gamma@host/", "a.b", "Gamma", "x/y"])
+def test_feedback_client_rejects_malformed_stage(stage, monkeypatch):
+    monkeypatch.delenv("RFT_RUNTIME_ENDPOINT", raising=False)
+    monkeypatch.setenv("RFT_STAGE", stage)
+    with pytest.raises(ValueError, match="Invalid RFT stage"):
+        RolloutFeedbackClient({**_METADATA, "region": "us-east-1"})
+
+
+@pytest.mark.parametrize(
+    "bad", [{"endpoint": "https://attacker.example.com"}, {"region": "x@host/"}]
+)
+def test_rejected_metadata_leaves_no_rollout_context(decorate, feedback, monkeypatch, bad):
+    monkeypatch.delenv("RFT_RUNTIME_ENDPOINT", raising=False)
+    called = []
+
+    def handler(payload):
+        called.append(True)
+        return {"reward": 1}
+
+    decorated = decorate(handler)
+    payload = {"metadata": {**_METADATA, **bad}, "inferenceParams": {"temperature": 0.5}}
+
+    async def invoke():
+        result = decorated(payload)
+        return await result if asyncio.iscoroutine(result) else result
+
+    with pytest.raises(ValueError):
+        asyncio.run(invoke())
+    assert not called
+    assert get_rollout_context() is None
+    assert get_inference_params() is None
