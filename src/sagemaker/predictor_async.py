@@ -21,6 +21,7 @@ from sagemaker import s3
 from sagemaker.deprecations import warn_v2_deprecation
 from sagemaker.exceptions import PollingTimeoutError, AsyncInferenceModelError
 from sagemaker.async_inference import WaiterConfig, AsyncInferenceResponse
+from sagemaker.async_inference.async_inference_response import read_failure_message
 from sagemaker.s3 import parse_s3_url
 from sagemaker.session import Session
 from sagemaker.utils import name_from_base, sagemaker_timestamp, format_tags
@@ -380,7 +381,7 @@ class AsyncPredictor:
             if fail_owner:
                 fail_kwargs["ExpectedBucketOwner"] = fail_owner
             failure_object = self.s3_client.get_object(**fail_kwargs)
-            failure_response = self.predictor._handle_response(response=failure_object)
+            failure_response = read_failure_message(failure_object)
             raise AsyncInferenceModelError(message=failure_response)
 
         raise PollingTimeoutError(

@@ -15,6 +15,7 @@ from __future__ import absolute_import
 import io
 
 import pytest
+from botocore.exceptions import WaiterError
 from mock import Mock
 from sagemaker.async_inference.waiter_config import WaiterConfig
 from sagemaker.deserializers import JSONDeserializer
@@ -582,3 +583,25 @@ def test_async_predictor_reflects_serializers_set_on_wrapped_predictor():
 
     assert predictor_async.serializer is serializer
     assert predictor_async.deserializer is deserializer
+
+
+def test_failure_file_is_read_as_text_not_deserialized():
+    """The failure file must not go through the output deserializer."""
+    sagemaker_session = empty_sagemaker_session()
+    predictor = Predictor(ENDPOINT, sagemaker_session)
+    predictor._handle_response = Mock(side_effect=AssertionError("deserialized"))
+    predictor_async = AsyncPredictor(predictor)
+
+    def wait(**kwargs):
+        if kwargs["Key"] == "output":
+            raise WaiterError("object_exists", "timed out", {})
+
+    predictor_async.s3_client = Mock(name="s3_client")
+    predictor_async.s3_client.get_waiter.return_value.wait.side_effect = wait
+    predictor_async.s3_client.get_object.return_value = {"Body": io.BytesIO(b"model crashed \xff")}
+
+    with pytest.raises(AsyncInferenceModelError, match="model crashed"):
+        predictor_async._check_output_and_failure_paths(
+            "s3://bucket/output", "s3://bucket/failure", WaiterConfig(max_attempts=1, delay=0)
+        )
+    predictor._handle_response.assert_not_called()
