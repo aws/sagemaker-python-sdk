@@ -12,6 +12,8 @@
 # language governing permissions and limitations under the License.
 from __future__ import absolute_import
 
+import io
+
 import pytest
 from mock import Mock
 from botocore.exceptions import ClientError
@@ -242,3 +244,33 @@ def test_get_result_verify_exceptions_with_null_failure_path():
         UnexpectedClientError, match="Encountered unexpected client error: some error message"
     ):
         async_inference_response.get_result()
+
+
+def test_failure_file_is_read_as_text_not_deserialized():
+    """
+    Verifies that the failure file is not passed through the output deserializer, so a
+    body the deserializer would reject still surfaces as the model error message.
+    """
+    predictor_async = AsyncPredictor(Predictor(ENDPOINT_NAME))
+    predictor_async.predictor._handle_response = Mock(side_effect=AssertionError("deserialized"))
+    predictor_async.s3_client = Mock(name="s3-client")
+    predictor_async.s3_client.get_object = Mock(
+        name="get_object",
+        side_effect=[
+            ClientError(
+                error_response={"Error": {"Code": "NoSuchKey"}},
+                operation_name="async-inference-response-test",
+            ),
+            # Not JSON and not valid UTF-8, which the output deserializer would reject.
+            {"Body": io.BytesIO(b"\x93NUMPY model crashed \xff")},
+        ],
+    )
+    async_inference_response = AsyncInferenceResponse(
+        output_path=DEFAULT_OUTPUT_PATH,
+        predictor_async=predictor_async,
+        failure_path=DEFAULT_FAILURE_PATH,
+    )
+
+    with pytest.raises(AsyncInferenceModelError, match="model crashed"):
+        async_inference_response.get_result()
+    predictor_async.predictor._handle_response.assert_not_called()
