@@ -289,6 +289,18 @@ class TestOperatorExports:
         with pytest.raises(AttributeError):
             getattr(al, "not_an_operator")
 
+    def test_each_package_level_re_exports_the_level_below(self):
+        """A name exported by auto_labeling is importable from data_preparer and ai_registry."""
+        al = importlib.import_module(f"{_DATA_PREPARER}.auto_labeling")
+        dp = importlib.import_module(_DATA_PREPARER)
+        top = importlib.import_module("sagemaker.ai_registry")
+        assert sorted(set(al.__all__) - set(dp.__all__)) == []
+        assert sorted(set(dp.__all__) - set(top.__all__)) == []
+        for name in dp.__all__:
+            assert getattr(top, name) is getattr(dp, name)
+        for name in al.__all__:
+            assert getattr(dp, name) is getattr(al, name)
+
     def test_api_reference_documents_every_function_export_and_only_exports(self):
         import os
 

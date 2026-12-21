@@ -49,8 +49,11 @@ from sagemaker.ai_registry.data_preparer.auto_labeling import (  # noqa: F401
     Review,
     TrainedVote,
     Masks,
+    Reruns,
+    ReviewContradictedLabels,
     Routing,
     Scoring,
+    SourceAgreement,
     SummarizationLabelingOptions,
 )
 from sagemaker.ai_registry.data_preparer.exceptions import (  # noqa: F401
@@ -96,6 +99,9 @@ __all__ = [
     "Review",
     "TrainedVote",
     "Masks",
+    "Reruns",
+    "ReviewContradictedLabels",
+    "SourceAgreement",
     "LabelingSummary",
     "DataPreparerError",
     "DataPreparerConfigurationError",
