@@ -210,10 +210,10 @@ def test_correction_demos_put_corrected_rows_first_then_the_fallback():
         RV.correction_demos(lines, verified, 0, fallback, "label", "text", "s")
 
 
-# --- Config.Routing.ConfirmOrder (opt-in): the confirm rows the trained classifier doubts most first ------------
+# --- Config.Routing.ConfirmOrder: CreateJob refuses the key, so the SDK refuses it before sending ---------
 
 
-def test_unset_confirm_order_keeps_every_pinned_request_digest():
+def test_no_pinned_request_digest_sends_confirm_order():
     for args, digest in IO.PINNED.values():
         doc = LR.build_labeling_request(**{**IO._BASE, **args})
         assert _digest.sha256_json(doc, ascii=True) == digest
@@ -222,75 +222,41 @@ def test_unset_confirm_order_keeps_every_pinned_request_digest():
         )
 
 
-def test_the_builder_sends_confirm_order_and_the_document_reads_it_back():
-    doc = IO._request(
-        review_split="ConflictFirst",
-        human_verify=True,
-        trained_vote="agree",
-        confirm_order="TrainedVoteDoubt",
-    )
-    routing = doc["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]
-    assert routing == {
-        "ReviewDatasetName": "r1",
-        "Split": "ConflictFirst",
-        "HumanVerify": True,
-        "ConfirmOrder": "TrainedVoteDoubt",
-    }
-    options = LR.labeling_options_from_document(doc)
-    assert (
-        options.routing.confirm_order == "TrainedVoteDoubt"
-        and options.to_dataset_options()["Config"]["Routing"] == routing
-    )
-    assert "confirm_order" in _round_parts.OPTION_INVOCATION_KEYS
+def test_confirm_order_is_not_an_option_of_the_builder_or_prepare_round():
+    assert "confirm_order" not in _round_parts.OPTION_INVOCATION_KEYS
+    assert "confirm_order" not in LR.EXPERIMENTAL_REQUEST_OPTIONS
+    assert "confirm_order" not in S.Routing.model_fields
+    with pytest.raises(TypeError, match="confirm_order"):
+        IO._request(
+            review_split="ConflictFirst", trained_vote="agree", confirm_order="TrainedVoteDoubt"
+        )
 
 
-@pytest.mark.parametrize(
-    "kw,match",
-    [
-        (
-            {"trained_vote": "agree", "confirm_order": "TrainedVoteDoubt"},
-            "Routing.ConfirmOrder must be one of",
-        ),
-        (
-            {"trained_vote": "agree", "review_split": "ConflictFirst", "confirm_order": "RowOrder"},
-            "Routing.ConfirmOrder must be one of",
-        ),
-        (
-            {"review_split": "ConflictFirst", "confirm_order": "TrainedVoteDoubt"},
-            "Routing.ConfirmOrder needs a trained vote",
-        ),
-    ],
-)
-def test_the_builder_refuses_confirm_order_without_a_split_a_trained_vote_or_a_known_value(
-    kw, match
-):
-    with pytest.raises(LR.LabelingRequestError, match=match):
-        IO._request(**kw)
+@pytest.mark.parametrize("key", ["ConfirmOrder", "confirm_order"])
+def test_the_typed_routing_refuses_confirm_order(key):
+    with pytest.raises(ValidationError, match="Routing.ConfirmOrder is not supported"):
+        S.Routing(**{"review_dataset_name": "r", "split": "ConflictFirst", key: "TrainedVoteDoubt"})
 
 
-def test_the_typed_routing_refuses_confirm_order_without_split_or_unknown():
-    with pytest.raises(ValidationError, match="confirm_order must be one of"):
-        S.Routing(review_dataset_name="r", confirm_order="TrainedVoteDoubt")
-    with pytest.raises(ValidationError, match="confirm_order must be one of"):
-        S.Routing(review_dataset_name="r", split="ConflictFirst", confirm_order="rows")
-    assert (
-        S.Routing(
-            review_dataset_name="r", split="ConflictFirst", confirm_order="TrainedVoteDoubt"
-        ).confirm_order
-        == "TrainedVoteDoubt"
-    )
+def test_a_document_with_confirm_order_is_refused_when_read_back():
+    doc = IO._request(review_split="ConflictFirst", trained_vote="agree")
+    LR.labeling_options_from_document(doc)
+    doc["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"][
+        "ConfirmOrder"
+    ] = "TrainedVoteDoubt"
+    with pytest.raises(LR.LabelingRequestError, match="Routing.ConfirmOrder is not supported"):
+        LR.labeling_options_from_document(doc)
 
 
-def test_prepare_round_forwards_confirm_order_to_the_request_and_the_invocation(tmp_path):
+def test_prepare_round_has_no_confirm_order(tmp_path):
     corpus = IO.kw.__wrapped__(tmp_path)
-    plan = R.prepare_round(
-        **corpus,
-        review_split="ConflictFirst",
-        trained_vote="agree",
-        confirm_order="TrainedVoteDoubt",
-    )
-    assert IO._cfg(plan)["Routing"]["ConfirmOrder"] == "TrainedVoteDoubt"
-    assert plan.invocation["confirm_order"] == "TrainedVoteDoubt"
+    with pytest.raises(TypeError, match="confirm_order"):
+        R.prepare_round(
+            **corpus,
+            review_split="ConflictFirst",
+            trained_vote="agree",
+            confirm_order="TrainedVoteDoubt",
+        )
 
 
 def test_gold_chain_appends_rows_under_the_field_names_it_was_given():

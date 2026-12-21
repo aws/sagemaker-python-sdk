@@ -508,14 +508,28 @@ def test_a_grader_with_target_tokens_per_minute_is_refused():
         LR.labeling_options_from_document(_doc("labeling.summarization", config))
 
 
-@pytest.mark.parametrize("kind", ["ner", "source_agreement"])
-def test_label_studio_is_a_split_template_for_ner_and_classification(kind):
+@pytest.mark.parametrize("kind", ["ner", "text_recalibration"])
+def test_label_studio_is_a_split_template_for_ner_and_text_classification(kind):
     type_value, config = DOCUMENTS[kind]
     config = copy.deepcopy(config)
+    assert "ImageField" not in config
     config["Routing"]["Split"] = "ConflictFirst"
     config["Routing"]["SplitTemplate"] = "LabelStudio"
     sent = LR.labeling_options_from_document(_doc(type_value, copy.deepcopy(config)))
     assert sent.to_dataset_options()["Config"]["Routing"] == config["Routing"]
+
+
+@pytest.mark.parametrize("kind", ["source_agreement", "image_vote", "masks"])
+def test_label_studio_is_refused_on_an_image_classification_job(kind):
+    # The service refuses SplitTemplate LabelStudio when ImageField is set; reading it back must too.
+    type_value, config = DOCUMENTS[kind]
+    config = copy.deepcopy(config)
+    assert "ImageField" in config
+    config.setdefault("Routing", {"ReviewDatasetName": "review"})
+    config["Routing"]["Split"] = "ConflictFirst"
+    config["Routing"]["SplitTemplate"] = "LabelStudio"
+    with pytest.raises(ValidationError, match="refuses it when ImageField is set"):
+        LR.labeling_options_from_document(_doc(type_value, config))
 
 
 def test_split_template_and_contradicted_labels_need_their_task():

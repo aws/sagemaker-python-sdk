@@ -936,7 +936,8 @@ class Scoring(_LabelingModel):
 ROUTING_SPLIT_MODES = ("ConflictFirst",)
 #: ``Config.Routing.SplitTemplate`` values (the container's labeling.review_templates.TEMPLATES).
 #: ``EntityForm`` and ``EntityLayers`` are Ground Truth pages for the NER review manifests;
-#: ``LabelStudio`` writes Label Studio import files instead, for NER or classification.
+#: ``LabelStudio`` writes Label Studio import files instead, for NER or text classification
+#: (the service refuses it when ``ImageField`` is set).
 ROUTING_SPLIT_TEMPLATES = ("EntityForm", "EntityLayers", "LabelStudio")
 #: The task types each ``SplitTemplate`` value takes (the container's labeling.config rule).
 ROUTING_SPLIT_TEMPLATE_TASKS = {
@@ -978,8 +979,15 @@ class ReviewContradictedLabels(_LabelingModel):
         return self
 
 
-#: ``Config.Routing.ConfirmOrder`` values (the container's labeling.review_split.CONFIRM_ORDERS).
-ROUTING_CONFIRM_ORDERS = ("TrainedVoteDoubt",)
+#: Why ``Config.Routing.ConfirmOrder`` is refused: the service does not take the key.
+ROUTING_CONFIRM_ORDER_REFUSED = (
+    "Routing.ConfirmOrder is not supported: CreateJob refuses the key, so the SDK does not send it"
+)
+#: Why ``SplitTemplate`` ``LabelStudio`` is refused on an image job (the service's rule).
+ROUTING_LABEL_STUDIO_IMAGE_REFUSED = (
+    "Routing.SplitTemplate LabelStudio works on NER and text classification only; CreateJob "
+    "refuses it when ImageField is set"
+)
 
 
 class Routing(_LabelingModel):
@@ -997,8 +1005,8 @@ class Routing(_LabelingModel):
     #: review manifest for a person to verify.
     human_verify: Optional[bool] = None
     #: ``SplitTemplate`` (opt-in, default off, needs ``split``): ``EntityForm`` or ``EntityLayers``, the
-    #: Ground Truth page of the NER review manifests, or ``LabelStudio`` (NER or classification), which
-    #: also writes a Label Studio import file per review manifest.
+    #: Ground Truth page of the NER review manifests, or ``LabelStudio`` (NER or text classification, no
+    #: ``ImageField``), which also writes a Label Studio import file per review manifest.
     split_template: Optional[str] = None
     #: ``ReviewContradictedLabels`` (opt-in, default off): see :class:`ReviewContradictedLabels`.
     review_contradicted_labels: Optional[ReviewContradictedLabels] = None
@@ -1018,21 +1026,18 @@ class Routing(_LabelingModel):
             raise ValueError("split_template needs split: it is the page for the review manifests")
         return self
 
-    #: ``ConfirmOrder`` (opt-in, default off, needs ``split`` and a trained vote): ``"TrainedVoteDoubt"`` puts the
-    #: confirm manifest's rows the trained classifier doubts most first.
-    confirm_order: Optional[str] = None
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_confirm_order(cls, data):
+        if isinstance(data, dict) and ("ConfirmOrder" in data or "confirm_order" in data):
+            raise ValueError(ROUTING_CONFIRM_ORDER_REFUSED)
+        return data
 
     @model_validator(mode="after")
     def _check_human_verify(self):
         if self.human_verify and self.split is None:
             raise ValueError(
                 "human_verify needs split: the review manifests are how rows reach the people who verify them"
-            )
-        if self.confirm_order is not None and (
-            self.confirm_order not in ROUTING_CONFIRM_ORDERS or self.split is None
-        ):
-            raise ValueError(
-                f"confirm_order must be one of {list(ROUTING_CONFIRM_ORDERS)} and needs split"
             )
         return self
 
@@ -1303,6 +1308,7 @@ class _ScoredLabelingOptions(LabelingOptions):
     def _routing_options_need_their_task(self) -> "_ScoredLabelingOptions":
         """``routing.split_template`` takes the task types of ``ROUTING_SPLIT_TEMPLATE_TASKS``.
 
+        ``LabelStudio`` also refuses ``image_field``, as the service does.
         ``review_contradicted_labels`` reads classification gold rows.
         """
         routing = self.routing
@@ -1315,6 +1321,8 @@ class _ScoredLabelingOptions(LabelingOptions):
                 "(EntityForm and EntityLayers are pages for NER review manifests; LabelStudio also takes "
                 f"classification); this job's type is {self.TYPE}"
             )
+        if template == "LabelStudio" and getattr(self, "image_field", None) is not None:
+            raise ValueError(ROUTING_LABEL_STUDIO_IMAGE_REFUSED)
         if routing.review_contradicted_labels is not None and (
             self.TYPE != "labeling.classification"
             or self.evaluation_data is None

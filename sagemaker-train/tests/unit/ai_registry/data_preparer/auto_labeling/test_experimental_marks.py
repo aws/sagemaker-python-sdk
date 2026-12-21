@@ -60,7 +60,7 @@ def test_the_entry_points_are_experimental():
 @pytest.mark.parametrize("fn", ["prepare_round", "build_labeling_request"])
 def test_each_new_round_parameter_is_experimental_and_the_old_ones_are_not(fn):
     marked = {k.rsplit(".", 1)[-1] for k in list_experimental()}
-    assert len(LR.EXPERIMENTAL_REQUEST_OPTIONS) == 21
+    assert len(LR.EXPERIMENTAL_REQUEST_OPTIONS) == 20
     for name in LR.EXPERIMENTAL_REQUEST_OPTIONS:
         assert f"{fn}({name})" in marked, name
     assert f"{fn}(task)" not in marked

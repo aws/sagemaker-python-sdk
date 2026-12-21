@@ -149,7 +149,6 @@ OPTION_INVOCATION_KEYS = (
     "review_contradicted_labels",
     "split_template",
     "source_agreement",
-    "confirm_order",
     "ner",
     "image_embedding",
     "scoring",

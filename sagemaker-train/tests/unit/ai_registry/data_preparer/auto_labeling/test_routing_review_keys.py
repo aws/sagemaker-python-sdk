@@ -70,11 +70,39 @@ def test_the_builder_sends_split_template_for_ner():
     assert _config(doc)["Routing"]["SplitTemplate"] == "EntityForm"
 
 
-def test_the_builder_sends_label_studio_for_classification():
-    doc = P2._request(review_split="ConflictFirst", split_template="LabelStudio")
+def test_the_builder_sends_label_studio_for_text_classification():
+    doc = LR.build_labeling_request(
+        **{
+            **P2._BASE,
+            "task": "classification",
+            "text_fields": ["text"],
+            "model_ids": ["m1", "m2"],
+            "review_dataset_name": "r1",
+            "target": 0.9,
+            "review_split": "ConflictFirst",
+            "split_template": "LabelStudio",
+        }
+    )
+    assert "ImageField" not in _config(doc)
     assert _config(doc)["Routing"]["SplitTemplate"] == "LabelStudio"
     options = LR.labeling_options_from_document(doc)
     assert options.to_dataset_options()["Config"]["Routing"] == _config(doc)["Routing"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"source_agreement": {"Neighbours": [10, 20]}}, {"trained_vote": "cascade"}],
+)
+def test_the_builder_refuses_label_studio_on_an_image_classification_job(extra):
+    # The service takes LabelStudio on NER and text classification only, and refuses it with ImageField.
+    with pytest.raises(LR.LabelingRequestError, match="refuses it when ImageField is set"):
+        P2._request(review_split="ConflictFirst", split_template="LabelStudio", **extra)
+
+
+def test_prepare_round_refuses_label_studio_on_an_image_job(tmp_path):
+    corpus = P2.kw.__wrapped__(tmp_path)
+    with pytest.raises(R.RoundRefused, match="refuses it when ImageField is set"):
+        R.prepare_round(**corpus, review_split="ConflictFirst", split_template="LabelStudio")
 
 
 @pytest.mark.parametrize(

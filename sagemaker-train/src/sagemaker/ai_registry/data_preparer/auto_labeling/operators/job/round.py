@@ -747,7 +747,6 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     review_contradicted_labels: Optional[Any] = None,
     split_template: Optional[str] = None,
     source_agreement: Optional[Any] = None,
-    confirm_order: Optional[str] = None,
     ner: Optional[Any] = None,
     image_embedding: Optional[Any] = None,
     scoring: Optional[Any] = None,
@@ -870,12 +869,11 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             gold rows contradict goes to review; no label changes.
         split_template: Opt-in, needs ``review_split``: ``Config.Routing.SplitTemplate``,
             ``EntityForm`` or ``EntityLayers`` (``ner`` only), the page of the NER review manifests,
-            or ``LabelStudio`` (``ner`` or ``classification``), Label Studio import files.
+            or ``LabelStudio`` (``ner`` or text ``classification``, no ``image_field``), Label
+            Studio import files.
         source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement``, an object or its
             JSON text with ``Neighbours``, ``MinShare`` and ``MinPrecision``. An accepted row whose
             nearest gold images carry another label goes to review.
-        confirm_order: Opt-in, needs ``review_split`` and a trained vote: ``Config.Routing.ConfirmOrder``
-            ``"TrainedVoteDoubt"`` puts the confirm rows the trained classifier doubts most first.
         image_embedding: ``Config.ImageEmbedding`` as an ``S.ImageEmbedding`` or an object,
             for the keys with no argument of their own (``KeptSample``); its ``ModelId``,
             ``GroupField`` and ``ShiftCheck`` read as ``image_embedding_model``,
@@ -1025,7 +1023,6 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     review_contradicted_labels=None,
     split_template=None,
     source_agreement=None,
-    confirm_order=None,
     ner=None,
     image_embedding=None,
     scoring=None,
@@ -1716,7 +1713,6 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             review_contradicted_labels=review_contradicted_labels,
             split_template=split_template,
             source_agreement=source_agreement,
-            confirm_order=confirm_order,
             ner=ner,
             image_embedding=image_embedding,
             scoring=scoring,
@@ -1805,7 +1801,6 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         review_contradicted_labels=_object_value(review_contradicted_labels),
         split_template=split_template,
         source_agreement=_object_value(source_agreement),
-        confirm_order=confirm_order,
         ner=_ner_value(ner),
     )
     options.update(image_embedding=image_embedding, scoring=scoring)

@@ -673,7 +673,6 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     review_contradicted_labels=None,
     split_template=None,
     source_agreement=None,
-    confirm_order=None,
     confidence_method=None,
     confidence_estimator=None,
     judge_models=None,
@@ -737,9 +736,6 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             manifests, conflict rows and rows to confirm. Needs ``review_dataset_name``.
         human_verify: ``Routing.HumanVerify`` (opt-in): ``True`` makes the job accept no queue row;
             every row goes to a review manifest for a person to verify. Needs ``review_split``.
-        confirm_order: ``Routing.ConfirmOrder`` (opt-in): ``"TrainedVoteDoubt"`` puts the confirm
-            manifest's rows the trained classifier doubts most first. Needs ``review_split`` and a
-            trained vote (``target``).
         confidence_method: ``agreement``, ``stated`` or ``verbalized`` (opt-in).
         confidence_estimator: ``judge`` or ``panel`` (needs ``confidence_method``).
         judge_models: The estimator's models.
@@ -782,7 +778,8 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             review. Needs ``review_dataset_name``.
         split_template: Opt-in, needs ``review_split``: ``Config.Routing.SplitTemplate``,
             ``EntityForm`` or ``EntityLayers`` (``ner`` only), the page of the NER review manifests,
-            or ``LabelStudio`` (``ner`` or ``classification``), Label Studio import files.
+            or ``LabelStudio`` (``ner`` or text ``classification``, no ``image_field``), Label
+            Studio import files.
         source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement`` as an object or
             its JSON text, keys ``Neighbours``, ``MinShare``, ``MinPrecision``
             (``shapes.SourceAgreement``). An accepted row whose nearest gold images carry another
@@ -899,13 +896,6 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     ):
         raise LabelingRequestError(
             f"Routing.HumanVerify must be true or false and needs review_split, got {human_verify!r}"
-        )
-    if confirm_order is not None and (
-        confirm_order not in S.ROUTING_CONFIRM_ORDERS or review_split is None
-    ):
-        raise LabelingRequestError(
-            f"Routing.ConfirmOrder must be one of {list(S.ROUTING_CONFIRM_ORDERS)} and needs "
-            f"review_split, got {confirm_order!r}"
         )
     if routing:
         validate_dataset_name(review_dataset_name, "Routing.ReviewDatasetName")
@@ -1080,12 +1070,6 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             config["Routing"]["ReviewContradictedLabels"] = _object_config(
                 review_contradicted_labels, "ReviewContradictedLabels"
             )
-        if confirm_order is not None:
-            if "TrainedVote" not in features:
-                raise LabelingRequestError(
-                    "Routing.ConfirmOrder needs a trained vote: the doubt is the trained classifier's"
-                )
-            config["Routing"]["ConfirmOrder"] = confirm_order
     group = (features.get("ImageEmbedding") or {}).get("GroupField")
     if group and reserved_text_field_conflicts([group], PREDICTION_FIELDS[task]):
         raise LabelingRequestError(
@@ -1269,13 +1253,14 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
     if cfg.get("SourceAgreement") is not None:
         kwargs["source_agreement"] = S.SourceAgreement(**cfg["SourceAgreement"])
     if cfg.get("Routing"):
+        if "ConfirmOrder" in cfg["Routing"]:
+            raise LabelingRequestError(S.ROUTING_CONFIRM_ORDER_REFUSED)
         kwargs["routing"] = S.Routing(
             review_dataset_name=cfg["Routing"]["ReviewDatasetName"],
             split=cfg["Routing"].get("Split"),
             human_verify=cfg["Routing"].get("HumanVerify"),
             split_template=cfg["Routing"].get("SplitTemplate"),
             review_contradicted_labels=cfg["Routing"].get("ReviewContradictedLabels"),
-            confirm_order=cfg["Routing"].get("ConfirmOrder"),
         )
     scoring = cfg.get("Scoring") or {}
     if task == "summarization":
@@ -1481,7 +1466,6 @@ EXPERIMENTAL_REQUEST_OPTIONS = (
     "review_contradicted_labels",
     "split_template",
     "source_agreement",
-    "confirm_order",
     "ner",
     "image_embedding",
     "scoring",
