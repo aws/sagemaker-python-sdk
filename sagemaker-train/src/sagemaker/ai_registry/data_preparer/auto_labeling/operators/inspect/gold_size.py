@@ -115,9 +115,10 @@ class GoldSizeCheck(OperatorResult):
     embedded; ``independent_rows`` their groups (one per group); ``rows_needed`` the
     smallest kept-row count that can certify ``target`` (None without a target);
     ``enough`` whether ``independent_rows`` reaches it (None without a target);
-    ``embedding_calls`` the embedding calls made: one per distinct file that was read and
-    prepared, counted whether or not the call returned a vector (a call that failed leaves
-    its row out of ``usable_rows``); ``message`` one line for the person.
+    ``embedding_calls`` how many times the check called the embedding model: once per
+    distinct file it read and prepared. A call that raised or returned no vector still
+    counts, since it was made; its row is not in ``usable_rows``. ``message`` one line for
+    the person.
     """
 
     gold_rows: int
@@ -502,6 +503,8 @@ def check_gold_size(
         independent_rows=independent,
         unreadable_rows=unreadable,
         largest_group_rows=largest,
+        # A file has a digest only once it was read and prepared, and then embed() runs on it,
+        # so this counts every call made, including one that raised or returned no vector.
         embedding_calls=sum(1 for _, d, _v in results if d is not None),
         model_id=model_id,
         region=region,

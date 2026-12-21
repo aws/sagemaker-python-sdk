@@ -108,7 +108,7 @@ def _jl(p, required=False):
                     raise DataPreparerOperatorError(
                         f"{p}: malformed JSON on line {n} ({e}); corrupt file, "
                         "not an incomplete run"
-                    )
+                    ) from e
                 continue
     return rows
 

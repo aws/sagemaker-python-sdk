@@ -234,6 +234,8 @@ class TestCheckGoldSize:
         images.vec[first] = None
         out = check_gold_size(_plan(tmp_path, 6), read_image=images.read, embed=images.embed)
         assert (out.usable_rows, out.unreadable_rows) == (5, 1)
+        # The call that returned no vector was still made.
+        assert out.embedding_calls == 6
 
     def test_an_embedding_call_that_raises_is_counted_as_a_call(self, tmp_path):
         # A non-stop error from embed() leaves its row out of usable_rows; the call was still

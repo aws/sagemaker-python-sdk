@@ -700,3 +700,14 @@ def test_the_module_is_reachable_beside_the_function_it_exports():
     assert inspect.isfunction(job.auto_label) and inspect.ismodule(job._auto_label)
     assert module is AL and job.auto_label is module.auto_label
     assert module.AutoLabelResult.__name__ == "AutoLabelResult" and module.split_gold
+
+
+def test_report_reader_names_a_malformed_required_line_and_keeps_the_json_error(tmp_path):
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.report import render
+
+    p = tmp_path / "labels.jsonl"
+    p.write_text('{"id": 1}\n{not json\n')
+    assert render._jl(str(p)) == [{"id": 1}]
+    with pytest.raises(DataPreparerOperatorError, match="malformed JSON on line 2") as info:
+        render._jl(str(p), required=True)
+    assert isinstance(info.value.__cause__, ValueError)

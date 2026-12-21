@@ -124,6 +124,48 @@ def test_the_key_and_vpc_reach_the_serialized_create_job_document(schema_has_vpc
     assert "vpc_config" not in document
 
 
+def test_the_key_and_vpc_reach_the_create_job_call():
+    """From the request builder through DataPreparer.generate to the boto CreateJob call.
+
+    DatasetJobConfig declares no vpc_config field: it carries the value as an extra, and the
+    service reads VpcConfig at the top level of JobConfigDocument.
+    """
+    import json
+    from unittest.mock import MagicMock, patch
+
+    from sagemaker.ai_registry.data_preparer.configs import DatasetJobConfig
+    from sagemaker.ai_registry.data_preparer.preparer import DataPreparer
+    from sagemaker.core.helper.session_helper import Session
+
+    cfg = LR.to_dataset_job_config(_request(kms_key_id=KEY, vpc_config=VPC))
+    assert isinstance(cfg, DatasetJobConfig) and "vpc_config" not in DatasetJobConfig.model_fields
+    schema = {"properties": dict(_SCHEMA_PROPS, VpcConfig=_VPC_PROP), "required": ["DatasetName"]}
+    client = MagicMock()
+    client.create_job.return_value = {"JobArn": "arn:aws:sagemaker:us-west-2:123456789012:job/j"}
+    client.meta.service_model.operation_model.side_effect = RuntimeError("no service model")
+    session = MagicMock(spec=Session)
+    session.boto_region_name = "us-west-2"
+    session.account_id.return_value = "123456789012"
+    session.sagemaker_config = None
+    session.sagemaker_client = client
+    configs = "sagemaker.ai_registry.data_preparer.configs"
+    with (
+        patch(f"{configs}._SchemaResolver.get_schema", return_value=("2.0.0", schema)),
+        patch(
+            f"{configs}.DataPreparerDefaults.resolve_into_payload", side_effect=lambda p, *a, **k: p
+        ),
+        patch(f"{configs}.AIRHub.get_hub_name", return_value="hub"),
+    ):
+        DataPreparer(sagemaker_session=session, role=ROLE).generate(
+            cfg, job_name="autolabel-vpc", wait=False
+        )
+    sent = client.create_job.call_args.kwargs
+    document = json.loads(sent["JobConfigDocument"])
+    assert document["VpcConfig"] == VPC
+    assert document["OutputDataConfig"]["KmsKeyId"] == KEY
+    assert "vpc_config" not in document and "VpcConfig" not in sent
+
+
 @pytest.mark.parametrize("key", ["", "has space", "x" * 2049, 7])
 def test_a_bad_key_is_refused_by_name(key):
     with pytest.raises(LR.LabelingRequestError, match="KmsKeyId"):
