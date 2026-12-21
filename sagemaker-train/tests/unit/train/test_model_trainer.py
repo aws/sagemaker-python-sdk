@@ -2991,6 +2991,7 @@ def test_source_dir_with_in_root_symlink_is_staged(modules_session):
             stopping_condition=DEFAULT_STOPPING_CONDITION,
             output_data_config=DEFAULT_OUTPUT_DATA_CONFIG,
             source_code=SourceCode(source_dir=source_dir, entry_script="train.py"),
+            sagemaker_session=modules_session,
         )
         # Should not raise; the code channel is staged.
         trainer._create_training_job_args(input_data_config=[])
@@ -3016,6 +3017,7 @@ def test_source_dir_with_out_of_root_symlink_is_rejected(modules_session):
             stopping_condition=DEFAULT_STOPPING_CONDITION,
             output_data_config=DEFAULT_OUTPUT_DATA_CONFIG,
             source_code=SourceCode(source_dir=source_dir, entry_script="train.py"),
+            sagemaker_session=modules_session,
         )
         with pytest.raises(ValueError, match="resolves outside"):
             trainer._create_training_job_args(input_data_config=[])
