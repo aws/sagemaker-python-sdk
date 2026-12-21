@@ -1061,23 +1061,18 @@ class Grader(_LabelingModel):
 
     A model id plus an optional reasoning-effort hint. The service enforces the
     grader count, the ``ReasoningEffort`` values, and that no grader is the model
-    writing the summaries. The service does not accept ``TargetTokensPerMinute`` on a
-    grader, so the typed model has no such field and refuses the key by name. Earlier
-    releases had a ``target_tokens_per_minute`` field; every request that set it was
-    refused at ``CreateJob``.
+    writing the summaries.
+
+    ``target_tokens_per_minute`` is deprecated. Released versions had it, so a
+    ``Grader`` that sets it still builds. The service does not accept
+    ``TargetTokensPerMinute`` on a grader, so the field is never serialized, and a
+    request that sets it is refused before anything is sent, as ``CreateJob``
+    refused it before.
     """
 
     model_id: str
+    target_tokens_per_minute: Optional[int] = Field(default=None, exclude=True)
     reasoning_effort: Optional[str] = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _refuse_target_tokens_per_minute(cls, data):
-        if isinstance(data, dict) and (
-            "TargetTokensPerMinute" in data or "target_tokens_per_minute" in data
-        ):
-            raise ValueError(GRADER_TPM_REFUSED)
-        return data
 
 
 class JudgeModel(_LabelingModel):
@@ -1706,6 +1701,9 @@ class SummarizationLabelingOptions(LabelingOptions):
         validation, so that path reports what is missing instead of a ``KeyError``
         from the move.
         """
+        graders = getattr(self, "graders", None) or []
+        if any(getattr(g, "target_tokens_per_minute", None) is not None for g in graders):
+            raise ValueError(GRADER_TPM_REFUSED)
         config = super()._to_config()
         graders = config.pop("Graders", None)
         if not graders:

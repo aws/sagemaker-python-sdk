@@ -244,11 +244,17 @@ class TestJudgeModel:
 
     def test_grader_refuses_target_tokens_per_minute(self):
         # The service refuses TargetTokensPerMinute on Scoring.Graders[]; the SDK refuses it first.
-        # Released versions had the field; the refusal names the key and the reason.
-        with pytest.raises(ValidationError, match="does not accept TargetTokensPerMinute"):
-            Grader(model_id="m", target_tokens_per_minute=10)
-        with pytest.raises(ValidationError, match="does not accept TargetTokensPerMinute"):
-            Grader(**{"ModelId": "m", "TargetTokensPerMinute": 10})
+        # Released versions had the field, so a Grader that sets it still builds, in both
+        # spellings, and the request is refused with a message that names the key.
+        for grader in (
+            Grader(model_id="m", target_tokens_per_minute=10),
+            Grader(**{"ModelId": "m", "TargetTokensPerMinute": 10}),
+        ):
+            assert grader.target_tokens_per_minute == 10
+            assert "TargetTokensPerMinute" not in grader.model_dump(by_alias=True)
+            options = SummarizationLabelingOptions(text_fields=["body"], graders=[grader])
+            with pytest.raises(ValueError, match="does not accept TargetTokensPerMinute"):
+                options.to_dataset_options()
         assert Grader(model_id="m", reasoning_effort="low").model_dump(by_alias=True) == {
             "ModelId": "m",
             "ReasoningEffort": "low",
