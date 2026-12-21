@@ -115,8 +115,9 @@ class GoldSizeCheck(OperatorResult):
     embedded; ``independent_rows`` their groups (one per group); ``rows_needed`` the
     smallest kept-row count that can certify ``target`` (None without a target);
     ``enough`` whether ``independent_rows`` reaches it (None without a target);
-    ``embedding_calls`` the model calls made (one per readable file); ``message`` one line
-    for the person.
+    ``embedding_calls`` the embedding calls made: one per distinct file that was read and
+    prepared, counted whether or not the call returned a vector (a call that failed leaves
+    its row out of ``usable_rows``); ``message`` one line for the person.
     """
 
     gold_rows: int

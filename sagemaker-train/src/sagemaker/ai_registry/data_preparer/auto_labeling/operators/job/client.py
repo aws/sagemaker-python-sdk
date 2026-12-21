@@ -387,8 +387,11 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
     ``on_submit({"job_name", "output_s3_uri", "dataset_name"})`` is called *before*
     ``CreateJob`` so the caller can persist the name; a later run passes that record back
     as ``resume_job``: a Completed job is read instead of resubmitted, a running one is
-    waited on, and only a Failed, Stopped or unknown job is submitted again. Never call it
-    twice for the same round without ``resume_job``: that is how duplicate jobs happen.
+    waited on, and a Failed, Stopped or unknown job is submitted again. A job that Failed
+    with a ``ClientError: `` reason (its request or input was wrong) is returned as it is,
+    not submitted again: to retry it, a caller must change the inputs or drop
+    ``resume_job``. Never call it twice for the same round without ``resume_job``: that is
+    how duplicate jobs happen.
     With ``wait=False`` it returns as soon as the job is submitted, or, on a re-attach, as
     soon as it has described a job that is still running: ``job_status`` is then the job's
     current status (``InProgress``), its DataSet ARNs may still be ``None``, and the caller
@@ -515,7 +518,9 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
     # rehydrates the DataSet, would fail on a job that succeeded: submit it without the
     # wait and poll it to a terminal state the way a re-attach does.
     # An empty Review is review-only too (every default), as the request builder reads it.
-    review_only = "Review" in document["GenerationConfig"]["DatasetOptions"]["Config"]
+    # A None Review is not: the typed config does not send it, so the job labels rows and
+    # registers a DataSet like any other.
+    review_only = document["GenerationConfig"]["DatasetOptions"]["Config"].get("Review") is not None
     sdk_wait = wait and not review_only
     for attempt in range(1, _MAX_SUBMIT_ATTEMPTS + 1):  # pragma: no branch - returns or raises
         try:

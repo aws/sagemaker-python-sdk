@@ -363,10 +363,7 @@ def _model_config(model_id):
     return {"ModelId": model_id}
 
 
-_GRADER_TPM_REFUSED = (
-    "Scoring.Graders[] takes ModelId and ReasoningEffort; the service refuses "
-    "TargetTokensPerMinute on a grader"
-)
+_GRADER_TPM_REFUSED = S.GRADER_TPM_REFUSED
 
 
 def _graders_config(graders):
@@ -374,8 +371,8 @@ def _graders_config(graders):
 
     Model ids or ``{ModelId, ReasoningEffort?}`` dicts. The service checks the count,
     the task, the reasoning effort and that no grader is the labeling model, and refuses
-    at ``CreateJob`` before any job starts. It also refuses ``TargetTokensPerMinute`` on a
-    grader, so that key is refused here before anything is sent.
+    at ``CreateJob`` before any job starts. The service does not accept
+    ``TargetTokensPerMinute`` on a grader, so that key is refused here before anything is sent.
     """
     for g in graders:
         if isinstance(g, dict) and "TargetTokensPerMinute" in g:

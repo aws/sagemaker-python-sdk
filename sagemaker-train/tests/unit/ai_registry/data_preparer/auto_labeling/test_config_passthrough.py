@@ -504,7 +504,7 @@ def test_a_grader_with_target_tokens_per_minute_is_refused():
     # The service refuses TargetTokensPerMinute on Scoring.Graders[]; reading it back must not drop it silently.
     config = copy.deepcopy(_SUMMARIZATION)
     config["Scoring"]["Graders"][0]["TargetTokensPerMinute"] = 1000
-    with pytest.raises(LR.LabelingRequestError, match="refuses TargetTokensPerMinute"):
+    with pytest.raises(LR.LabelingRequestError, match="does not accept TargetTokensPerMinute"):
         LR.labeling_options_from_document(_doc("labeling.summarization", config))
 
 

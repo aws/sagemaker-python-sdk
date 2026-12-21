@@ -128,7 +128,7 @@ def test_the_builder_refuses_a_grader_with_target_tokens_per_minute():
     base.update(task="summarization", text_fields=["text"], model_ids=["m1"])
     doc = LR.build_labeling_request(**base, graders=[{"ModelId": "g1", "ReasoningEffort": "low"}])
     assert _config(doc)["Scoring"]["Graders"] == [{"ModelId": "g1", "ReasoningEffort": "low"}]
-    with pytest.raises(LR.LabelingRequestError, match="refuses TargetTokensPerMinute"):
+    with pytest.raises(LR.LabelingRequestError, match="does not accept TargetTokensPerMinute"):
         LR.build_labeling_request(**base, graders=[{"ModelId": "g1", "TargetTokensPerMinute": 5}])
 
 

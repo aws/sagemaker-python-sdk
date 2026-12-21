@@ -1049,17 +1049,35 @@ class Routing(_LabelingModel):
         return value
 
 
+#: Why ``TargetTokensPerMinute`` is refused on ``Config.Scoring.Graders[]``.
+GRADER_TPM_REFUSED = (
+    "Scoring.Graders[] takes ModelId and ReasoningEffort only: the service does not accept "
+    "TargetTokensPerMinute on a grader (CreateJob refuses it), so the SDK refuses it before sending"
+)
+
+
 class Grader(_LabelingModel):
     """One summarization grader model (``Config.Scoring.Graders[]``).
 
     A model id plus an optional reasoning-effort hint. The service enforces the
     grader count, the ``ReasoningEffort`` values, and that no grader is the model
-    writing the summaries. It refuses ``TargetTokensPerMinute`` on a grader, so the
-    typed model has no such field.
+    writing the summaries. The service does not accept ``TargetTokensPerMinute`` on a
+    grader, so the typed model has no such field and refuses the key by name. Earlier
+    releases had a ``target_tokens_per_minute`` field; every request that set it was
+    refused at ``CreateJob``.
     """
 
     model_id: str
     reasoning_effort: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_target_tokens_per_minute(cls, data):
+        if isinstance(data, dict) and (
+            "TargetTokensPerMinute" in data or "target_tokens_per_minute" in data
+        ):
+            raise ValueError(GRADER_TPM_REFUSED)
+        return data
 
 
 class JudgeModel(_LabelingModel):

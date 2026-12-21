@@ -241,6 +241,39 @@ class TestSubmit:
         assert stubbed.waits == [False]
         assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
 
+    def test_none_review_is_not_review_only_and_keeps_the_dataset_wait(self, doc, stubbed):
+        # A None Review is not sent (the typed config drops it), so the job labels rows and
+        # registers a DataSet: the submit keeps the SDK's wait, as for any labeling job.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = None
+        sess = _FakeSession()
+        rec = J.submit_labeling_job(
+            doc,
+            region="us-west-2",
+            session=sess,
+            on_submit=lambda r: sess.describe.__setitem__(
+                r["job_name"], {"JobStatus": "Completed", "DatasetArn": LABELED}
+            ),
+        )
+        assert stubbed.waits == [True]
+        cfg, _ = stubbed.calls[0]
+        assert "Review" not in cfg.dataset_options.to_dataset_options()["Config"]
+        assert rec["dataset_arn"] == LABELED
+
+    def test_empty_review_is_sent_as_an_empty_review(self, doc, stubbed):
+        # The empty Review reaches CreateJob as {}, which the service reads as review-only.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = {}
+        sess = _FakeSession()
+        J.submit_labeling_job(
+            doc,
+            region="us-west-2",
+            session=sess,
+            on_submit=lambda r: sess.describe.__setitem__(
+                r["job_name"], {"JobStatus": "Completed"}
+            ),
+        )
+        cfg, _ = stubbed.calls[0]
+        assert cfg.dataset_options.to_dataset_options()["Config"]["Review"] == {}
+
     def test_a_document_the_typed_config_refuses_uploads_and_records_nothing(self, doc, stubbed):
         # The typed-config check runs before the uploads and the run record, so a refused
         # document leaves no S3 objects and no run-log entry behind.
