@@ -186,8 +186,12 @@ def test_the_given_mask_field_may_not_be_the_gold_class_field():
 def test_class_hint_field_is_sent_by_its_service_name_and_must_be_its_own_column():
     opts = _options(_masks(gold_field="true_mask", class_hint_field="supplied_class"))
     assert opts.to_dataset_options()["Config"]["Masks"]["ClassHintField"] == "supplied_class"
-    for other, match in (("mask", "class_hint_field must be its own field"), ("true_mask", "class_hint_field must be its own field"),
-                         ("gt_label", "class_hint_field must differ from the evaluation data's label_field"), ("image", "is also the image field")):
+    for other, match in (
+        ("mask", "class_hint_field must be its own field"),
+        ("true_mask", "class_hint_field must be its own field"),
+        ("gt_label", "class_hint_field must differ from the evaluation data's label_field"),
+        ("image", "is also the image field"),
+    ):
         with pytest.raises(ValidationError, match=match):
             _options(_masks(gold_field="true_mask", class_hint_field=other))
 
@@ -329,8 +333,15 @@ def test_gold_rows_keep_the_supplied_class_field(kw):
     # Masks.ClassHintField: the certificate reads each gold row's supplied class from the gold file it is sent.
     rows = _with_true_masks(kw)
     with open(kw["eval_data"], "w", encoding="utf-8") as fh:
-        fh.writelines(json.dumps(dict(r, true_mask="t" + r["mask"], supplied="a")) + "\n" for r in rows)
-    given = {"Field": "mask", "Format": "png", "GoldField": "true_mask", "ClassHintField": "supplied"}
+        fh.writelines(
+            json.dumps(dict(r, true_mask="t" + r["mask"], supplied="a")) + "\n" for r in rows
+        )
+    given = {
+        "Field": "mask",
+        "Format": "png",
+        "GoldField": "true_mask",
+        "ClassHintField": "supplied",
+    }
     plan = R.prepare_round(**kw, image_quality="fixed", masks=given)
     sent = [json.loads(line) for line in plan.gold_text.splitlines()]
     assert len(sent) == len(rows) and all(g["supplied"] == "a" for g in sent)
@@ -540,12 +551,19 @@ def test_the_overlay_rule_names_each_refused_option_on_its_own(name):
     plain._check_mask_overlay()  # pylint: disable=protected-access
 
 
-def test_duplicate_review_is_a_boolean_sent_only_when_set():
-    assert "DuplicateReview" not in _options(_masks()).to_dataset_options()["Config"]["Masks"]
-    sent = _options(_masks(duplicate_review=True)).to_dataset_options()["Config"]["Masks"]
-    assert sent["DuplicateReview"] is True
+def test_duplicate_review_is_refused_before_anything_is_sent():
+    # Neither the service nor the job reads Masks.DuplicateReview; CreateJob refuses it as an unknown key.
     with pytest.raises(ValidationError):
-        S.Masks(**{"Field": "mask", "Format": "png", "DuplicateReview": "yes"})
+        S.Masks(**{"Field": "mask", "Format": "png", "DuplicateReview": True})
+    with pytest.raises(LR.LabelingRequestError, match=r"unknown keys \['DuplicateReview'\]"):
+        IO._request(masks={"Field": "mask", "Format": "png", "DuplicateReview": True})
+
+
+def test_the_builder_sends_class_hint_field():
+    given = {"Field": "mask", "Format": "png", "ClassHintField": "supplied_class"}
+    doc = IO._request(masks=given)
+    assert doc["GenerationConfig"]["DatasetOptions"]["Config"]["Masks"] == given
+    assert LR.labeling_options_from_document(doc).masks.class_hint_field == "supplied_class"
 
 
 # --- typed objects, as the other object options take them ------------------------------------

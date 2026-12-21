@@ -852,9 +852,10 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             or its JSON text with ``Field`` (the row column of each row's given mask) and
             ``Format`` (``png``, ``rle`` or ``polygon``), and optionally ``GoldField`` (the
             gold rows' true mask), ``IoUThreshold``, ``MaxPixels``, ``MaxPolygonPoints``,
-            ``Judge``, ``Corrector``, ``DuplicateReview`` (true sends rows of one image with
-            overlapping masks to review) and ``ClassView`` (``image``, the default, or
-            ``overlay``: the jury sees the row image with the given mask drawn on it).
+            ``Judge``, ``Corrector``, ``ClassHintField`` (the row column with the class supplied
+            with each mask; a row whose labeled class differs goes to review) and ``ClassView``
+            (``image``, the default, or ``overlay``: the jury sees the row image with the given
+            mask drawn on it).
             The job keeps, changes or sends each mask to review.
         review_split: Opt-in, corpus run only: ``Config.Routing.Split``. ``ConflictFirst``
             also writes two Ground Truth input manifests under ``labeling/review_split/``:
@@ -867,8 +868,9 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
             ``Config.Routing.ReviewContradictedLabels``, an object (``{}`` takes the defaults) or its
             JSON text with ``Share``, ``MinRows``, ``MinCalls`` and ``Folds``. A row whose call the
             gold rows contradict goes to review; no label changes.
-        split_template: Opt-in, ``ner`` only, needs ``review_split``: ``Config.Routing.SplitTemplate``,
-            ``EntityForm`` or ``EntityLayers``, the page of the NER review manifests.
+        split_template: Opt-in, needs ``review_split``: ``Config.Routing.SplitTemplate``,
+            ``EntityForm`` or ``EntityLayers`` (``ner`` only), the page of the NER review manifests,
+            or ``LabelStudio`` (``ner`` or ``classification``), Label Studio import files.
         source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement``, an object or its
             JSON text with ``Neighbours``, ``MinShare`` and ``MinPrecision``. An accepted row whose
             nearest gold images carry another label goes to review.

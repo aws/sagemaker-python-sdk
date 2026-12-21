@@ -67,7 +67,7 @@ CONFIG_KEYS = {
         "Judge",
         "Corrector",
         "ClassView",
-        "DuplicateReview",
+        "ClassHintField",
     ),
     "Ner": ("Offsets", "AllowOverlap", "MultiType"),
     "EvaluationData": ("LabelField", "S3Uri", "DatasetArn"),
@@ -183,7 +183,7 @@ DOCUMENTS = {
                 "Judge": "sam_agreement",
                 "Corrector": "none",
                 "ClassView": "overlay",
-                "DuplicateReview": True,
+                "ClassHintField": "supplied_class",
             },
             "EvaluationData": _GOLD,
             "Routing": {"ReviewDatasetName": "review"},
@@ -369,9 +369,7 @@ def test_the_sdk_types_every_accepted_key():
 
 _SUMMARIZATION = {
     "TextFields": ["text"],
-    "Scoring": {
-        "Graders": [{"ModelId": "m1", "TargetTokensPerMinute": 1000, "ReasoningEffort": "low"}]
-    },
+    "Scoring": {"Graders": [{"ModelId": "m1", "ReasoningEffort": "low"}]},
 }
 
 
@@ -486,7 +484,7 @@ def test_the_new_routing_and_image_keys_are_off_by_default():
 @pytest.mark.parametrize(
     "path,value",
     [
-        ("Routing.SplitTemplate", "LabelStudio"),
+        ("Routing.SplitTemplate", "LabelForm"),
         ("Routing.ReviewContradictedLabels", {"Share": 0}),
         ("Routing.ReviewContradictedLabels", {"Folds": 1}),
     ],
@@ -500,6 +498,24 @@ def test_a_bad_new_routing_value_is_refused(path, value):
     config["Routing"][path.split(".")[1]] = value
     with pytest.raises((LR.LabelingRequestError, ValidationError)):
         LR.labeling_options_from_document(_doc(type_value, config))
+
+
+def test_a_grader_with_target_tokens_per_minute_is_refused():
+    # The service refuses TargetTokensPerMinute on Scoring.Graders[]; reading it back must not drop it silently.
+    config = copy.deepcopy(_SUMMARIZATION)
+    config["Scoring"]["Graders"][0]["TargetTokensPerMinute"] = 1000
+    with pytest.raises(LR.LabelingRequestError, match="refuses TargetTokensPerMinute"):
+        LR.labeling_options_from_document(_doc("labeling.summarization", config))
+
+
+@pytest.mark.parametrize("kind", ["ner", "source_agreement"])
+def test_label_studio_is_a_split_template_for_ner_and_classification(kind):
+    type_value, config = DOCUMENTS[kind]
+    config = copy.deepcopy(config)
+    config["Routing"]["Split"] = "ConflictFirst"
+    config["Routing"]["SplitTemplate"] = "LabelStudio"
+    sent = LR.labeling_options_from_document(_doc(type_value, copy.deepcopy(config)))
+    assert sent.to_dataset_options()["Config"]["Routing"] == config["Routing"]
 
 
 def test_split_template_and_contradicted_labels_need_their_task():

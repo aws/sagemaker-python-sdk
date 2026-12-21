@@ -70,6 +70,13 @@ def test_the_builder_sends_split_template_for_ner():
     assert _config(doc)["Routing"]["SplitTemplate"] == "EntityForm"
 
 
+def test_the_builder_sends_label_studio_for_classification():
+    doc = P2._request(review_split="ConflictFirst", split_template="LabelStudio")
+    assert _config(doc)["Routing"]["SplitTemplate"] == "LabelStudio"
+    options = LR.labeling_options_from_document(doc)
+    assert options.to_dataset_options()["Config"]["Routing"] == _config(doc)["Routing"]
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -79,11 +86,22 @@ def test_the_builder_sends_split_template_for_ner():
         {"source_agreement": {"Neighbours": [0]}},
         {"split_template": "EntityForm"},  # needs review_split, and ner
         {"review_split": "ConflictFirst", "split_template": "EntityForm"},  # classification
+        {"review_split": "ConflictFirst", "split_template": "LabelForm"},  # not a template
     ],
 )
 def test_the_builder_refuses_a_bad_value(extra):
     with pytest.raises(LR.LabelingRequestError):
         P2._request(**extra)
+
+
+def test_the_builder_refuses_a_grader_with_target_tokens_per_minute():
+    # The service refuses TargetTokensPerMinute on Scoring.Graders[]; the builder refuses it first.
+    base = {k: v for k, v in P2._BASE.items() if k not in ("label_field", "eval_s3_uri")}
+    base.update(task="summarization", text_fields=["text"], model_ids=["m1"])
+    doc = LR.build_labeling_request(**base, graders=[{"ModelId": "g1", "ReasoningEffort": "low"}])
+    assert _config(doc)["Scoring"]["Graders"] == [{"ModelId": "g1", "ReasoningEffort": "low"}]
+    with pytest.raises(LR.LabelingRequestError, match="refuses TargetTokensPerMinute"):
+        LR.build_labeling_request(**base, graders=[{"ModelId": "g1", "TargetTokensPerMinute": 5}])
 
 
 def test_the_builder_refuses_the_routing_keys_without_routing():

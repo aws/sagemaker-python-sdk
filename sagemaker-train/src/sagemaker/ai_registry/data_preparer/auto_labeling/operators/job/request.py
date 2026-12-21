@@ -363,13 +363,23 @@ def _model_config(model_id):
     return {"ModelId": model_id}
 
 
+_GRADER_TPM_REFUSED = (
+    "Scoring.Graders[] takes ModelId and ReasoningEffort; the service refuses "
+    "TargetTokensPerMinute on a grader"
+)
+
+
 def _graders_config(graders):
     """``Scoring.Graders`` in the request shape, passed through.
 
     Model ids or ``{ModelId, ReasoningEffort?}`` dicts. The service checks the count,
     the task, the reasoning effort and that no grader is the labeling model, and refuses
-    at ``CreateJob`` before any job starts.
+    at ``CreateJob`` before any job starts. It also refuses ``TargetTokensPerMinute`` on a
+    grader, so that key is refused here before anything is sent.
     """
+    for g in graders:
+        if isinstance(g, dict) and "TargetTokensPerMinute" in g:
+            raise LabelingRequestError(_GRADER_TPM_REFUSED)
     return [{"ModelId": g} if isinstance(g, str) else dict(g or {}) for g in graders] or None
 
 
@@ -770,8 +780,9 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
             defaults) or its JSON text, keys ``Share``, ``MinRows``, ``MinCalls``, ``Folds``
             (``shapes.ReviewContradictedLabels``). A row whose call the gold rows contradict goes to
             review. Needs ``review_dataset_name``.
-        split_template: Opt-in, ``ner`` only, needs ``review_split``: ``Config.Routing.SplitTemplate``,
-            ``EntityForm`` or ``EntityLayers``, the page of the NER review manifests.
+        split_template: Opt-in, needs ``review_split``: ``Config.Routing.SplitTemplate``,
+            ``EntityForm`` or ``EntityLayers`` (``ner`` only), the page of the NER review manifests,
+            or ``LabelStudio`` (``ner`` or ``classification``), Label Studio import files.
         source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement`` as an object or
             its JSON text, keys ``Neighbours``, ``MinShare``, ``MinPrecision``
             (``shapes.SourceAgreement``). An accepted row whose nearest gold images carry another
@@ -1271,7 +1282,6 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
         kwargs["graders"] = [
             S.Grader(
                 model_id=_grader_entry(g)["ModelId"],
-                target_tokens_per_minute=g.get("TargetTokensPerMinute"),
                 reasoning_effort=g.get("ReasoningEffort"),
             )
             for g in scoring.get("Graders") or []
@@ -1394,6 +1404,8 @@ def _grader_entry(value: Any) -> Dict[str, Any]:
             "DatasetOptions.Config.Scoring.Graders[] entries are objects with ModelId; "
             "nothing was submitted"
         )
+    if "TargetTokensPerMinute" in value:
+        raise LabelingRequestError(_GRADER_TPM_REFUSED)
     return value
 
 

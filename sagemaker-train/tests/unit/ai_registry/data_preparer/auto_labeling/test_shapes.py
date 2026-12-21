@@ -108,7 +108,7 @@ class TestSerialization:
         options = SummarizationLabelingOptions(
             text_fields=["article"],
             graders=[
-                Grader(model_id="grader-one", target_tokens_per_minute=100000),
+                Grader(model_id="grader-one"),
                 Grader(model_id="grader-two", reasoning_effort="low"),
             ],
         )
@@ -119,7 +119,7 @@ class TestSerialization:
                 "TextFields": ["article"],
                 "Scoring": {
                     "Graders": [
-                        {"ModelId": "grader-one", "TargetTokensPerMinute": 100000},
+                        {"ModelId": "grader-one"},
                         {"ModelId": "grader-two", "ReasoningEffort": "low"},
                     ]
                 },

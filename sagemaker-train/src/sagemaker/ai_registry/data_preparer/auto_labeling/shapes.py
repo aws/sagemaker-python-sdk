@@ -257,7 +257,6 @@ MASKS_KEYS = (
     "Judge",
     "Corrector",
     "ClassView",
-    "DuplicateReview",
     "ClassHintField",
 )
 MASK_FORMATS = ("png", "rle", "polygon")
@@ -664,9 +663,7 @@ class Masks(_LabelingModel):
     ``gold_field``. The corrector ``edit`` moves and resizes a given mask to fit a class-text
     reference (shift, erode and dilate damage only) and needs the ``iou_predictor`` judge and a
     ``png`` or ``rle`` format; ``edit_safe`` keeps the ``edit`` rows and adds a second gate for rows
-    the judge predicts a little higher, with the same needs. ``duplicate_review`` (true or false,
-    default false) sends both rows to review when two rows of one image carry masks that overlap
-    at IoU 0.95 or more; it finds one object claimed twice, not which row is wrong. ``class_view``
+    the judge predicts a little higher, with the same needs. ``class_view``
     is what the jury sees for the class: ``image`` (the job's default) is the row
     image, ``overlay`` is the row image with the given mask drawn on it, so the jury
     classifies the marked object. ``overlay`` refuses ``optimizer``, ``trained_vote``,
@@ -687,7 +684,6 @@ class Masks(_LabelingModel):
     judge: Optional[StrictStr] = None
     corrector: Optional[StrictStr] = None
     class_view: Optional[StrictStr] = None
-    duplicate_review: Optional[StrictBool] = None
     class_hint_field: Optional[StrictStr] = None
 
     @field_validator("field", "gold_field", "class_hint_field")
@@ -769,8 +765,13 @@ class Masks(_LabelingModel):
         """A gold row carries both the given and the true mask, in two fields."""
         if self.gold_field is not None and self.gold_field == self.field:
             raise ValueError("masks.gold_field must differ from masks.field")
-        if self.class_hint_field is not None and self.class_hint_field in (self.field, self.gold_field):
-            raise ValueError("masks.class_hint_field must be its own field, not the mask field or the gold mask field")
+        if self.class_hint_field is not None and self.class_hint_field in (
+            self.field,
+            self.gold_field,
+        ):
+            raise ValueError(
+                "masks.class_hint_field must be its own field, not the mask field or the gold mask field"
+            )
         if self.judge not in (None, "none") and self.gold_field is None:
             raise ValueError(
                 f"masks.judge {self.judge!r} is fitted on the gold rows' true masks: it needs masks.gold_field"
@@ -934,7 +935,15 @@ class Scoring(_LabelingModel):
 #: ``Config.Routing.Split`` values (the container's labeling.review_split.SPLIT_MODES).
 ROUTING_SPLIT_MODES = ("ConflictFirst",)
 #: ``Config.Routing.SplitTemplate`` values (the container's labeling.review_templates.TEMPLATES).
-ROUTING_SPLIT_TEMPLATES = ("EntityForm", "EntityLayers")
+#: ``EntityForm`` and ``EntityLayers`` are Ground Truth pages for the NER review manifests;
+#: ``LabelStudio`` writes Label Studio import files instead, for NER or classification.
+ROUTING_SPLIT_TEMPLATES = ("EntityForm", "EntityLayers", "LabelStudio")
+#: The task types each ``SplitTemplate`` value takes (the container's labeling.config rule).
+ROUTING_SPLIT_TEMPLATE_TASKS = {
+    "EntityForm": ("labeling.ner",),
+    "EntityLayers": ("labeling.ner",),
+    "LabelStudio": ("labeling.ner", "labeling.classification"),
+}
 
 
 @experimental(since=EXPERIMENTAL_SINCE, note=EXPERIMENTAL_NOTE)
@@ -987,8 +996,9 @@ class Routing(_LabelingModel):
     #: ``HumanVerify`` (opt-in, default off, needs ``split``): the job accepts no queue row; every one goes to a
     #: review manifest for a person to verify.
     human_verify: Optional[bool] = None
-    #: ``SplitTemplate`` (opt-in, default off, needs ``split`` on ``labeling.ner``): the page of the
-    #: NER review manifests.
+    #: ``SplitTemplate`` (opt-in, default off, needs ``split``): ``EntityForm`` or ``EntityLayers``, the
+    #: Ground Truth page of the NER review manifests, or ``LabelStudio`` (NER or classification), which
+    #: also writes a Label Studio import file per review manifest.
     split_template: Optional[str] = None
     #: ``ReviewContradictedLabels`` (opt-in, default off): see :class:`ReviewContradictedLabels`.
     review_contradicted_labels: Optional[ReviewContradictedLabels] = None
@@ -1037,13 +1047,13 @@ class Routing(_LabelingModel):
 class Grader(_LabelingModel):
     """One summarization grader model (``Config.Scoring.Graders[]``).
 
-    A model id plus optional throughput and reasoning-effort hints. The service
-    enforces the grader count, the ``ReasoningEffort`` values, and that no grader
-    is the model writing the summaries.
+    A model id plus an optional reasoning-effort hint. The service enforces the
+    grader count, the ``ReasoningEffort`` values, and that no grader is the model
+    writing the summaries. It refuses ``TargetTokensPerMinute`` on a grader, so the
+    typed model has no such field.
     """
 
     model_id: str
-    target_tokens_per_minute: Optional[int] = None
     reasoning_effort: Optional[str] = None
 
 
@@ -1291,16 +1301,19 @@ class _ScoredLabelingOptions(LabelingOptions):
 
     @model_validator(mode="after")
     def _routing_options_need_their_task(self) -> "_ScoredLabelingOptions":
-        """``routing.split_template`` is the NER review page.
+        """``routing.split_template`` takes the task types of ``ROUTING_SPLIT_TEMPLATE_TASKS``.
 
         ``review_contradicted_labels`` reads classification gold rows.
         """
         routing = self.routing
         if routing is None:
             return self
-        if routing.split_template is not None and self.TYPE != "labeling.ner":
+        template = routing.split_template
+        if template is not None and self.TYPE not in ROUTING_SPLIT_TEMPLATE_TASKS[template]:
             raise ValueError(
-                f"routing.split_template is the page for NER review manifests; this job's type is {self.TYPE}"
+                f"routing.split_template {template!r} works on {', '.join(ROUTING_SPLIT_TEMPLATE_TASKS[template])} "
+                "(EntityForm and EntityLayers are pages for NER review manifests; LabelStudio also takes "
+                f"classification); this job's type is {self.TYPE}"
             )
         if routing.review_contradicted_labels is not None and (
             self.TYPE != "labeling.classification"
@@ -1470,7 +1483,9 @@ class ClassificationLabelingOptions(_ScoredLabelingOptions):
         if label_field is not None and self.masks.field == label_field:
             raise ValueError("masks.field must differ from the evaluation data's label_field")
         if label_field is not None and self.masks.class_hint_field == label_field:
-            raise ValueError("masks.class_hint_field must differ from the evaluation data's label_field")
+            raise ValueError(
+                "masks.class_hint_field must differ from the evaluation data's label_field"
+            )
         if self.masks.class_view == "overlay":
             self._check_mask_overlay()
         if self.masks.gold_field is None:

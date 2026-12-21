@@ -30,6 +30,7 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (
     Confidence,
     Demos,
     EvaluationData,
+    Grader,
     JudgeModel,
     LlmJudgeLabelingOptions,
     NerLabelingOptions,
@@ -240,6 +241,13 @@ class TestJudgeModel:
     def test_unknown_key_rejected(self):
         with pytest.raises(ValidationError):
             JudgeModel(model_id="m", target_tokens_per_minute=10)
+
+    def test_grader_refuses_target_tokens_per_minute(self):
+        # The service refuses TargetTokensPerMinute on Scoring.Graders[]; the SDK refuses it first.
+        with pytest.raises(ValidationError):
+            Grader(model_id="m", target_tokens_per_minute=10)
+        with pytest.raises(ValidationError):
+            Grader(**{"ModelId": "m", "TargetTokensPerMinute": 10})
 
 
 class TestUnchangedWithoutOptions:
