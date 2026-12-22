@@ -69,38 +69,40 @@ def no_platform_env(monkeypatch):
 
 def test_get_platform_env_var_takes_precedence(monkeypatch):
     monkeypatch.setenv(PLATFORM_ENV_VAR, "ai-optimizer")
-    with patch(
-        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
-    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+    with (
+        patch("sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"),
+        patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"),
+    ):
         assert get_platform() == "ai-optimizer"
 
 
 def test_get_platform_empty_env_var_is_ignored(monkeypatch):
     monkeypatch.setenv(PLATFORM_ENV_VAR, "")
-    with patch(
-        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"
-    ):
+    with patch("sagemaker.core.user_agent.process_studio_metadata_file", return_value="JupyterLab"):
         assert get_platform() == "JupyterLab"
 
 
 def test_get_platform_studio(no_platform_env):
-    with patch(
-        "sagemaker.core.user_agent.process_studio_metadata_file", return_value="CodeEditor"
-    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+    with (
+        patch("sagemaker.core.user_agent.process_studio_metadata_file", return_value="CodeEditor"),
+        patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"),
+    ):
         assert get_platform() == "CodeEditor"
 
 
 def test_get_platform_notebook_instance(no_platform_env):
-    with patch(
-        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
-    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"):
+    with (
+        patch("sagemaker.core.user_agent.process_studio_metadata_file", return_value=None),
+        patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value="v1"),
+    ):
         assert get_platform() == NOTEBOOK_INSTANCE_PLATFORM
 
 
 def test_get_platform_none(no_platform_env):
-    with patch(
-        "sagemaker.core.user_agent.process_studio_metadata_file", return_value=None
-    ), patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value=None):
+    with (
+        patch("sagemaker.core.user_agent.process_studio_metadata_file", return_value=None),
+        patch("sagemaker.core.user_agent.process_notebook_metadata_file", return_value=None),
+    ):
         assert get_platform() is None
 
 

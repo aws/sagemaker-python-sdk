@@ -351,8 +351,11 @@ class PromptOptimizer:
             kwargs["NextToken"] = page["NextToken"]
 
     def _project_name(self, project_id: str) -> str:
-        """The ProjectName for ``project_id``: a ProjectId (``p-...``, what project
-        tags carry) is matched in ``ListProjects``; anything else is the name."""
+        """The ProjectName for ``project_id``.
+
+        A ProjectId (``p-...``, what project tags carry) is matched in ``ListProjects``; anything
+        else is the name.
+        """
         if not _PROJECT_ID_RE.match(project_id):
             return project_id
         for summary in self._list_projects():
@@ -361,8 +364,7 @@ class PromptOptimizer:
         raise LookupError("no project with ProjectId %r in ListProjects" % project_id)
 
     def _leaderboard_arn(self) -> Optional[str]:
-        """The eval jobs' Leaderboard: the caller's, None (no ingestion), or the
-        project's.
+        """The eval jobs' Leaderboard: the caller's, None (no ingestion), or the project's.
 
         The project's: ``project_id`` (a ProjectId ``p-...`` is resolved to its name
         through ``ListProjects``) -> ``DescribeProject`` ->
@@ -579,8 +581,7 @@ class PromptOptimizer:
             )
 
     def _deploy_shared_grader(self, grader_spec, region) -> None:
-        """Create (or reuse) a per-hash ``SageMakerPromptOptimization-<hash>`` Lambda now,
-        as the caller.
+        """Create (or reuse) a per-hash ``SageMakerPromptOptimization-<hash>`` Lambda now, as the caller.
 
         The pipeline role needs no Lambda write access: ``Prepare`` gets the ARN and
         only passes it to APO. Offline runs deploy nothing.
@@ -607,8 +608,9 @@ class PromptOptimizer:
         grader_spec.lambda_arn = config.lambda_arn
 
     def optimize(self):
-        """Check the rules, upsert the project's pipeline, start one execution and
-        return its run handle at once (the existing ``PromptOptimizationRun``).
+        """Check the rules, upsert the project's pipeline and start one execution.
+
+        Returns its run handle at once (the existing ``PromptOptimizationRun``).
 
         Sends one ``PROMPT_OPTIMIZATION`` telemetry event (unless opted out) with the
         request's shape (:data:`telemetry.APO_TELEMETRY_PARAMS`) and, on failure, the
@@ -695,6 +697,7 @@ class PromptOptimizer:
         return bool(self.evaluation is not None and self.evaluation.mlflow_resource_arn)
 
     def __repr__(self):
+        """A short description with the candidate, task and project id."""
         return "PromptOptimizer(candidate=%r, task=%r, project_id=%r)" % (
             self.candidate,
             self.task,

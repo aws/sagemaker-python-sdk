@@ -87,11 +87,14 @@ class TargetProbe(abc.ABC):
 
 
 class StubTargetProbe(TargetProbe):
-    """Offline default: assumes the endpoint is healthy, selects the identifier the
-    real probe would (inference-component ARN when a component is named).
+    """Offline default: assumes the endpoint is healthy.
+
+    It selects the identifier the real probe would (inference-component ARN when a component is
+    named).
     """
 
     def probe(self, endpoint_name, component_name, region, account, max_tokens=16, temperature=0.0):
+        """Pretend the endpoint is healthy and return the identifier the real probe would."""
         if component_name:
             identifier = _component_arn(region, account, component_name)
         else:
@@ -106,8 +109,9 @@ class StubTargetProbe(TargetProbe):
 
 
 class SageMakerTargetProbe(TargetProbe):
-    """Real probe: DescribeEndpoint, resolve the inference-component identifier,
-    then invoke the endpoint once to confirm it returns a chat completion.
+    """Real probe: DescribeEndpoint and resolve the inference-component identifier.
+
+    Then invoke the endpoint once to confirm it returns a chat completion.
     """
 
     def __init__(
@@ -123,6 +127,7 @@ class SageMakerTargetProbe(TargetProbe):
         self.sagemaker_session = sagemaker_session
 
     def probe(self, endpoint_name, component_name, region, account, max_tokens=16, temperature=0.0):
+        """Describe the endpoint, resolve the identifier, then invoke it once to confirm a chat completion."""
         import boto3
 
         from .target_deploy import plane_sagemaker_client
@@ -213,8 +218,10 @@ class SageMakerTargetProbe(TargetProbe):
         )
 
     def _standard_plane_client(self, region, exc):
-        """A SageMaker client on the standard plane, when the run's plane is another one
-        and the endpoint was not found there; else ``None``.
+        """A SageMaker client on the standard plane.
+
+        Used when the run's plane is another one and the endpoint was not found there; else
+        ``None``.
 
         A run on a non-standard plane (beta) can target an endpoint that exists only
         on the standard plane: the runtime invoke (``sagemaker-runtime``) and the

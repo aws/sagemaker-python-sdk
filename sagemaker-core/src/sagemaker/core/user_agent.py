@@ -168,7 +168,7 @@ def get_created_by_user_agent_component():
 
 
 def _add_created_by_to_user_agent(request, **kwargs):
-    """botocore ``before-send`` handler that adds the current attribution to User-Agent.
+    """A botocore ``before-send`` handler that adds the current attribution to User-Agent.
 
     A client's ``user_agent_extra`` is fixed when the client is built, so a cached
     client would keep whatever attribution existed then. This handler runs on every

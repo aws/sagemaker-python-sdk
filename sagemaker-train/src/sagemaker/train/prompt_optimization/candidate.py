@@ -151,8 +151,11 @@ class PromptOptimizationCandidate:
         cleanup_after_run: bool = True,
         **unknown: Any,
     ) -> "PromptOptimizationCandidate":
-        """A fine-tuned model package; the run deploys ``po-<run id>`` with ONE inference
-        component, and APO's ``modelId`` is the component ARN (not live-tested)."""
+        """A fine-tuned model package.
+
+        The run deploys ``po-<run id>`` with ONE inference component, and APO's ``modelId`` is the
+        component ARN (not live-tested).
+        """
         reject_unknown(_OWNER + ".from_model_package", unknown, cls.from_model_package)
         if not _MODEL_PACKAGE_ARN.match(str(model_package_arn or "")):
             raise ValueError(
@@ -208,6 +211,7 @@ class PromptOptimizationCandidate:
     # --- mapping ---------------------------------------------------------------- #
     @property
     def endpoint_name(self) -> Optional[str]:
+        """The endpoint name when the candidate is an endpoint, else None."""
         return self.identifier if self.kind == KIND_ENDPOINT else None
 
     def run_fields(self, role: Optional[str] = None) -> Dict[str, Any]:
@@ -243,4 +247,5 @@ class PromptOptimizationCandidate:
         return {"model": self.identifier, "endpoint_name": None, "inference_component": None}
 
     def __repr__(self):
+        """A short description with the candidate kind and identifier."""
         return "PromptOptimizationCandidate(kind=%s, identifier=%r)" % (self.kind, self.identifier)
