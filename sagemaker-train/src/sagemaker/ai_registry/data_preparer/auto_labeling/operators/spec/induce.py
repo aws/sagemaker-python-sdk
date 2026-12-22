@@ -451,15 +451,27 @@ def invoke_reflection(prompt: str, model_id: str, region: Optional[str]) -> str:
     """The rule-writer call through the shared Bedrock client.
 
     The induced spec is long, so the token budget (16,000) and the read timeout (600 s)
-    are raised; a ``ReadTimeoutError`` is not retryable.
+    are raised; a ``ReadTimeoutError`` is not retryable. A region the profile tables map
+    (``_profiles.REGION_PROFILE_GEOGRAPHY``) calls its own regional profile; any other region
+    sends the id as named, as before the tables existed.
     """
     from sagemaker.ai_registry.data_preparer.auto_labeling.operators._bedrock import (
         invoke,
         make_client,
     )
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators._profiles import (
+        REGION_PROFILE_GEOGRAPHY,
+    )
 
     client = make_client(region, read_timeout=600, connect_timeout=30)
-    return invoke(client, model_id, prompt, temperature=0.3, max_tokens=16000).strip()
+    return invoke(
+        client,
+        model_id,
+        prompt,
+        temperature=0.3,
+        max_tokens=16000,
+        regional=region in REGION_PROFILE_GEOGRAPHY,
+    ).strip()
 
 
 def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-arguments

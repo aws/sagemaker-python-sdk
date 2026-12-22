@@ -124,8 +124,10 @@ def _region_bound_session(region):
     return Session(boto_session=boto3.Session(region_name=_s3.resolve_region(region)))
 
 
-def upload_text(text, s3_uri, region, *, field, max_bytes=None):
+def upload_text(text, s3_uri, region, *, field, max_bytes=None, kms_key_id=None):
     """Upload ``text`` to ``s3_uri`` after checking its size against ``max_bytes``.
+
+    With ``kms_key_id`` the object is written with SSE-KMS under that key.
 
     Example::
 
@@ -142,7 +144,10 @@ def upload_text(text, s3_uri, region, *, field, max_bytes=None):
         raise LabelingRequestError(
             f"{field} is {len(data):,} bytes; the service takes at most {max_bytes:,}"
         )
-    _s3.put_object(s3_uri, data, region)
+    if kms_key_id:
+        _s3.put_object(s3_uri, data, region, kms_key_id=kms_key_id)
+    else:
+        _s3.put_object(s3_uri, data, region)
     return s3_uri
 
 
@@ -169,6 +174,8 @@ _JOB_RETRY_MARKERS = (
 _SDG_JOB_CATEGORY = "SyntheticDataGeneration"
 _JOB_DONE = "Completed"
 _JOB_DEAD = ("Failed", "Stopped")
+# The prefix the service writes on a FailureReason it does not retry (the request or its input).
+_CLIENT_ERROR_PREFIX = "ClientError: "
 _REATTACH_POLL_S = 60
 _REATTACH_MAX_WAIT_S = 24 * 3600
 _clock = time.monotonic
@@ -469,12 +476,25 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
             if job is not None and status == _JOB_DONE:
                 _log.info("reusing the output of SDG job %s submitted by an earlier run", name)
                 return _job_record(job, name, output_s3_uri, reattached=True)
+        if status == "Failed" and str((job or {}).get("FailureReason") or "").startswith(
+            _CLIENT_ERROR_PREFIX
+        ):
+            # The service marks a failure caused by the request or its input "ClientError: " (not retryable).
+            # The same request fails the same way, so report that job instead of billing a copy of it.
+            _log.warning(
+                "SDG job %s from an earlier run failed on its request or input; not submitting it again",
+                name,
+            )
+            return _job_record(job, name, output_s3_uri, reattached=True)
         _log.warning(
             "in-flight SDG job %s from an earlier run is %s; submitting it again",
             name,
             status or "not found",
         )
 
+    # Build the typed config first: a key it refuses stops here, before the uploads and
+    # the run record, so a refused request leaves nothing in S3 or the run log.
+    cfg = to_dataset_job_config(document)
     if before_submit is not None:
         before_submit()
     job_name = job_name_for(base_job_name)
@@ -486,7 +506,6 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
                 "dataset_name": document["DatasetName"],
             }
         )
-    cfg = to_dataset_job_config(document)
     dp_kwargs = {"base_job_name": base_job_name, "sagemaker_session": session}
     if role_arn:
         dp_kwargs["role"] = role_arn
@@ -495,7 +514,8 @@ def submit_labeling_job(  # pylint: disable=too-many-locals,too-many-branches,to
     # A review-only job (Config.Review) registers no DataSet, so the SDK's wait, which
     # rehydrates the DataSet, would fail on a job that succeeded: submit it without the
     # wait and poll it to a terminal state the way a re-attach does.
-    review_only = bool(document["GenerationConfig"]["DatasetOptions"]["Config"].get("Review"))
+    # An empty Review is review-only too (every default), as the request builder reads it.
+    review_only = "Review" in document["GenerationConfig"]["DatasetOptions"]["Config"]
     sdk_wait = wait and not review_only
     for attempt in range(1, _MAX_SUBMIT_ATTEMPTS + 1):  # pragma: no branch - returns or raises
         try:
