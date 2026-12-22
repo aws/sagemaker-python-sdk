@@ -126,3 +126,77 @@ class TestParseArgs:
             "value",
         ]
         assert parsed.run_in_context == '{"experiment_name": "exp1"}'
+
+    def test_parse_args_extracts_trailing_serialize_output_to_json(self):
+        """The compiler appends --serialize_output_to_json after the property references."""
+        args = [
+            "--region",
+            "us-west-2",
+            "--s3_base_uri",
+            "s3://bucket/path",
+            "--property_references",
+            "Execution.PipelineExecutionId",
+            "exec-1",
+            "Parameters.Name",
+            "value",
+            "--serialize_output_to_json",
+            "true",
+        ]
+        parsed = _parse_args(args)
+        assert parsed.property_references == [
+            "Execution.PipelineExecutionId",
+            "exec-1",
+            "Parameters.Name",
+            "value",
+        ]
+        assert parsed.serialize_output_to_json is True
+        assert parsed.run_in_context is None
+
+    def test_parse_args_extracts_run_in_context_and_serialize_output_to_json(self):
+        """Both trailing options are honored in the order the SDK appends them."""
+        args = [
+            "--region",
+            "us-west-2",
+            "--s3_base_uri",
+            "s3://bucket/path",
+            "--property_references",
+            "Execution.PipelineExecutionId",
+            "exec-1",
+            "Parameters.Name",
+            "value",
+            "--run_in_context",
+            '{"experiment_name": "exp1"}',
+            "--serialize_output_to_json",
+            "true",
+        ]
+        parsed = _parse_args(args)
+        assert parsed.property_references == [
+            "Execution.PipelineExecutionId",
+            "exec-1",
+            "Parameters.Name",
+            "value",
+        ]
+        assert parsed.run_in_context == '{"experiment_name": "exp1"}'
+        assert parsed.serialize_output_to_json is True
+
+    def test_parse_args_ignores_option_shaped_serialize_output_to_json_value(self):
+        """A property value shaped like --serialize_output_to_json stays data."""
+        args = [
+            "--region",
+            "us-west-2",
+            "--s3_base_uri",
+            "s3://bucket/path",
+            "--property_references",
+            "Parameters.First",
+            "--serialize_output_to_json",
+            "Parameters.Second",
+            "--serialize_output_to_json=true",
+        ]
+        parsed = _parse_args(args)
+        assert parsed.serialize_output_to_json is False
+        assert parsed.property_references == [
+            "Parameters.First",
+            "--serialize_output_to_json",
+            "Parameters.Second",
+            "--serialize_output_to_json=true",
+        ]
