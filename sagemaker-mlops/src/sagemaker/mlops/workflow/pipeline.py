@@ -219,8 +219,8 @@ class Pipeline:
                 logger.warning("Pipeline parallelism config is not supported in the local mode.")
             if pipeline_version_aliases:
                 logger.warning("Pipeline version aliases are not supported in the local mode.")
-            # TODO: replace with sagemaker-core methods
-            return self.sagemaker_session.sagemaker_client.create_pipeline(self, description)
+            # Local pipelines are managed by LocalPipelineSession itself, not by its client.
+            return self.sagemaker_session.create_pipeline(self, description)
         tags = format_tags(tags)
         tags = _append_project_tags(tags)
         tags = self.sagemaker_session._append_sagemaker_config_tags(tags, PIPELINE_TAGS_PATH)
@@ -312,6 +312,9 @@ class Pipeline:
 sagemaker.html#SageMaker.Client.describe_pipeline>`_
         """
         _validate_version_selector(pipeline_version_id, pipeline_version_alias)
+        if self.sagemaker_session.local_mode:
+            return self.sagemaker_session.describe_pipeline(PipelineName=self.name)
+
         kwargs = dict(PipelineName=self.name)
         if pipeline_version_id:
             kwargs["PipelineVersionId"] = pipeline_version_id
@@ -360,7 +363,7 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
                 logger.warning("Pipeline parallelism config is not supported in the local mode.")
             if pipeline_version_aliases:
                 logger.warning("Pipeline version aliases are not supported in the local mode.")
-            return self.sagemaker_session.sagemaker_client.update_pipeline(self, description)
+            return self.sagemaker_session.update_pipeline(self, description)
 
         kwargs = self._create_args(role_arn, description, parallelism_config)
         update_args(kwargs, PipelineVersionAliases=pipeline_version_aliases)
@@ -448,6 +451,8 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
             "If triggers have been setup for this target, they will become orphaned."
             "You will need to clean them up manually via the CLI or EventBridge console."
         )
+        if self.sagemaker_session.local_mode:
+            return self.sagemaker_session.delete_pipeline(PipelineName=self.name)
         return self.sagemaker_session.sagemaker_client.delete_pipeline(PipelineName=self.name)
 
     def update_pipeline_version(
@@ -567,7 +572,7 @@ sagemaker.html#SageMaker.Client.describe_pipeline>`_
         )
         if self.sagemaker_session.local_mode:
             update_args(kwargs, PipelineParameters=parameters)
-            return self.sagemaker_session.sagemaker_client.start_pipeline_execution(**kwargs)
+            return self.sagemaker_session.start_pipeline_execution(**kwargs)
         update_args(kwargs, PipelineParameters=format_start_parameters(parameters))
 
         if role_arn:
