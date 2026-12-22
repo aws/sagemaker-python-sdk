@@ -60,6 +60,9 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import (
     inputs as inspect_input,
 )
+from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect.taxonomy import (
+    parse_label_set,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import client as job_client
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import register
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job import request as backend
@@ -663,6 +666,34 @@ def check_golden_review(manifest, eval_path, eval_rows):
     return counts, note, list(checked.events)
 
 
+def _object_value(value):
+    """An object option as the run log records it: JSON text, so a replay sends the same object."""
+    if isinstance(value, (dict, backend.S.ReviewContradictedLabels, backend.S.SourceAgreement)):
+        return json.dumps(
+            backend._object_config(value, "option")
+        )  # pylint: disable=protected-access
+    return value
+
+
+def _ner_value(ner):
+    """``ner`` as the run log records it: JSON text, so a replay sends the same object."""
+    if isinstance(ner, (dict, backend.S.Ner)):
+        return json.dumps(backend._ner_config(ner))  # pylint: disable=protected-access
+    return ner
+
+
+def _trained_vote_value(trained_vote):
+    """``trained_vote`` as the request builder takes it: JSON object text becomes a dict."""
+    if isinstance(trained_vote, str) and trained_vote.lstrip().startswith("{"):
+        try:
+            return json.loads(trained_vote)
+        except ValueError as e:
+            raise DataPreparerOperatorError(
+                f"trained_vote is not a valid JSON object: {e}"
+            ) from None
+    return trained_vote
+
+
 def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-argument
     *,
     spec: str,
@@ -692,6 +723,8 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     review_dataset_name: Optional[str] = None,
     graders: Optional[str] = None,
     hub_name: Optional[str] = None,
+    kms_key_id: Optional[str] = None,
+    vpc_config: Optional[Any] = None,
     append: bool = False,
     confirm_no_seed: bool = False,
     s3_prefix: Optional[str] = None,
@@ -699,6 +732,24 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     role_arn: Optional[str] = None,
     run_id: Optional[str] = None,
     submit_max_wait: Optional[int] = None,
+    image_field: Optional[str] = None,
+    image_s3_prefix: Optional[str] = None,
+    match_iou: Optional[float] = None,
+    image_quality: Optional[str] = None,
+    image_demos_per_class: Optional[Any] = None,
+    image_embedding_model: Optional[str] = None,
+    trained_vote: Optional[Any] = None,
+    group_field: Optional[str] = None,
+    image_shift_check: Optional[str] = None,
+    masks: Optional[Any] = None,
+    review_split: Optional[str] = None,
+    human_verify: Optional[bool] = None,
+    review_contradicted_labels: Optional[Any] = None,
+    split_template: Optional[str] = None,
+    source_agreement: Optional[Any] = None,
+    ner: Optional[Any] = None,
+    image_embedding: Optional[Any] = None,
+    scoring: Optional[Any] = None,
 ) -> RoundPlan:
     """Check a round's arguments and inputs and build its request; nothing is uploaded.
 
@@ -755,6 +806,12 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         review_dataset_name: ``Routing.ReviewDatasetName``: makes this the corpus run.
         graders: Comma-separated grader model ids (summarization).
         hub_name: ``OutputDataConfig.HubName``.
+        kms_key_id: Opt-in, a customer KMS key (id, ARN, alias or alias ARN):
+            ``OutputDataConfig.KmsKeyId``. The service encrypts the output and the staged inputs
+            with it, and this run writes the spec, demos, gold and input it uploads with SSE-KMS
+            under it.
+        vpc_config: Opt-in, the job's ``VpcConfig``: ``{"Subnets": [...], "SecurityGroupIds":
+            [...]}``. The subnets need S3, Bedrock and ECR endpoints.
         append: The corpus run may add a version to an existing DataSet name.
         confirm_no_seed: The customer said yes to labels with no accuracy promise.
         s3_prefix: The writable S3 base for the job's inputs and output.
@@ -766,6 +823,69 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         run_id: Names this run; a fresh id when ``None``. The same id and stage
             re-attach to the job already submitted.
         submit_max_wait: Seconds ``CreateJob`` may back off on limits.
+        image_field: Opt-in image input (``classification`` or ``detection``): the input
+            field naming each row's image file(s), relative to ``image_s3_prefix``. With
+            it ``text_fields`` may be empty (``""``). A ``task`` left ``None`` is
+            ``classification``; ``detection`` must be named.
+        image_s3_prefix: The ``s3://bucket/prefix/`` folder of the image files.
+        match_iou: ``detection`` only, ``Config.Detection.MatchIoU`` (0.5 to 0.9).
+        image_quality: Opt-in, needs ``image_field``: the pixel quality gate
+            (``Config.ImageQuality.Gate``), ``fixed`` or ``learned``.
+        image_demos_per_class: Opt-in, image ``classification`` with gold rows: example
+            images picked per row from the gold rows (``Config.Demos.ImageRetrieval``),
+            1 to 4 per class, or ``"auto"`` (the job fits it to the per-call image cap);
+            never with ``demos_per_class`` demos or ``optimizer``.
+        image_embedding_model: The Bedrock image-embedding model the trained vote and
+            the example picking read (``Config.ImageEmbedding.ModelId``); the job's
+            default when ``None``.
+        trained_vote: Opt-in, an image ``classification`` corpus run with gold rows and
+            a ``target``: a role name (``cascade``, ``agree``, ``classifier``), an
+            ``S.TrainedVote``, a ``{"Role", "MinGoldRows"}`` object or its JSON text
+            (``Config.TrainedVote``).
+        group_field: The row column naming each row's subject (a patient, plant or
+            device id; ``Config.ImageEmbedding.GroupField``), kept in one fold.
+        image_shift_check: What the job does when its gold images differ from its queue
+            images (``Config.ImageEmbedding.ShiftCheck``): ``Withhold`` (the job's
+            default when ``None``), ``Warn`` or ``Off``.
+        masks: Opt-in, image ``classification``: ``Config.Masks``, an ``S.Masks``, an object
+            or its JSON text with ``Field`` (the row column of each row's given mask) and
+            ``Format`` (``png``, ``rle`` or ``polygon``), and optionally ``GoldField`` (the
+            gold rows' true mask), ``IoUThreshold``, ``MaxPixels``, ``MaxPolygonPoints``,
+            ``Judge``, ``Corrector``, ``ClassHintField`` (the row column with the class supplied
+            with each mask; a row whose labeled class differs goes to review) and ``ClassView``
+            (``image``, the default, or ``overlay``: the jury sees the row image with the given
+            mask drawn on it).
+            The job keeps, changes or sends each mask to review.
+        review_split: Opt-in, corpus run only: ``Config.Routing.Split``. ``ConflictFirst``
+            also writes two Ground Truth input manifests under ``labeling/review_split/``:
+            the rows to settle (jury split, low confidence, no label, refused or flagged
+            image) and the rows to confirm, each with its suggested label, each model's
+            vote, the confidence and the reasons. Acceptance and routing do not change.
+        human_verify: Opt-in, needs ``review_split``: ``Config.Routing.HumanVerify``. The job
+            accepts no queue row; every row goes to one of the two manifests for a person.
+        review_contradicted_labels: Opt-in, ``classification`` with gold rows and a target, corpus run:
+            ``Config.Routing.ReviewContradictedLabels``, an object (``{}`` takes the defaults) or its
+            JSON text with ``Share``, ``MinRows``, ``MinCalls`` and ``Folds``. A row whose call the
+            gold rows contradict goes to review; no label changes.
+        split_template: Opt-in, needs ``review_split``: ``Config.Routing.SplitTemplate``,
+            ``EntityForm`` or ``EntityLayers`` (``ner`` only), the page of the NER review manifests,
+            or ``LabelStudio`` (``ner`` or text ``classification``, no ``image_field``), Label
+            Studio import files.
+        source_agreement: Opt-in, image ``classification``: ``Config.SourceAgreement``, an object or its
+            JSON text with ``Neighbours``, ``MinShare`` and ``MinPrecision``. An accepted row whose
+            nearest gold images carry another label goes to review.
+        image_embedding: ``Config.ImageEmbedding`` as an ``S.ImageEmbedding`` or an object,
+            for the keys with no argument of their own (``KeptSample``); its ``ModelId``,
+            ``GroupField`` and ``ShiftCheck`` read as ``image_embedding_model``,
+            ``group_field`` and ``image_shift_check``, which must then be unset.
+        scoring: ``Config.Scoring`` as an ``S.Scoring`` or an object, for ``Reruns``,
+            ``SubgroupField``, ``PriorTries``, ``CutoffQuantiles`` and ``PerClassCheck``; its
+            ``Target`` is ``target``. ``image_field`` may also be an ``S.ImageField``, for
+            ``Residency``, with ``image_s3_prefix`` unset.
+        ner: Opt-in, ``ner`` only: ``Config.Ner``, an object or its JSON text with
+            ``Offsets`` (each entity gets ``start`` and ``end``, Unicode code points, end
+            excluded; needs one text field), ``AllowOverlap`` (with ``Offsets``; spans may
+            nest or cross, the default) and ``MultiType`` (one span under several types).
 
     Returns:
         A :class:`RoundPlan`. The caller creates the folder of ``plan.out`` and
@@ -783,6 +903,12 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
     """
     kwargs = dict(locals())  # the first statement: the arguments, and nothing else
     kwargs["region"] = _s3.resolve_region(region)
+    for key in ("masks", "trained_vote", "image_embedding", "scoring", "image_field"):
+        # A typed object is read as its Config object, so the gold-row columns, the request
+        # and the run log see the same value as for a dict.
+        if hasattr(kwargs[key], "model_dump"):
+            kwargs[key] = kwargs[key].model_dump(by_alias=True, exclude_none=True)
+    _flatten_typed_objects(kwargs)
     events: List[Dict[str, Any]] = []
     warnings: List[str] = []
     try:
@@ -793,6 +919,53 @@ def prepare_round(  # pylint: disable=too-many-arguments,too-many-locals,unused-
         if events or warnings:
             raise RoundRefused(str(e), events, warnings) from e
         raise
+
+
+def _flatten_typed_objects(kwargs):
+    """Read the typed objects' keys that have an argument of their own into that argument.
+
+    The checks of the round read the arguments (the image column, the group column, the
+    target), so ``ImageField.Field``, ``ImageEmbedding.GroupField`` or ``Scoring.Target`` set
+    in an object get the same checks as when passed alone. What has no argument stays in
+    the object: ``ImageField.Residency``, ``ImageEmbedding.KeptSample`` and the other
+    ``Scoring`` keys.
+    """
+
+    def take(obj_key, pairs):
+        obj = kwargs[obj_key]
+        if obj is None:
+            return
+        if not isinstance(obj, dict):
+            raise DataPreparerOperatorError(f"{obj_key} is an object")
+        obj = dict(obj)
+        for config_key, arg in pairs:
+            if config_key in obj:
+                if kwargs[arg] is not None and kwargs[arg] != obj[config_key]:
+                    raise DataPreparerOperatorError(
+                        f"{arg} is given twice, as {arg} and as {obj_key}.{config_key}; pass one"
+                    )
+                kwargs[arg] = obj.pop(config_key)
+        kwargs[obj_key] = obj or None
+
+    image = kwargs["image_field"]
+    if isinstance(image, dict):
+        if kwargs["image_s3_prefix"] is not None:
+            raise DataPreparerOperatorError(
+                "image_field: pass the S3 prefix in the image_field object or as "
+                "image_s3_prefix, not both"
+            )
+        kwargs["image_field"] = image.get("Field")
+        kwargs["image_s3_prefix"] = image.get("S3Prefix")
+        kwargs["image_residency"] = image.get("Residency")
+    take(
+        "image_embedding",
+        [
+            ("ModelId", "image_embedding_model"),
+            ("GroupField", "group_field"),
+            ("ShiftCheck", "image_shift_check"),
+        ],
+    )
+    take("scoring", [("Target", "target")])
 
 
 def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,too-many-branches,too-many-statements
@@ -826,6 +999,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     review_dataset_name,
     graders,
     hub_name,
+    kms_key_id,
+    vpc_config,
     append,
     confirm_no_seed,
     s3_prefix,
@@ -833,6 +1008,25 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     role_arn,
     run_id,
     submit_max_wait,
+    image_field=None,
+    image_s3_prefix=None,
+    match_iou=None,
+    image_quality=None,
+    image_demos_per_class=None,
+    image_embedding_model=None,
+    trained_vote=None,
+    group_field=None,
+    image_shift_check=None,
+    masks=None,
+    review_split=None,
+    human_verify=None,
+    review_contradicted_labels=None,
+    split_template=None,
+    source_agreement=None,
+    ner=None,
+    image_embedding=None,
+    scoring=None,
+    image_residency=None,
 ):
     """The body of :func:`prepare_round`.
 
@@ -902,8 +1096,33 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         raise DataPreparerOperatorError(str(e)) from None
     raw_text_fields = text_fields
     text_fields = [s.strip() for s in (text_fields or "").split(",") if s.strip()]
-    if not text_fields:
+    if not text_fields and not image_field:
         raise DataPreparerOperatorError("--text-fields names at least one input field")
+    # The row fields the model reads: the text fields, then the image field when there is one.
+    row_fields = text_fields + [image_field] if image_field else text_fields
+    image_options = [
+        name
+        for name, value in (
+            ("image_quality", image_quality),
+            ("image_demos_per_class", image_demos_per_class),
+            ("image_embedding_model", image_embedding_model),
+            ("trained_vote", trained_vote),
+            ("group_field", group_field),
+            ("image_shift_check", image_shift_check),
+            ("masks", masks),
+            ("image_embedding", image_embedding),
+        )
+        if value is not None
+    ]
+    if image_options and not image_field:
+        raise DataPreparerOperatorError(
+            f"{', '.join(image_options)} need image_field: they read the row's image"
+        )
+    if image_demos_per_class is not None and demos_per_class:
+        raise DataPreparerOperatorError(
+            "image_demos_per_class picks example images from the gold rows; it cannot be "
+            "combined with demos_per_class (fixed demos): choose one"
+        )
     option_fields = {}  # row fields the job writes only with an option, and that option
     if confidence_method == backend.VERBALIZED:
         option_fields.update(
@@ -928,12 +1147,23 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         raise DataPreparerOperatorError(
             f"cannot read the first row of --input {input_ref!r}: {e}"
         ) from None
+    if image_field and image_field not in first_row:
+        raise DataPreparerOperatorError(
+            f"image_field {image_field!r} is not on the first row of --input "
+            f"(fields: {', '.join(first_row)}); a row missing its image fails the job "
+            "before any model call"
+        )
     missing_fields = [f for f in text_fields if f not in first_row]
     if missing_fields:
         raise DataPreparerOperatorError(
             f"--text-fields {', '.join(missing_fields)} not on the first row of --input "
             f"(fields: {', '.join(first_row)}); a row missing a text field fails the job "
             "before any model call"
+        )
+    if group_field and group_field not in first_row:
+        raise DataPreparerOperatorError(
+            f"group_field {group_field!r} is not on the first row of --input "
+            f"(fields: {', '.join(first_row)}); it names each row's subject"
         )
     estimated_rows = inspect_input.estimate_rows(size_bytes, row_bytes)
     if estimated_rows and estimated_rows > backend.MAX_LABELING_ROWS:
@@ -961,6 +1191,8 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         if cand and os.path.isfile(cand):
             sample_path = cand
             break
+    if task is None and image_field:
+        task = "classification"  # shortcut: image input defaults to classification; name detection
     task = resolve_task(task, spec, sample_path, warnings)
     label_field_given = label_field
     label_field = label_field or backend.GOLD_FIELDS[task]
@@ -984,7 +1216,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
     # Text columns the labeler would not see (a page title, a source, a question): the
     # customer decides whether they belong in the text fields.
     unpassed_fields = inspect_input.unpassed_text_fields(
-        first_row, text_fields, exclude={label_field}
+        first_row, text_fields, exclude={label_field, image_field, group_field}
     )
     if unpassed_fields:
         warnings.append(
@@ -996,7 +1228,9 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         )
 
     # The panel: the jury of a corpus run on a vote task, else the one model.
-    verbalized = confidence_method == backend.VERBALIZED or bool(confidence_estimator)
+    # labeling.detection with Confidence.Method stated: one model states a confidence per box.
+    box_stated = task == "detection" and confidence_method == "stated"
+    verbalized = confidence_method == backend.VERBALIZED or bool(confidence_estimator) or box_stated
     if routing and task in backend.VOTE_TASKS and not verbalized:
         models = jury or [generation_model_id]
         if generation_model_id not in models:
@@ -1011,7 +1245,11 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             option = (
                 "Confidence.Method verbalized"
                 if confidence_method == backend.VERBALIZED
-                else f"Confidence.Estimator {confidence_estimator}"
+                else (
+                    "labeling.detection with Confidence.Method stated"
+                    if box_stated
+                    else f"Confidence.Estimator {confidence_estimator}"
+                )
             )
             warnings.append(
                 f"NOTE: {option} labels with one model; --jury-models "
@@ -1120,7 +1358,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         # The job matches a demo to an eval row by the demo's own id (no position):
         # a demo without an id matches by text only.
         demo_ids = {str(r["id"]) for r in demo_rows if r.get("id") is not None}
-        demo_texts = {text_key(r, text_fields) for r in demo_rows}
+        demo_texts = {text_key(r, row_fields) for r in demo_rows}
         demos_text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in demo_rows)
         demos_uri = s3_run + "labeling/demos.jsonl"
 
@@ -1194,10 +1432,14 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                         f"cannot read --eval {eref!r}: {e} (after writing ids such as 300.0 "
                         "as 300)"
                     ) from None
+            # The gold rows keep the subject field too: the job's folds group gold rows by it.
+            # With masks they keep the given and the true mask: the job reads both from them.
             _, gold_rows, unlabeled = split_gold(
                 eval_rows,
                 label_field,
-                text_fields=text_fields,
+                text_fields=row_fields
+                + ([group_field] if group_field else [])
+                + _mask_row_fields(masks),
                 id_prefix=gold_prefix,
                 int_ids=int_ids,
             )
@@ -1240,7 +1482,7 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                     else str(row_id(r, i, int_ids=int_ids))
                 )
                 for i, r in enumerate(eval_rows)
-                if text_key(r, text_fields) in demo_texts
+                if text_key(r, row_fields) in demo_texts
             }
             before = len(gold_rows)
             gold_rows = [
@@ -1256,15 +1498,44 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
                     f"--eval {eref!r} has no gold under {label_field!r} (after leaving out "
                     "the demo rows); pass --label-field or a labeled split"
                 )
+            if trained_vote is not None:
+                # The job counts only the gold it is sent against TrainedVote.MinGoldRows and
+                # fails after staging when it is short: say so before anything is uploaded.
+                tv = backend._trained_vote_config(_trained_vote_value(trained_vote))
+                need = tv["MinGoldRows"]
+                if len(gold_rows) < need:
+                    warnings.append(
+                        f"WARNING: trained_vote needs at least {need} gold rows (MinGoldRows) "
+                        f"and {len(gold_rows)} are left after leaving out the demo rows and the "
+                        "rows with a demo's text, so the job will fail before any labeling "
+                        "call; add gold rows or use demos that are not gold."
+                    )
+                if tv["Role"] != "agree" or tv.get("JuryOn") == "uncertain":
+                    # The classifier labels rows: the job also needs TRAINED_VOTE_MIN_CLASS_GOLD
+                    # gold rows in every Label Set class (in 2 folds) and fails after staging.
+                    classes = label_names or [n for n, _ in parse_label_set(spec_text)]
+                    have = {}
+                    for g in gold_rows:
+                        have[str(g.get(label_field))] = have.get(str(g.get(label_field)), 0) + 1
+                    least = backend.S.TRAINED_VOTE_MIN_CLASS_GOLD
+                    thin = [c for c in classes if have.get(str(c), 0) < least]
+                    if thin:
+                        warnings.append(
+                            f"WARNING: trained_vote Role {tv['Role']} needs at least {least} gold "
+                            f"rows in every Label Set class and {len(thin)} of {len(classes)} "
+                            "classes have fewer after leaving out the demo rows, so the job will "
+                            "fail before any labeling call; add gold rows to those classes or "
+                            "use Role agree."
+                        )
             eval_ids = {g["id"] for g in gold_rows}
             # A gold row the job finds no input row for is labeled from its text fields to
             # be scored; one without every text field cannot be (it is scored only when it
             # is an input row).
-            no_text = {g["id"] for g in gold_rows if any(g.get(f) is None for f in text_fields)}
+            no_text = {g["id"] for g in gold_rows if any(g.get(f) is None for f in row_fields)}
             option_rows = option_gold(
                 gold_rows=gold_rows,
                 label_field=label_field,
-                text_fields=text_fields,
+                text_fields=row_fields,
                 optimizer=opt,
                 recalibration_fit=recalibration_fit,
                 project_dir=project_dir,
@@ -1415,12 +1686,36 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
             review_dataset_name=review_dataset_name,
             graders=grader_ids or None,
             hub_name=hub_name,
+            kms_key_id=kms_key_id,
+            vpc_config=vpc_config,
             confidence_method=confidence_method,
             confidence_estimator=confidence_estimator,
             judge_models=judges,
             confidence_recalibration=confidence_recalibration,
             confidence_floor_bypass=bool(confidence_floor_bypass),
             optimizer=opt,
+            image_field=(
+                {"Field": image_field, "S3Prefix": image_s3_prefix, "Residency": image_residency}
+                if image_residency is not None
+                else image_field
+            ),
+            image_s3_prefix=None if image_residency is not None else image_s3_prefix,
+            match_iou=match_iou,
+            image_quality=image_quality,
+            image_demos_per_class=image_demos_per_class,
+            image_embedding_model=image_embedding_model,
+            trained_vote=_trained_vote_value(trained_vote),
+            group_field=group_field,
+            image_shift_check=image_shift_check,
+            masks=masks,
+            review_split=review_split,
+            human_verify=human_verify,
+            review_contradicted_labels=review_contradicted_labels,
+            split_template=split_template,
+            source_agreement=source_agreement,
+            ner=ner,
+            image_embedding=image_embedding,
+            scoring=scoring,
         )
     except backend.LabelingRequestError as e:
         raise DataPreparerOperatorError(
@@ -1490,9 +1785,41 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         "optimizer": optimizer,
         "confidence_floor_bypass": confidence_floor_bypass,
     }
+    options.update(
+        image_field=image_field,
+        image_s3_prefix=image_s3_prefix,
+        match_iou=match_iou,
+        image_quality=image_quality,
+        image_demos_per_class=image_demos_per_class,
+        image_embedding_model=image_embedding_model,
+        trained_vote=_trained_vote_value(trained_vote),
+        group_field=group_field,
+        image_shift_check=image_shift_check,
+        masks=masks,
+        review_split=review_split,
+        human_verify=human_verify,
+        review_contradicted_labels=_object_value(review_contradicted_labels),
+        split_template=split_template,
+        source_agreement=_object_value(source_agreement),
+        ner=_ner_value(ner),
+    )
+    options.update(image_embedding=image_embedding, scoring=scoring)
     for key in OPTION_INVOCATION_KEYS:
         if options[key] is not None:
             invocation[key] = options[key]
+    if image_residency is not None:
+        # The object form, so a replay sends Residency too.
+        invocation["image_field"] = {
+            "Field": image_field,
+            "S3Prefix": image_s3_prefix,
+            "Residency": image_residency,
+        }
+        invocation.pop("image_s3_prefix", None)
+    if scoring:
+        invocation["scoring"] = dict(scoring, Target=target) if target is not None else scoring
+    for key, given in (("kms_key_id", kms_key_id), ("vpc_config", vpc_config)):
+        if given is not None:
+            invocation[key] = given
     return RoundPlan(
         stage=stage,
         is_corpus=is_corpus,
@@ -1547,6 +1874,23 @@ def _prepare(  # noqa: C901 pylint: disable=too-many-arguments,too-many-locals,t
         events=list(events),
         warnings=list(warnings),
     )
+
+
+def _mask_row_fields(masks) -> List[str]:
+    """``Config.Masks`` ``Field``, ``GoldField`` and ``ClassHintField``, the mask columns a gold row keeps.
+
+    ``masks`` is an object or its JSON text; a value the request builder refuses later
+    gives none here.
+    """
+    if isinstance(masks, str):
+        try:
+            masks = json.loads(masks)
+        except ValueError:
+            return []
+    if not isinstance(masks, dict):
+        return []
+    keys = ("Field", "GoldField", "ClassHintField")
+    return [f for f in (masks.get(k) for k in keys) if isinstance(f, str) and f]
 
 
 def submit_round(  # pylint: disable=too-many-branches
@@ -1644,6 +1988,11 @@ def submit_round(  # pylint: disable=too-many-branches
     def _upload():
         # Only a new submission uploads: a re-attach's request digest already matched,
         # so the same spec, demos, gold and input are at these URIs.
+        # With a customer key every upload is SSE-KMS under it; without one the calls are as before.
+        kms = {}
+        key_id = plan.document["OutputDataConfig"].get("KmsKeyId")
+        if key_id:
+            kms = {"kms_key_id": key_id}
         try:
             job_client.upload_text(
                 plan.spec_text,
@@ -1651,6 +2000,7 @@ def submit_round(  # pylint: disable=too-many-branches
                 plan.region,
                 field="DatasetSpecification.SpecS3Uri (the spec)",
                 max_bytes=backend.MAX_SPEC_BYTES,
+                **kms,
             )
             if plan.demos_uri:
                 job_client.upload_text(
@@ -1659,17 +2009,22 @@ def submit_round(  # pylint: disable=too-many-branches
                     plan.region,
                     field="Demos (demos.jsonl)",
                     max_bytes=backend.MAX_DEMOS_BYTES,
+                    **kms,
                 )
             if plan.gold_text is not None:
                 job_client.upload_text(
-                    plan.gold_text, plan.eval_uri, plan.region, field="EvaluationData"
+                    plan.gold_text, plan.eval_uri, plan.region, field="EvaluationData", **kms
                 )
             if plan.input_rows_text is not None:
                 job_client.upload_text(
-                    plan.input_rows_text, plan.input_s3, plan.region, field="InputDataS3Uri"
+                    plan.input_rows_text,
+                    plan.input_s3,
+                    plan.region,
+                    field="InputDataS3Uri",
+                    **kms,
                 )
             if plan.input_file is not None:
-                _s3.upload_file(plan.input_file, plan.input_s3, plan.region)
+                _s3.upload_file(plan.input_file, plan.input_s3, plan.region, **kms)
         except backend.LabelingRequestError as e:
             raise DataPreparerOperatorError(str(e)) from None
 
@@ -2747,6 +3102,7 @@ def label_corpus(  # pylint: disable=too-many-arguments
     run_id: Optional[str] = None,
     confirm_no_seed: bool = False,
     selected_val_accuracy: Optional[float] = None,
+    eval_data: Optional[str] = None,
     **options: Any,
 ) -> RoundResult:
     """Label the corpus with the shipped spec, certified on the frozen test split (Step 7).
@@ -2784,6 +3140,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
         run_id: Names the run; the same id re-attaches.
         confirm_no_seed: The cold-start opt-out: label with no accuracy promise.
         selected_val_accuracy: The val score that selected the spec, for the review flag.
+        eval_data: The gold to certify on, when it is not ``splits/test.jsonl`` (image
+            projects pass the gold file, which the job cross-fits).
         **options: :func:`prepare_round`'s other keyword arguments.
 
     Returns:
@@ -2795,7 +3153,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
 
     spec = spec or os.path.join(project_dir, "labeling_spec.md")
     test_path = os.path.join(project_dir, "splits", "test.jsonl")
-    eval_data = test_path if os.path.isfile(test_path) else None
+    if eval_data is None:
+        eval_data = test_path if os.path.isfile(test_path) else None
     if not os.path.isfile(os.path.join(project_dir, "splits", "dev.jsonl")):
         demos_per_class = 0  # no seed: nothing to draw demos from
     if target is not None and review_dataset_name is None:
@@ -2832,3 +3191,8 @@ def label_corpus(  # pylint: disable=too-many-arguments
             "Report it; do not swap specs on test."
         )
     return result
+
+
+prepare_round = backend._mark_experimental_options(  # pylint: disable=protected-access
+    prepare_round
+)

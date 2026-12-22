@@ -102,7 +102,28 @@ OPTION_SUMMARY_KEYS = {
     "ConfidenceRecalibration": "confidence_recalibration",
     "ConfidenceFloorBypass": "confidence_floor_bypass",
     "Optimizer": "optimizer",
+    "Reruns": "reruns",
+    "Subgroups": "subgroups",
+    "ReviewSplit": "review_split",  # Config.Routing.Split: the two review manifests' counts
+    # Written on every job by a labeling container that records model versions (absent from older ones):
+    # the model each reply named and what each requested inference profile resolves to.
+    "ModelVersions": "model_versions",
+    # labeling.ner with Config.Ner.Offsets: span placement counts and rows sent to review.
+    "NerSpans": "ner_spans",
 }
+# The labeling_summary.json fields an image job writes, each only when the request carries
+# the option behind it (ImageRun: an image run's gold rows, run record and KeptOnGold).
+IMAGE_SUMMARY_KEYS = (
+    "ImageRows",
+    "QualityGate",
+    "ImageEmbedding",
+    "ImageRetrieval",
+    "AgreementFloor",
+    "TrainedVote",
+    "ShiftCheck",
+    "ImageRun",
+    "Masks",
+)
 # The option flags; the run-log invocation records each only when it is given.
 OPTION_INVOCATION_KEYS = (
     "confidence_method",
@@ -113,6 +134,24 @@ OPTION_INVOCATION_KEYS = (
     "recalibration_fit",
     "optimizer",
     "confidence_floor_bypass",
+    "image_field",
+    "image_s3_prefix",
+    "match_iou",
+    "image_quality",
+    "image_demos_per_class",
+    "image_embedding_model",
+    "trained_vote",
+    "group_field",
+    "image_shift_check",
+    "masks",
+    "review_split",
+    "human_verify",
+    "review_contradicted_labels",
+    "split_template",
+    "source_agreement",
+    "ner",
+    "image_embedding",
+    "scoring",
 )
 _JOB_SUMMARY_KEYS = (
     "Status",
@@ -142,6 +181,7 @@ _JOB_SUMMARY_KEYS = (
     "FailureRows",
     *GRADER_SUMMARY_KEYS,
     *OPTION_SUMMARY_KEYS,
+    *IMAGE_SUMMARY_KEYS,
 )
 
 

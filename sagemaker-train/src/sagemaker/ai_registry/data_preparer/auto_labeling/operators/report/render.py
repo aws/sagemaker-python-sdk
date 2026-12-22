@@ -108,7 +108,7 @@ def _jl(p, required=False):
                     raise DataPreparerOperatorError(
                         f"{p}: malformed JSON on line {n} ({e}); corrupt file, "
                         "not an incomplete run"
-                    )
+                    ) from e
                 continue
     return rows
 
@@ -677,6 +677,10 @@ def _no_promise_reason(cal):
             "no_target": "no accuracy target was sent, so the job routed on the 0.85 bar",
             "no_eval_data": "no evaluation data, so the job routed on the 0.85 bar",
             "task_not_certifiable": "this task ships without an accuracy promise",
+            "rerun_budget_spent": (
+                "earlier runs on this evaluation data used the Scoring.Reruns budget: "
+                "the job certified nothing"
+            ),
         }.get(cal["StatusReason"], f"the job reports {cal['StatusReason']}")
     return None
 

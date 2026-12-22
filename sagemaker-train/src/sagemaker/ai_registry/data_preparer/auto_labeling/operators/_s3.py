@@ -72,10 +72,25 @@ def s3_client(region: Optional[str]):
     return boto3.client("s3", region_name=region)
 
 
-def upload_file(local, s3_uri: str, region: Optional[str]) -> None:
-    """Upload the local file at ``local`` to ``s3_uri`` byte for byte, without reading it."""
+def kms_args(kms_key_id: Optional[str]) -> Dict[str, str]:
+    """The S3 server-side-encryption arguments for a customer KMS key; ``{}`` without one."""
+    if not kms_key_id:
+        return {}
+    return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id}
+
+
+def upload_file(
+    local, s3_uri: str, region: Optional[str], kms_key_id: Optional[str] = None
+) -> None:
+    """Upload the local file at ``local`` to ``s3_uri`` byte for byte, without reading it.
+
+    With ``kms_key_id`` the object is written with SSE-KMS under that key.
+    """
     bucket, key = split_s3_uri(s3_uri)
-    s3_client(region).upload_file(str(local), bucket, key)
+    if kms_key_id:
+        s3_client(region).upload_file(str(local), bucket, key, ExtraArgs=kms_args(kms_key_id))
+    else:
+        s3_client(region).upload_file(str(local), bucket, key)
 
 
 def download_file(s3_uri: str, local, region: Optional[str]) -> None:
@@ -85,11 +100,11 @@ def download_file(s3_uri: str, local, region: Optional[str]) -> None:
     s3_client(region).download_file(bucket, key, str(local))
 
 
-def put_object(s3_uri: str, body, region: Optional[str]) -> None:
-    """Write ``body`` (text or bytes) as the object at ``s3_uri``."""
+def put_object(s3_uri: str, body, region: Optional[str], kms_key_id: Optional[str] = None) -> None:
+    """Write ``body`` (text or bytes) as the object at ``s3_uri``, SSE-KMS with ``kms_key_id`` if given."""
     bucket, key = split_s3_uri(s3_uri)
     data = body.encode("utf-8") if isinstance(body, str) else body
-    s3_client(region).put_object(Bucket=bucket, Key=key, Body=data)
+    s3_client(region).put_object(Bucket=bucket, Key=key, Body=data, **kms_args(kms_key_id))
 
 
 def resolve_object(s3_uri: str, region: Optional[str]) -> str:

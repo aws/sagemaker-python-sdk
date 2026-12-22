@@ -228,6 +228,67 @@ class TestSubmit:
         assert len(sess.describes) == 2
         assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
 
+    def test_empty_review_is_review_only_and_skips_the_dataset_wait(self, doc, stubbed):
+        # An empty Review (S.Review() with no field set) is a review-only job with every
+        # default, as the request builder reads it: the submit must not wait on a DataSet.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = {}
+        sess = _FakeSession()
+
+        def on_submit(rec):
+            sess.describe[rec["job_name"]] = {"JobStatus": "Completed", "JobArn": "a"}
+
+        rec = J.submit_labeling_job(doc, region="us-west-2", session=sess, on_submit=on_submit)
+        assert stubbed.waits == [False]
+        assert (rec["job_status"], rec["dataset_arn"]) == ("Completed", None)
+
+    def test_none_review_is_not_review_only_and_keeps_the_dataset_wait(self, doc, stubbed):
+        # A None Review is not sent (the typed config drops it), so the job labels rows and
+        # registers a DataSet: the submit keeps the SDK's wait, as for any labeling job.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = None
+        sess = _FakeSession()
+        rec = J.submit_labeling_job(
+            doc,
+            region="us-west-2",
+            session=sess,
+            on_submit=lambda r: sess.describe.__setitem__(
+                r["job_name"], {"JobStatus": "Completed", "DatasetArn": LABELED}
+            ),
+        )
+        assert stubbed.waits == [True]
+        cfg, _ = stubbed.calls[0]
+        assert "Review" not in cfg.dataset_options.to_dataset_options()["Config"]
+        assert rec["dataset_arn"] == LABELED
+
+    def test_empty_review_is_sent_as_an_empty_review(self, doc, stubbed):
+        # The empty Review reaches CreateJob as {}, which the service reads as review-only.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["Review"] = {}
+        sess = _FakeSession()
+        J.submit_labeling_job(
+            doc,
+            region="us-west-2",
+            session=sess,
+            on_submit=lambda r: sess.describe.__setitem__(
+                r["job_name"], {"JobStatus": "Completed"}
+            ),
+        )
+        cfg, _ = stubbed.calls[0]
+        assert cfg.dataset_options.to_dataset_options()["Config"]["Review"] == {}
+
+    def test_a_document_the_typed_config_refuses_uploads_and_records_nothing(self, doc, stubbed):
+        # The typed-config check runs before the uploads and the run record, so a refused
+        # document leaves no S3 objects and no run-log entry behind.
+        doc["GenerationConfig"]["DatasetOptions"]["Config"]["NotAKey"] = 1
+        calls = []
+        with pytest.raises(R.LabelingRequestError, match="NotAKey"):
+            J.submit_labeling_job(
+                doc,
+                region="us-west-2",
+                session=_FakeSession(),
+                before_submit=lambda: calls.append("upload"),
+                on_submit=lambda rec: calls.append("record"),
+            )
+        assert calls == [] and stubbed.calls == []
+
     def test_labeling_job_keeps_the_sdk_wait(self, doc, stubbed):
         sess = _FakeSession()
         J.submit_labeling_job(
@@ -395,6 +456,46 @@ class TestSubmit:
         for prior in ({"j": {"JobStatus": "Failed", "FailureReason": "boom"}}, {}):
             stubbed.calls = []
             sess = _FakeSession(dict(prior))
+            rec = J.submit_labeling_job(
+                doc,
+                region="us-west-2",
+                session=sess,
+                resume_job={"job_name": "j"},
+                on_submit=lambda r, s=sess: s.describe.__setitem__(
+                    r["job_name"], {"JobStatus": "Completed", "JobArn": "n"}
+                ),
+            )
+            assert len(stubbed.calls) == 1 and not rec["reattached"] and rec["job_name"] != "j"
+
+    def test_reattach_reports_a_job_that_failed_on_its_input_instead_of_resubmitting(
+        self, doc, stubbed
+    ):
+        # The service writes "ClientError: " on a failure it does not retry (the request or its input):
+        # the same request would fail the same way, so the earlier job is reported, not billed again.
+        reason = "ClientError: The job failed due to invalid input or configuration."
+        sess = _FakeSession(
+            {"j": {"JobStatus": "Failed", "JobArn": "arn:j", "FailureReason": reason}}
+        )
+        rec = J.submit_labeling_job(
+            doc, region="us-west-2", session=sess, resume_job={"job_name": "j"}
+        )
+        assert stubbed.calls == []
+        assert (rec["job_name"], rec["job_status"], rec["failure_reason"], rec["reattached"]) == (
+            "j",
+            "Failed",
+            reason,
+            True,
+        )
+        # A failure the service may retry, and a stopped job, are still submitted again.
+        for prior in (
+            {
+                "JobStatus": "Failed",
+                "FailureReason": "InternalServerError: A transient error occurred.",
+            },
+            {"JobStatus": "Stopped"},
+        ):
+            stubbed.calls = []
+            sess = _FakeSession({"j": dict(prior, JobArn="arn:j")})
             rec = J.submit_labeling_job(
                 doc,
                 region="us-west-2",

@@ -626,3 +626,153 @@ def review_result(  # pylint: disable=too-many-arguments
 def output_files(scope) -> List[str]:
     """The job's ``review/`` files for a scope."""
     return list(OUTPUT_FILES[scope])
+
+
+# --- chained batches with human verification (Config.Routing.HumanVerify + Split) ---------------------------------
+SPLIT_FILES = ("conflict.manifest.jsonl", "confirm.manifest.jsonl", "not_in_manifest.jsonl")
+
+
+def read_review_split(folder) -> tuple:
+    """``(conflict lines, confirm lines, rows not written)`` from a job's ``labeling/review_split/`` folder."""
+    out = []
+    for name in SPLIT_FILES:
+        with open(f"{folder}/{name}", encoding="utf-8") as fh:
+            out.append([json.loads(line) for line in fh if line.strip()])
+    return tuple(out)
+
+
+def check_all_for_people(summary, conflict, confirm, not_written, queue_ids) -> None:
+    """Refuse a batch where any queue row was accepted or reached no manifest.
+
+    ``summary`` is the job's summary.json. Every id in ``queue_ids`` must be on exactly one of the two
+    manifests or be listed, with its reason, as not written; no line may read ``accepted``.
+    """
+    if (summary.get("ReviewSplit") or {}).get("HumanVerify") is not True or summary.get(
+        "RowsAccepted"
+    ) != 0:
+        raise DataPreparerOperatorError(
+            "The batch was not run in human-verify mode: it must report "
+            "ReviewSplit.HumanVerify true and 0 rows accepted."
+        )
+    lines = conflict + confirm
+    ids = [str(x["auto-label-review"]["id"]) for x in lines]
+    if len(ids) != len(set(ids)) or any(x["auto-label-review"].get("accepted") for x in lines):
+        raise DataPreparerOperatorError("A row is on both manifests twice or is marked accepted.")
+    left_out = {str(x["id"]) for x in not_written}
+    missing = {str(i) for i in queue_ids} - set(ids) - left_out
+    if missing:
+        raise DataPreparerOperatorError(
+            f"{len(missing)} queue rows are on no manifest and not listed as left out."
+        )
+
+
+def quality_sample(confirm, fraction, seed) -> List[Dict[str, Any]]:
+    """A fixed random share of the confirm lines, for a second person to check.
+
+    At least one line when any exist. Ordered by sha256 of ``seed:id``, so the same inputs give the same
+    sample.
+    """
+    if not 0 < fraction <= 1:
+        raise DataPreparerOperatorError(f"fraction must be in (0, 1], got {fraction!r}")
+    keyed = sorted(
+        confirm, key=lambda x: _digest.sha256_hex(f"{seed}:{x['auto-label-review']['id']}")
+    )
+    return keyed[: max(1, round(len(keyed) * fraction))] if keyed else []
+
+
+def next_batch_gold(gold_rows, lines, verified, label_field, text_field) -> tuple:
+    """The gold rows for the next batch and the count of rows still unverified.
+
+    The next gold is the old gold plus each verified row. ``verified`` maps a row id to the label a person
+    confirmed or set. An id not on ``lines`` is refused; a line with no verified answer adds nothing.
+    """
+    by_id = {str(x["auto-label-review"]["id"]): x for x in lines}
+    unknown = set(map(str, verified)) - set(by_id)
+    if unknown:
+        raise DataPreparerOperatorError(f"{len(unknown)} verified ids are not on the manifests.")
+    have = {str(g["id"]) for g in gold_rows}
+    new = [
+        {"id": i, text_field: by_id[i]["source"], label_field: lab}
+        for i, lab in sorted(map(lambda kv: (str(kv[0]), kv[1]), verified.items()))
+        if i not in have
+    ]
+    return list(gold_rows) + new, len(by_id) - len(verified)
+
+
+class GoldChain:
+    """The gold of a chain of batches.
+
+    Each batch's next gold is the gold that batch used plus its verified rows. Holding the current gold here
+    keeps a caller from building batch k+1's gold from the first batch's gold (which would drop every batch
+    verified in between). ``advance`` returns the count of rows still unverified; ``sizes`` lists the gold size
+    the first batch and after each batch.
+
+    ``label_field`` and ``text_field`` name the columns of the appended gold rows. They must be the job's own
+    ``label_field`` and the input column the spec labels from (for an image job, the image field); the defaults
+    ``label`` and ``text`` suit only a job that uses those names, and a mismatch is not detected here.
+    """
+
+    def __init__(self, gold_rows, label_field="label", text_field="text"):
+        self.rows = list(gold_rows)
+        self.label_field, self.text_field = label_field, text_field
+        self.sizes = [len(self.rows)]
+
+    def advance(self, lines, verified) -> int:
+        """Add this batch's verified rows to the gold; return the count of rows still unverified."""
+        self.rows, unverified = next_batch_gold(
+            self.rows, lines, verified, self.label_field, self.text_field
+        )
+        self.sizes.append(len(self.rows))
+        return unverified
+
+    def save(self, path) -> None:
+        """Write the current gold rows to *path* as JSON Lines."""
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in self.rows)
+
+    @classmethod
+    def load(cls, path, label_field="label", text_field="text"):
+        """Read a chain's gold rows from a JSON Lines file written by :meth:`save`."""
+        with open(path, encoding="utf-8") as fh:
+            return cls([json.loads(line) for line in fh if line.strip()], label_field, text_field)
+
+
+def correction_demos(
+    lines, verified, per_class, fallback_rows, label_field, text_field, seed
+) -> List[Dict[str, Any]]:
+    """Few-shot demos for the next batch, corrected rows first.
+
+    Per verified class, the rows a person corrected come first, then ``fallback_rows``.
+
+    A correction is a line whose verified label differs from the suggestion. Within each group rows are
+    ordered by sha256 of ``seed:id``, so the same inputs give the same demos. Each class gets at most
+    ``per_class`` rows, classes in sorted order (the order :func:`..seed.demos.fixed_demos` reads).
+    """
+    if per_class < 1:
+        raise DataPreparerOperatorError(f"per_class must be at least 1, got {per_class!r}")
+    by_id = {str(x["auto-label-review"]["id"]): x for x in lines}
+    unknown = set(map(str, verified)) - set(by_id)
+    if unknown:
+        raise DataPreparerOperatorError(f"{len(unknown)} verified ids are not on the manifests.")
+
+    def key(r):
+        return _digest.sha256_hex(f"{seed}:{r['id']}")
+
+    fixed = [
+        {"id": i, text_field: by_id[i]["source"], label_field: lab}
+        for i, lab in map(lambda kv: (str(kv[0]), kv[1]), verified.items())
+        if lab != by_id[i]["auto-label-review"].get("suggested")
+    ]
+    out = []
+    for lab in sorted(
+        {r[label_field] for r in fixed}
+        | {r[label_field] for r in fallback_rows if r.get(label_field) is not None}
+    ):
+        picks = sorted((r for r in fixed if r[label_field] == lab), key=key)
+        picks += [
+            r
+            for r in fallback_rows
+            if r.get(label_field) == lab and str(r["id"]) not in {str(p["id"]) for p in picks}
+        ]
+        out.extend(picks[:per_class])
+    return out
