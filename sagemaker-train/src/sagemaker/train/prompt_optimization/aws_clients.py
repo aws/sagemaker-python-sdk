@@ -49,8 +49,9 @@ def boto_session(source: Any) -> Any:
 
 
 def client(source: Any, service: str, region: Optional[str] = None, **kwargs):
-    """A boto3 client for ``service``: from the caller's boto session when ``source``
-    has one, else from the default session (``boto3.client``).
+    """A boto3 client for ``service``, from the caller's boto session when ``source`` has one.
+
+    Otherwise it comes from the default session (``boto3.client``).
 
     ``region`` None keeps the session's own region. ``endpoint_url=None`` is dropped,
     so the client keeps its default (and ``AWS_ENDPOINT_URL_<SERVICE>``).
@@ -72,8 +73,10 @@ def client(source: Any, service: str, region: Optional[str] = None, **kwargs):
 
 
 def session_plane(sagemaker_session: Any) -> Optional[str]:
-    """The SageMaker plane of ``sagemaker_session``: its client's endpoint URL when
-    custom (not the region's public endpoint), else None."""
+    """The SageMaker plane of ``sagemaker_session``.
+
+    That is its client's endpoint URL when custom (not the region's public endpoint), else None.
+    """
     sm = getattr(sagemaker_session, "sagemaker_client", None)
     meta = getattr(sm, "meta", None)
     url = getattr(meta, "endpoint_url", None)
@@ -89,6 +92,9 @@ def session_plane(sagemaker_session: Any) -> Optional[str]:
 
 
 def run_plane(sagemaker_session: Any = None) -> Optional[str]:
-    """The run's SageMaker plane (D10): ``AWS_ENDPOINT_URL_SAGEMAKER`` when set, else
-    the session's custom endpoint URL, else None (the regional default)."""
+    """The run's SageMaker plane (D10).
+
+    ``AWS_ENDPOINT_URL_SAGEMAKER`` when set, else the session's custom endpoint URL, else None (the
+    regional default).
+    """
     return os.environ.get(PLANE_ENV) or session_plane(sagemaker_session)

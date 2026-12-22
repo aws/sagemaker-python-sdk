@@ -716,8 +716,7 @@ class Evaluator(AIRHubEntity):
 
     @classmethod
     def _delete_created_lambda(cls, function_arn: str) -> None:
-        """Delete a Lambda function this module created, after its evaluator failed to
-        import.
+        """Delete a Lambda function this module created, after its evaluator failed to import.
 
         Best effort: a failed delete is logged with the function's ARN, so the caller
         still sees the import's own error rather than the cleanup's.

@@ -46,6 +46,7 @@ class TargetRef:
     capabilities: Dict[str, Any] = field(default_factory=dict)  # system-role, tool-calls, ...
 
     def to_dict(self) -> Dict[str, Any]:
+        """The target as a plain dict (``source`` as its string value)."""
         return {
             "identifier": self.identifier,
             "endpoint_name": self.endpoint_name,
