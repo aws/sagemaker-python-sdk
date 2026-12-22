@@ -17,10 +17,6 @@ from sagemaker.train.rft import (
 )
 from sagemaker.train.rft import proxy as proxy_module
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore::sagemaker.core.experimental.SageMakerExperimentalWarning"
-)
-
 METADATA = {"jobArn": "test-job", "rolloutId": "test-rollout"}
 SSE_CHUNKS = [b'data: {"delta": "Hel"}\n\n', b'data: {"delta": "lo"}\n\n', b"data: [DONE]\n\n"]
 

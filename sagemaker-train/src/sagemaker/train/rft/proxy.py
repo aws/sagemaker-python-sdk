@@ -18,7 +18,6 @@ from typing import Any
 
 import requests
 
-from sagemaker.core.experimental import experimental
 from sagemaker.core.token_generator import generate_token
 from sagemaker.train.rft.context import _inference_proxy, get_inference_params, get_rollout_context
 from sagemaker.train.rft.feedback import _runtime_endpoint, _runtime_region
@@ -52,7 +51,6 @@ _OUTSIDE_ROLLOUT = (
 )
 
 
-@experimental(since="3.34.0")
 def get_inference_proxy() -> _InferenceProxy:
     """Return the current rollout's inference proxy, starting it on the first call.
 

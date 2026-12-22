@@ -1,6 +1,6 @@
 """SageMaker RFT SDK - Integration library for multi-turn RL training platform.
 
-Strands + AgentCore with the inference proxy (experimental)::
+Strands + AgentCore with the inference proxy::
 
     from sagemaker.train.rft import get_inference_proxy, sagemaker_rft_handler
 
