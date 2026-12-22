@@ -696,6 +696,26 @@ model_trainer = ModelTrainer(
 * Optimize configurations using structured objects
 * Explore new V3-specific features
 
+## Experimental auto-labeling job-result facade
+
+Use the experimental public facade when an auto-labeling request must survive process
+boundaries or when a caller needs typed result read-back. Import
+``submit_labeling`` and ``LabelingJob`` from ``sagemaker.ai_registry`` (or the
+``data_preparer.auto_labeling`` package). Persist ``job.record`` and later restore it
+with ``LabelingJob.from_record(record, region=...)``. A handle can be submitted with
+``wait=False`` and polled with ``wait()`` or ``status()``. ``result(dest_dir)`` always
+refreshes the job and is available only after the current job reports ``Completed``.
+
+Pass ``artifact_names=None`` to download every indexed artifact. Pass an explicit
+sequence to download only those artifacts; ``artifact_names=()`` downloads none and
+returns service references. ``LabelingUsage`` reports service token counts, not billed
+cost. Its counts cover only the final container attempt, so restarted jobs can have a
+higher total usage than reported.
+
+The facade is marked experimental in its first release and may change based on user
+feedback. Existing project-level auto-labeling operators remain available for existing
+callers.
+
 ## Common Migration Patterns
 
 ### 1. Simple Training Job
