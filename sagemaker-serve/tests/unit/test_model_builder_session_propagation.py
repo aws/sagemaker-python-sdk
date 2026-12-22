@@ -12,8 +12,10 @@ from unittest.mock import MagicMock, Mock, patch
 
 import boto3
 
+from sagemaker.core.local.local_session import LocalSession, LocalSagemakerClient
 from sagemaker.core.resources import Base, Model
 from sagemaker.core.workflow.pipeline_context import PipelineSession
+from sagemaker.serve.mode.function_pointers import Mode
 from sagemaker.serve.model_builder import ModelBuilder
 from sagemaker.serve.utils.types import ModelServer
 
@@ -142,6 +144,59 @@ class TestCreateSageMakerModelReloadSession(unittest.TestCase):
 
         self.assertIsNone(result)
         mock_model_get.assert_not_called()
+
+
+class TestLocalSessionPropagation(unittest.TestCase):
+    """Local model and endpoint operations should not switch to the default profile."""
+
+    def test_create_model_reuses_supplied_local_session(self):
+        session = LocalSession(boto_session=CONFIGURED_BOTO_SESSION)
+        builder = _make_builder(session)
+        builder.mode = Mode.LOCAL_CONTAINER
+        builder._optimizing = False
+        container = {"Image": IMAGE_URI, "Environment": {}, "ModelDataUrl": None}
+
+        with (
+            patch.object(builder, "_prepare_container_def", return_value=container),
+            patch.object(session.sagemaker_client, "create_model") as create,
+            patch.object(LocalSession, "__init__", side_effect=AssertionError("new session")),
+        ):
+            builder._create_model()
+
+        create.assert_called_once_with(
+            ModelName=MODEL_NAME, PrimaryContainer=container, ExecutionRoleArn=ROLE_ARN
+        )
+
+    def test_deploy_reuses_supplied_local_session(self):
+        session = LocalSession(boto_session=CONFIGURED_BOTO_SESSION)
+        builder = _make_builder(session)
+        builder.mode = Mode.LOCAL_CONTAINER
+
+        with (
+            patch.object(session.sagemaker_client, "describe_endpoint") as describe,
+            patch("sagemaker.serve.model_builder.LocalEndpoint.get") as get,
+            patch.object(LocalSession, "__init__", side_effect=AssertionError("new session")),
+        ):
+            builder._deploy_local_endpoint(endpoint_name="test-endpoint")
+
+        describe.assert_called_once_with(EndpointName="test-endpoint")
+        get.assert_called_once_with(endpoint_name="test-endpoint", local_session=session)
+
+    def test_regular_session_supplies_boto_session_for_local_operations(self):
+        session = _configured_session()
+        builder = _make_builder(session)
+        builder.mode = Mode.LOCAL_CONTAINER
+
+        with (
+            patch.object(LocalSagemakerClient, "describe_endpoint"),
+            patch("sagemaker.serve.model_builder.LocalEndpoint.get") as get,
+        ):
+            builder._deploy_local_endpoint(endpoint_name="test-endpoint")
+
+        local_session = get.call_args.kwargs["local_session"]
+        self.assertIsInstance(local_session, LocalSession)
+        self.assertIs(local_session.boto_session, CONFIGURED_BOTO_SESSION)
+        self.assertIs(builder.sagemaker_session, session)
 
 
 class TestModelLookupSession(unittest.TestCase):
