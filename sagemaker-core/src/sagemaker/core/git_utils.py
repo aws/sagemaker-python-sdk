@@ -19,9 +19,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import warnings
-import urllib.parse
 import re
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 
 def _sanitize_git_url(repo_url):
@@ -426,7 +425,7 @@ def _insert_username_and_password_to_repo_url(url, username, password):
     Returns:
         str: the component needed for the git clone command.
     """
-    password = urllib.parse.quote_plus(password)
+    password = quote_plus(password)
     # urllib parses ' ' as '+', but what we need is '%20' here
     password = password.replace("+", "%20")
     index = len("https://")
