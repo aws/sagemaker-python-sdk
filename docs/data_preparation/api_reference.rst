@@ -75,6 +75,46 @@ Check a SyntheticDataGeneration spec's structure before upload. Also a command l
 .. automodule:: sagemaker.ai_registry.data_preparer.sdg.formats
    :members: SUPPORTED_OUTPUT_FORMATS
 
+SDG spec builder
+----------------
+
+Build a SyntheticDataGeneration spec from typed sections instead of writing markdown:
+the rules of ``check_spec`` run when the spec is built (errors raise
+``pydantic.ValidationError``; warnings are kept in ``spec.warnings``), and ``render()``
+writes markdown that ``check_spec`` passes. ``SdgSpec`` is the field-driven layout,
+``TabularSdgSpec`` the tabular one; ``from_markdown()`` loads an existing spec. Import
+each class from ``sagemaker.ai_registry.data_preparer.sdg``.
+
+.. code-block:: python
+
+    from sagemaker.ai_registry.data_preparer.sdg import (
+        DataField, DataGeneration, DataVerification, OutputSchema, SdgSpec,
+    )
+
+    spec = SdgSpec(
+        title="Support Answers",
+        use_case_context="Train a model to answer customer support questions.",
+        quality_standards=["Accuracy: answers are correct."],
+        output_schema=OutputSchema(
+            output_format="HF_Prompt_Completion",
+            record_structure={"prompt": "{question}", "completion": "{answer}"},
+        ),
+        data_generation=DataGeneration(llm_generated=[
+            DataField(name="question", description="Write a customer question."),
+            DataField(name="answer", description="Answer the question."),
+        ]),
+        data_verification=DataVerification(
+            verification_mode="deterministic",
+            structural_checks=["prompt and completion are non-empty strings"],
+        ),
+    )
+    spec.warnings            # warning-level findings; errors raised at build time
+    spec.save("spec.md")     # the markdown to upload as DatasetSpecification.SpecS3Uri
+
+.. automodule:: sagemaker.ai_registry.data_preparer.sdg.spec_model
+   :members: SdgSpec, TabularSdgSpec, OutputSchema, DataGeneration, DataField,
+      CategoricalField, DataVerification, InputData, InputFile
+
 Exceptions
 ----------
 

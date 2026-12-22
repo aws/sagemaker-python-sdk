@@ -79,10 +79,10 @@ _OPERATORS = f"{_DATA_PREPARER}.auto_labeling.operators"
 # One folder per primitive, layer second: a primitive owns its shapes and its operators.
 PRIMITIVES = ["auto_labeling", "code_lint", "sdg"]
 
-# Every module of the SDG-side packages (job-code lint, spec check), by package.
+# Every module of the SDG-side packages (job-code lint, spec check, spec builder), by package.
 SDG_SIDE_MODULES = {
     "code_lint": ["__main__", "_rules", "lint"],
-    "sdg": ["formats", "spec", "spec_check"],
+    "sdg": ["formats", "spec", "spec_check", "spec_model"],
 }
 
 # The operator subsystems of the labeling primitive, by the question each answers.
@@ -237,8 +237,33 @@ class TestLayoutRules:
     def test_the_sdg_side_packages_are_not_re_exported_at_the_top(self):
         """Their import path is the package itself until the import policy is decided."""
         top = importlib.import_module(_DATA_PREPARER)
-        for name in ("lint_job_code", "module_lists", "check_spec", "SUPPORTED_OUTPUT_FORMATS"):
+        for name in (
+            "lint_job_code",
+            "module_lists",
+            "check_spec",
+            "SUPPORTED_OUTPUT_FORMATS",
+            "SdgSpec",
+            "TabularSdgSpec",
+        ):
             assert name not in top.__all__ and not hasattr(top, name)
+
+    def test_the_sdg_spec_builders_are_importable_but_not_in_all(self):
+        """Like every non-exception class here, they are imported by name, not by ``*``."""
+        sdg = importlib.import_module(f"{_DATA_PREPARER}.sdg")
+        for name in (
+            "SdgSpec",
+            "TabularSdgSpec",
+            "OutputSchema",
+            "DataGeneration",
+            "DataField",
+            "CategoricalField",
+            "DataVerification",
+            "InputData",
+            "InputFile",
+        ):
+            obj = getattr(sdg, name)
+            assert obj.__module__ == f"{_DATA_PREPARER}.sdg.spec_model"
+            assert name not in sdg.__all__
 
     def test_no_common_folder(self):
         """Shared code is a private root module, promoted when a second primitive imports it."""
