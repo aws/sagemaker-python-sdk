@@ -87,6 +87,7 @@ OPERATOR_MODULES = [
     "_bedrock",
     "_digest",
     "_fields",
+    "_profiles",
     "_rowrule",
     "_rows",
     "_run_log",
