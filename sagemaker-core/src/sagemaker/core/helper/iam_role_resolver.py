@@ -21,11 +21,21 @@ import time
 from typing import List, Optional, Set, Tuple, Union
 from urllib.parse import unquote
 
+from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.exceptions import ConnectionError as BotoConnectionError
+from botocore.exceptions import HTTPClientError
 
 from sagemaker.core.helper.iam_policies import IAM_POLICY_CONFIG
 
 logger = logging.getLogger(__name__)
+
+# Role validation is a best-effort pre-flight check, so don't wait the default 60s
+# per attempt when IAM has no network route (e.g. a VpcOnly Studio domain).
+_IAM_CLIENT_CONFIG = Config(connect_timeout=5)
+
+# Network-level failures to reach IAM: no route, DNS failure, timeout, closed connection.
+_IAM_UNREACHABLE_ERRORS = (BotoConnectionError, HTTPClientError)
 
 ROLE_TYPES = (
     "training",
@@ -655,6 +665,8 @@ def resolve_and_validate_role(
         * permissions cannot be verified (caller lacks iam:SimulatePrincipalPolicy,
           or conditional SCPs/permissions boundaries prevent evaluation) → return
           the ARN with a WARNING.
+        * IAM cannot be reached (no network route, connection error or timeout)
+          → return the ARN with a WARNING.
 
     Args:
         provided_role: User-supplied role name or ARN. If set, used directly.
@@ -676,7 +688,7 @@ def resolve_and_validate_role(
 
     provided_role = provided_role or role_arn
     boto_session = _get_boto_session(sagemaker_session)
-    iam_client = boto_session.client("iam")
+    iam_client = boto_session.client("iam", config=_IAM_CLIENT_CONFIG)
 
     if provided_role:
         role_arn = _resolve_explicit_role(provided_role, sagemaker_session)
@@ -707,19 +719,32 @@ def resolve_and_validate_role(
         logger.info("Skipping IAM role validation for '%s' (%s).", role_arn, role_type)
         return role_arn
 
-    # Permission check (definitive denial blocks; unverifiable warns).
-    verdict, denied = _evaluate_permissions(iam_client, role_arn, role_type)
-    if verdict is False:
-        raise RoleValidationError(
-            _build_validation_error_message(role_arn, role_type, missing_actions=denied)
-        )
+    try:
+        # Permission check (definitive denial blocks; unverifiable warns).
+        verdict, denied = _evaluate_permissions(iam_client, role_arn, role_type)
+        if verdict is False:
+            raise RoleValidationError(
+                _build_validation_error_message(role_arn, role_type, missing_actions=denied)
+            )
 
-    # Trust check (only a definitive "not trusted" blocks).
-    trusts_service = _role_trusts_service(iam_client, role_arn, role_type)
-    if trusts_service is False:
-        raise RoleValidationError(
-            _build_validation_error_message(role_arn, role_type, trust_failed=True)
+        # Trust check (only a definitive "not trusted" blocks).
+        trusts_service = _role_trusts_service(iam_client, role_arn, role_type)
+        if trusts_service is False:
+            raise RoleValidationError(
+                _build_validation_error_message(role_arn, role_type, trust_failed=True)
+            )
+    except _IAM_UNREACHABLE_ERRORS as e:
+        # IAM can't be reached, so nothing can be verified. Treat it like the
+        # other unverifiable cases instead of failing the caller's operation.
+        logger.warning(
+            "Could not reach IAM to validate role '%s' (%s). Proceeding without "
+            "client-side validation; the service still checks the role when the "
+            "request is made. If this network has no route to IAM, set "
+            "SAGEMAKER_VALIDATE_ROLE=false to skip this check.",
+            role_arn,
+            type(e).__name__,
         )
+        return role_arn
 
     if verdict is None:
         logger.warning(
