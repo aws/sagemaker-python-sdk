@@ -26,9 +26,7 @@ import logging
 import uuid
 from typing import Union, Optional, Dict, List
 import attr
-
-from six import string_types
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 from botocore.exceptions import ClientError
 
 from sagemaker.core import image_uris, s3
@@ -1344,11 +1342,11 @@ class ModelMonitor(object):
                 baselining job. If none were found, returns None.
 
         """
-        if statistics is not None and isinstance(statistics, string_types):
+        if statistics is not None and isinstance(statistics, str):
             statistics = Statistics.from_s3_uri(
                 statistics_file_s3_uri=statistics, sagemaker_session=sagemaker_session
             )
-        if constraints is not None and isinstance(constraints, string_types):
+        if constraints is not None and isinstance(constraints, str):
             constraints = Constraints.from_s3_uri(
                 constraints_file_s3_uri=constraints, sagemaker_session=sagemaker_session
             )
@@ -1367,7 +1365,7 @@ class ModelMonitor(object):
 
         """
         # If the input is a string, turn it into an EndpointInput object.
-        if isinstance(endpoint_input, string_types):
+        if isinstance(endpoint_input, str):
             endpoint_input = EndpointInput(
                 endpoint_name=endpoint_input,
                 destination=str(
@@ -1461,7 +1459,7 @@ class ModelMonitor(object):
 
         """
         # If the output is a string, turn it into a ProcessingOutput object.
-        if isinstance(output, string_types):
+        if isinstance(output, str):
             s3_uri = s3.s3_path_join(
                 "s3://",
                 self.sagemaker_session.default_bucket(),

@@ -19,8 +19,6 @@ from collections import defaultdict, OrderedDict
 import datetime
 import logging
 
-from six import with_metaclass
-
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.common_utils import DeferredError
 from sagemaker.core.lineage import artifact
@@ -37,7 +35,7 @@ except ImportError as e:
 METRICS_PERIOD_DEFAULT = 60  # seconds
 
 
-class AnalyticsMetricsBase(with_metaclass(ABCMeta, object)):
+class AnalyticsMetricsBase(metaclass=ABCMeta):
     """Base class for tuning job or training job analytics classes.
 
     Understands common functionality like persistence and caching.

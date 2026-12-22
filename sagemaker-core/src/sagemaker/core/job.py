@@ -15,7 +15,6 @@
 from __future__ import absolute_import
 
 from abc import abstractmethod
-from six import string_types
 
 from sagemaker.core.inputs import FileSystemInput, TrainingInput
 from sagemaker.core.workflow import is_pipeline_variable
@@ -161,7 +160,7 @@ class _Job(object):
             return None
 
         input_dict = {}
-        if isinstance(inputs, string_types):
+        if isinstance(inputs, str):
             input_dict["training"] = _Job._format_string_uri_input(inputs, validate_uri)
         elif isinstance(inputs, TrainingInput):
             input_dict["training"] = inputs
@@ -279,20 +278,20 @@ class _Job(object):
     @staticmethod
     def _format_model_uri_input(model_uri, validate_uri=True):
         """Placeholder docstring"""
-        if isinstance(model_uri, string_types) and validate_uri and model_uri.startswith("s3://"):
+        if isinstance(model_uri, str) and validate_uri and model_uri.startswith("s3://"):
             return TrainingInput(
                 model_uri,
                 input_mode="File",
                 distribution="FullyReplicated",
                 content_type="application/x-sagemaker-model",
             )
-        if isinstance(model_uri, string_types) and validate_uri and model_uri.startswith("file://"):
+        if isinstance(model_uri, str) and validate_uri and model_uri.startswith("file://"):
             return _get_file_input_class()(model_uri)
-        if isinstance(model_uri, string_types) and validate_uri:
+        if isinstance(model_uri, str) and validate_uri:
             raise ValueError(
                 'Model URI must be a valid S3 or FILE URI: must start with "s3://" or ' '"file://'
             )
-        if isinstance(model_uri, string_types):
+        if isinstance(model_uri, str):
             return TrainingInput(
                 model_uri,
                 input_mode="File",

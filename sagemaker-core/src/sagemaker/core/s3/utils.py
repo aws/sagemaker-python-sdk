@@ -23,7 +23,7 @@ import logging
 from functools import reduce
 from typing import Optional
 
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 logger = logging.getLogger("sagemaker")
 

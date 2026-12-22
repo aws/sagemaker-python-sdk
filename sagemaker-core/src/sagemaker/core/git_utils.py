@@ -19,8 +19,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import warnings
-import six
-from six.moves import urllib
+import urllib.parse
 import re
 from urllib.parse import urlparse
 
@@ -203,7 +202,7 @@ def _validate_git_config(git_config):
         if key == "2FA_enabled":
             if not isinstance(git_config["2FA_enabled"], bool):
                 raise ValueError("Please enter a bool type for 2FA_enabled'.")
-        elif not isinstance(git_config[key], six.string_types):
+        elif not isinstance(git_config[key], str):
             raise ValueError("'{}' must be a string.".format(key))
 
 
