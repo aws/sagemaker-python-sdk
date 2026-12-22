@@ -43,6 +43,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import replace
 from typing import Any, Dict, Optional, Tuple
 
 from sagemaker.core.jumpstart.hub.utils import (
@@ -51,6 +52,10 @@ from sagemaker.core.jumpstart.hub.utils import (
 
 from sagemaker.ai_registry.air_hub import AIRHub
 from sagemaker.ai_registry.data_preparer.exceptions import DataPreparerOperatorError
+from sagemaker.ai_registry.data_preparer.auto_labeling.api import (
+    HubRegistrationPrecheck,
+    HubRegistrationResult,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _digest
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators import _s3
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.client import _NOT_FOUND_CODES
@@ -558,20 +563,59 @@ def _validate_hub_name(name):
         )
 
 
-def _warn_if_untrusted_caller(region):
-    """Log a note when the caller is the Admin role: its validation manifest will show an error."""
+_EXPECTED_EXECUTION_ROLE = "AmazonSageMakerBedrockExecutionRole"
+
+
+def _assess_hub_registration_caller(region):
+    """Return an advisory role assessment without turning it into authorization.
+
+    Hub validation is service-owned, so the SDK only classifies the one execution
+    role documented by the service and the known Admin-role warning. All other
+    caller shapes, including an unavailable STS identity, deliberately remain
+    ``unknown``.
+    """
     try:
         arn = _sts_caller_arn(region)
-    except Exception:  # noqa: BLE001 - advisory only
-        return
-    if ":assumed-role/Admin/" in arn or ":role/Admin" in arn:
+    except Exception as e:  # noqa: BLE001 - caller identity is advisory only
+        return HubRegistrationPrecheck(
+            caller_arn=None,
+            role_assessment="unknown",
+            lineage_checked=False,
+            append_permitted=False,
+            diagnostics=(f"Caller ARN unavailable: {type(e).__name__}: {e}",),
+        )
+
+    if f":assumed-role/{_EXPECTED_EXECUTION_ROLE}/" in arn or arn.endswith(
+        f":role/{_EXPECTED_EXECUTION_ROLE}"
+    ):
+        assessment = "expected_execution_role"
+        diagnostics = ()
+    elif ":assumed-role/Admin/" in arn or arn.endswith(":role/Admin"):
+        assessment = "admin_likely_untrusted"
+        diagnostics = ("Caller role is Admin; Hub validation may report an error for this role.",)
+    else:
+        assessment = "unknown"
+        diagnostics = ("Caller role does not match a known Hub validation role.",)
+    return HubRegistrationPrecheck(
+        caller_arn=arn,
+        role_assessment=assessment,
+        lineage_checked=False,
+        append_permitted=False,
+        diagnostics=diagnostics,
+    )
+
+
+def _warn_if_untrusted_caller(precheck):
+    """Log the existing Admin-role advisory from an already-assessed caller."""
+    if precheck.role_assessment == "admin_likely_untrusted":
         _log.warning(
             "NOTE: registering as the Admin role. The service runs an automatic "
             "data-quality validation job under your role after import; Admin "
             "does not trust that service, so the content's ValidationManifest "
             "will show JobStatus ERROR (harmless, but noisy). For a clean "
             "manifest, run register with credentials for "
-            "AmazonSageMakerBedrockExecutionRole."
+            "%s.",
+            _EXPECTED_EXECUTION_ROLE,
         )
 
 
@@ -589,7 +633,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     run_id=None,
     extra_doc=None,
     allow_append=False,
-):
+) -> HubRegistrationResult:
     """Upload labeled rows to a per-run S3 prefix and import them as ``<name>-labeled``.
 
     The order is the safety rail. First the lineage guard and the consent check, with
@@ -630,8 +674,11 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
 
     Returns:
         ``{"labels_s3_uri", "report_s3_uri", "report_json_s3_uri", "report_html_s3_uri",
-        "run_id", "hub_registered"}`` plus, when registered, ``hub_name``, ``content_name``
-        and ``dataset_arn``; otherwise ``hub_error``.
+        "run_id", "hub_registered", "hub_precheck", "registration_state", "validation_state"}``
+        plus, when registered, ``hub_name``, ``content_name`` and ``dataset_arn``; otherwise
+        ``hub_error``. ``registration_state == "registered"`` only records that Hub import
+        returned an ARN. It never asserts terminal validation: a successful import reports
+        ``validation_state == "pending"`` and unavailable information is ``"unknown"``.
 
     Raises:
         DataPreparerOperatorError: An invalid name, a missing override hub, a lineage
@@ -644,6 +691,8 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
     source_arn = provenance.get("source_arn")
 
     # 0) the lineage check, before any upload; an unreachable Hub skips registration.
+    # The role assessment is advisory and cannot infer a Hub validation outcome.
+    precheck = _assess_hub_registration_caller(region)
     sm = hub = None
     precheck_error = None
     try:
@@ -651,10 +700,20 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         hub = _resolve_or_create_hub(sm, _sts_account(region), region, hub_name_override)
         verdict, prior_version = _append_guard(sm, hub, content_name, source_arn, label_digest)
         _require_append_consent(verdict, prior_version, content_name, allow_append)
+        precheck = replace(
+            precheck,
+            lineage_checked=True,
+            append_permitted=verdict == "new" or allow_append,
+        )
     except ValueError as e:
         raise DataPreparerOperatorError(f"{e} (nothing was uploaded)") from None
     except Exception as e:  # noqa: BLE001 - Hub is best-effort until after S3
         precheck_error = f"{type(e).__name__}: {e}"
+        precheck = replace(
+            precheck,
+            diagnostics=precheck.diagnostics
+            + (f"Hub lineage pre-check unavailable: {precheck_error}",),
+        )
         sm = hub = None
 
     # 1) bytes first: per-run prefix so a re-register never overwrites a prior version
@@ -670,13 +729,16 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         report_html_uri = base + "/report.html"
         _s3.upload_file(report_html_path, report_html_uri, region)
     report_uri = report_html_uri or report_json_uri  # HTML preferred for the pointer
-    result: Dict[str, Any] = {
+    result: HubRegistrationResult = {
         "labels_s3_uri": labels_uri,
         "report_s3_uri": report_uri,
         "report_json_s3_uri": report_json_uri,
         "report_html_s3_uri": report_html_uri,
         "run_id": run_id,
         "hub_registered": False,
+        "hub_precheck": precheck,
+        "registration_state": "unknown",
+        "validation_state": "unknown",
     }
 
     # 2) Hub registration, only with a guard that was actually evaluated.
@@ -694,7 +756,7 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
             f"Re-run register once the Hub is reachable."
         )
     try:
-        _warn_if_untrusted_caller(region)
+        _warn_if_untrusted_caller(precheck)
         bucket, key = _s3.split_s3_uri(labels_uri)
         document = {
             "DatasetFileFormat": DATASET_FILE_FORMAT,
@@ -751,6 +813,8 @@ def register_labeled_output(  # pylint: disable=too-many-locals,too-many-argumen
         result.update(
             {
                 "hub_registered": True,
+                "registration_state": "registered",
+                "validation_state": "pending",
                 "hub_name": hub,
                 "content_name": content_name,
                 "dataset_arn": arn,
