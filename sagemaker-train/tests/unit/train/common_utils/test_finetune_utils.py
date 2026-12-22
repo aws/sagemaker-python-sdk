@@ -113,19 +113,11 @@ class TestFinetuneUtils:
     def test_create_mlflow_app_success(self, mock_get_client, mock_get_role, mock_wait):
         mock_session = Mock()
         mock_session.boto_session.region_name = "us-east-1"
-        mock_sts_client = Mock()
-        mock_sts_client.get_caller_identity.return_value = {"Account": "123456789012"}
+        mock_session.default_bucket.return_value = "sagemaker-us-east-1-123456789012"
+        mock_session.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": "123456789012"}
         mock_s3_client = Mock()
         mock_s3_client.list_objects_v2.return_value = {"Contents": [{"Key": "mlflow-artifacts/"}]}
-
-        def mock_client(service_name):
-            if service_name == "sts":
-                return mock_sts_client
-            elif service_name == "s3":
-                return mock_s3_client
-            return Mock()
-
-        mock_session.boto_session.client.side_effect = mock_client
+        mock_session.boto_session.client.return_value = mock_s3_client
         mock_get_role.return_value = "arn:aws:iam::123456789012:role/test-role"
         mock_sm_client = Mock()
         expected_arn = "arn:aws:mlflow:us-east-1:123456789012:tracking-server/new-app"
@@ -220,15 +212,16 @@ class TestFinetuneUtils:
         assert result == mock_group.model_package_group_arn
 
     def test__get_default_s3_output_path(self):
+        """The bucket comes from Session.default_bucket() (the ownership-checked resolver),
+        never from a locally rebuilt ``sagemaker-{region}-{account}`` string."""
         mock_session = Mock()
-        mock_sts_client = Mock()
-        mock_sts_client.get_caller_identity.return_value = {"Account": "123456789012"}
-        mock_session.boto_session.client.return_value = mock_sts_client
-        mock_session.boto_session.region_name = "us-east-1"
+        mock_session.default_bucket.return_value = "sagemaker-us-east-1-123456789012"
 
         result = _get_default_s3_output_path(mock_session)
 
         assert result == "s3://sagemaker-us-east-1-123456789012/output"
+        mock_session.default_bucket.assert_called_once_with()
+        mock_session.boto_session.client.assert_not_called()
 
     def test__extract_dataset_source_s3_uri(self):
         s3_uri = "s3://bucket/dataset"
@@ -842,6 +835,7 @@ class TestFinetuneUtils:
     def test__validate_s3_path_exists_bucket_only_success(self, mock_boto_client):
         """Test S3 path validation succeeds for bucket-only path"""
         mock_session = Mock()
+        mock_session.s3_owner_kwargs.return_value = {}
         mock_s3_client = Mock()
         mock_session.boto_session.client.return_value = mock_s3_client
 
@@ -853,6 +847,7 @@ class TestFinetuneUtils:
     def test__validate_s3_path_exists_with_prefix_exists(self, mock_boto_client):
         """Test S3 path validation succeeds when prefix exists"""
         mock_session = Mock()
+        mock_session.s3_owner_kwargs.return_value = {}
         mock_s3_client = Mock()
         mock_session.boto_session.client.return_value = mock_s3_client
         mock_s3_client.list_objects_v2.return_value = {"Contents": [{"Key": "prefix/file.txt"}]}
@@ -868,6 +863,7 @@ class TestFinetuneUtils:
     def test__validate_s3_path_exists_with_prefix_not_exists(self, mock_boto_client):
         """Test S3 path validation creates prefix when it doesn't exist"""
         mock_session = Mock()
+        mock_session.s3_owner_kwargs.return_value = {}
         mock_s3_client = Mock()
         mock_session.boto_session.client.return_value = mock_s3_client
         mock_s3_client.list_objects_v2.return_value = {}  # No contents
@@ -886,6 +882,7 @@ class TestFinetuneUtils:
     def test__validate_s3_path_exists_with_prefix_not_exists_kms(self, mock_boto_client):
         """Test S3 path validation uses SSE-KMS when kms_key_id is provided"""
         mock_session = Mock()
+        mock_session.s3_owner_kwargs.return_value = {}
         mock_s3_client = Mock()
         mock_session.boto_session.client.return_value = mock_s3_client
         mock_s3_client.list_objects_v2.return_value = {}  # No contents
@@ -2062,44 +2059,20 @@ class TestListHyperparameters:
 
 
 class TestDefaultBucketOwnershipGuard:
-    """Bucket-ownership guard for the SDK-derived default bucket."""
+    """Default-bucket ownership is enforced by ``Session`` (``default_bucket()`` and
+    ``s3_owner_kwargs``), the single gate for the predictable default bucket name. These
+    tests check that the fine-tuning flows go through that gate and honor its answers."""
 
-    def test_verify_ownership_foreign_bucket_raises(self):
-        from botocore.exceptions import ClientError
-        from sagemaker.train.common_utils.finetune_utils import _verify_default_bucket_ownership
-
-        s3 = Mock()
-        s3.head_bucket.side_effect = ClientError(
-            {"Error": {"Code": "403", "Message": "Forbidden"}}, "HeadBucket"
+    @staticmethod
+    def _default_bucket_session(bucket="sagemaker-us-east-1-123456789012", account="123456789012"):
+        session = Mock()
+        session.boto_session.region_name = "us-east-1"
+        session.boto_region_name = "us-east-1"
+        session.default_bucket.return_value = bucket
+        session.s3_owner_kwargs.side_effect = lambda b: (
+            {"ExpectedBucketOwner": account} if b == bucket else {}
         )
-        with pytest.raises(ValueError, match="not owned by account"):
-            _verify_default_bucket_ownership(
-                s3, "sagemaker-us-west-2-111122223333", "111122223333", "us-west-2"
-            )
-        s3.head_bucket.assert_called_once_with(
-            Bucket="sagemaker-us-west-2-111122223333", ExpectedBucketOwner="111122223333"
-        )
-
-    def test_verify_ownership_missing_bucket_ok(self):
-        from botocore.exceptions import ClientError
-        from sagemaker.train.common_utils.finetune_utils import _verify_default_bucket_ownership
-
-        s3 = Mock()
-        s3.head_bucket.side_effect = ClientError(
-            {"Error": {"Code": "404", "Message": "Not Found"}}, "HeadBucket"
-        )
-        # Missing bucket is allowed (caller creates it in-account); must not raise.
-        _verify_default_bucket_ownership(
-            s3, "sagemaker-us-west-2-111122223333", "111122223333", "us-west-2"
-        )
-
-    def test_verify_ownership_non_default_bucket_noop(self):
-        from sagemaker.train.common_utils.finetune_utils import _verify_default_bucket_ownership
-
-        s3 = Mock()
-        # Explicit / non-default bucket: guard is a no-op and never probes S3.
-        _verify_default_bucket_ownership(s3, "my-explicit-bucket", "111122223333", "us-west-2")
-        s3.head_bucket.assert_not_called()
+        return session
 
     @patch("sagemaker.train.common_utils.finetune_utils._wait_for_mlflow_app_ready_boto")
     @patch("sagemaker.train.common_utils.finetune_utils.TrainDefaults.get_role")
@@ -2109,17 +2082,10 @@ class TestDefaultBucketOwnershipGuard:
     ):
         from sagemaker.train.common_utils.finetune_utils import _create_mlflow_app
 
-        mock_session = Mock()
-        mock_session.boto_session.region_name = "us-east-1"
-        mock_sts = Mock()
-        mock_sts.get_caller_identity.return_value = {"Account": "123456789012"}
+        mock_session = self._default_bucket_session()
         mock_s3 = Mock()
-        mock_s3.list_objects_v2.return_value = {"Contents": [{"Key": "mlflow-artifacts/"}]}
-
-        def _client(service_name):
-            return mock_sts if service_name == "sts" else mock_s3
-
-        mock_session.boto_session.client.side_effect = _client
+        mock_s3.list_objects_v2.return_value = {}
+        mock_session.boto_session.client.return_value = mock_s3
         mock_get_role.return_value = "arn:aws:iam::123456789012:role/test-role"
         mock_sm = Mock()
         mock_sm.create_mlflow_app.return_value = {"Arn": "arn:app"}
@@ -2128,14 +2094,26 @@ class TestDefaultBucketOwnershipGuard:
 
         _create_mlflow_app(mock_session)
 
-        mock_s3.head_bucket.assert_called_once_with(
-            Bucket="sagemaker-us-east-1-123456789012", ExpectedBucketOwner="123456789012"
-        )
+        # The bucket is resolved (and ownership-checked, created if absent) by the session.
+        mock_session.default_bucket.assert_called_once_with()
         mock_s3.list_objects_v2.assert_called_once_with(
             Bucket="sagemaker-us-east-1-123456789012",
             Prefix="mlflow-artifacts/",
             MaxKeys=1,
             ExpectedBucketOwner="123456789012",
+        )
+        mock_s3.put_object.assert_called_once_with(
+            Bucket="sagemaker-us-east-1-123456789012",
+            Key="mlflow-artifacts/",
+            ExpectedBucketOwner="123456789012",
+        )
+        assert (
+            mock_sm.create_mlflow_app.call_args.kwargs["ArtifactStoreUri"]
+            == "s3://sagemaker-us-east-1-123456789012/mlflow-artifacts"
+        )
+        # No locally rebuilt bucket name: the session was never asked for STS.
+        assert not any(
+            call.args[:1] == ("sts",) for call in mock_session.boto_session.client.call_args_list
         )
 
     @patch("sagemaker.train.common_utils.finetune_utils._wait_for_mlflow_app_ready_boto")
@@ -2144,20 +2122,13 @@ class TestDefaultBucketOwnershipGuard:
     def test_create_mlflow_app_foreign_bucket_returns_none(
         self, mock_get_client, mock_get_role, mock_wait
     ):
-        from botocore.exceptions import ClientError
+        from sagemaker.core.exceptions import DefaultBucketOwnershipError
         from sagemaker.train.common_utils.finetune_utils import _create_mlflow_app
 
-        mock_session = Mock()
-        mock_session.boto_session.region_name = "us-east-1"
-        mock_sts = Mock()
-        mock_sts.get_caller_identity.return_value = {"Account": "123456789012"}
-        mock_s3 = Mock()
-        mock_s3.head_bucket.side_effect = ClientError({"Error": {"Code": "403"}}, "HeadBucket")
-
-        def _client(service_name):
-            return mock_sts if service_name == "sts" else mock_s3
-
-        mock_session.boto_session.client.side_effect = _client
+        mock_session = self._default_bucket_session()
+        mock_session.default_bucket.side_effect = DefaultBucketOwnershipError(
+            "sagemaker-us-east-1-123456789012", "123456789012", "not owned."
+        )
         mock_get_role.return_value = "arn:aws:iam::123456789012:role/test-role"
         mock_sm = Mock()
         mock_get_client.return_value = mock_sm
@@ -2168,25 +2139,142 @@ class TestDefaultBucketOwnershipGuard:
         assert result is None
         mock_sm.create_mlflow_app.assert_not_called()
 
+    @patch("sagemaker.train.common_utils.finetune_utils._wait_for_mlflow_app_ready_boto")
+    @patch("sagemaker.train.common_utils.finetune_utils.TrainDefaults.get_role")
+    @patch("sagemaker.train.common_utils.finetune_utils._get_prod_sm_client")
+    def test_create_mlflow_app_as_upgrade_falls_back_to_session_default_bucket(
+        self, mock_get_client, mock_get_role, mock_wait
+    ):
+        from sagemaker.train.common_utils.finetune_utils import _create_mlflow_app_as_upgrade
+
+        mock_session = self._default_bucket_session()
+        mock_get_role.return_value = "arn:aws:iam::123456789012:role/test-role"
+        mock_sm = Mock()
+        mock_sm.create_mlflow_app.return_value = {"Arn": "arn:new"}
+        mock_get_client.return_value = mock_sm
+        mock_wait.return_value = "arn:new"
+
+        result = _create_mlflow_app_as_upgrade(
+            mock_session, {"Arn": "arn:old", "Name": "old"}, domain_id=None
+        )
+
+        assert result == "arn:new"
+        mock_session.default_bucket.assert_called_once_with()
+        assert (
+            mock_sm.create_mlflow_app.call_args.kwargs["ArtifactStoreUri"]
+            == "s3://sagemaker-us-east-1-123456789012/mlflow-artifacts"
+        )
+
+    @patch("sagemaker.train.common_utils.finetune_utils._wait_for_mlflow_app_ready_boto")
+    @patch("sagemaker.train.common_utils.finetune_utils.TrainDefaults.get_role")
+    @patch("sagemaker.train.common_utils.finetune_utils._get_prod_sm_client")
+    def test_create_mlflow_app_as_upgrade_keeps_existing_artifact_store(
+        self, mock_get_client, mock_get_role, mock_wait
+    ):
+        from sagemaker.train.common_utils.finetune_utils import _create_mlflow_app_as_upgrade
+
+        mock_session = self._default_bucket_session()
+        mock_get_role.return_value = "arn:aws:iam::123456789012:role/test-role"
+        mock_sm = Mock()
+        mock_sm.create_mlflow_app.return_value = {"Arn": "arn:new"}
+        mock_get_client.return_value = mock_sm
+        mock_wait.return_value = "arn:new"
+
+        _create_mlflow_app_as_upgrade(
+            mock_session,
+            {"Arn": "arn:old", "Name": "old", "ArtifactStoreUri": "s3://their-bucket/x"},
+            domain_id=None,
+        )
+
+        # An explicitly configured (possibly cross-account) store is used as-is.
+        mock_session.default_bucket.assert_not_called()
+        assert (
+            mock_sm.create_mlflow_app.call_args.kwargs["ArtifactStoreUri"] == "s3://their-bucket/x"
+        )
+
+    @patch("boto3.client")
+    def test_validate_s3_path_default_bucket_probes_with_expected_owner(self, _mock_boto_client):
+        from sagemaker.train.common_utils.finetune_utils import _validate_s3_path_exists
+
+        mock_session = self._default_bucket_session()
+        mock_s3 = Mock()
+        mock_s3.list_objects_v2.return_value = {}
+        mock_session.boto_session.client.return_value = mock_s3
+
+        _validate_s3_path_exists("s3://sagemaker-us-east-1-123456789012/output", mock_session)
+
+        mock_s3.head_bucket.assert_called_once_with(
+            Bucket="sagemaker-us-east-1-123456789012", ExpectedBucketOwner="123456789012"
+        )
+        mock_s3.list_objects_v2.assert_called_once_with(
+            Bucket="sagemaker-us-east-1-123456789012",
+            Prefix="output",
+            MaxKeys=1,
+            ExpectedBucketOwner="123456789012",
+        )
+        mock_s3.put_object.assert_called_once_with(
+            Bucket="sagemaker-us-east-1-123456789012",
+            Key="output/",
+            Body=b"",
+            ExpectedBucketOwner="123456789012",
+        )
+
     @patch("boto3.client")
     def test_validate_s3_path_foreign_default_bucket_raises(self, _mock_boto_client):
         from botocore.exceptions import ClientError
+        from sagemaker.core.exceptions import DefaultBucketOwnershipError
         from sagemaker.train.common_utils.finetune_utils import _validate_s3_path_exists
 
-        mock_session = Mock()
-        mock_session.boto_session.region_name = "us-west-2"
-        mock_sts = Mock()
-        mock_sts.get_caller_identity.return_value = {"Account": "111122223333"}
+        mock_session = self._default_bucket_session(
+            bucket="sagemaker-us-west-2-111122223333", account="111122223333"
+        )
         mock_s3 = Mock()
         mock_s3.head_bucket.side_effect = ClientError({"Error": {"Code": "403"}}, "HeadBucket")
+        mock_session.boto_session.client.return_value = mock_s3
 
-        def _client(service_name):
-            return mock_sts if service_name == "sts" else mock_s3
-
-        mock_session.boto_session.client.side_effect = _client
-
-        with pytest.raises(ValueError, match="not owned by account"):
+        with pytest.raises(DefaultBucketOwnershipError, match="not owned by account") as error:
             _validate_s3_path_exists("s3://sagemaker-us-west-2-111122223333/output", mock_session)
+
+        # Still a ValueError for callers written against the previous releases.
+        assert isinstance(error.value, ValueError)
+        mock_s3.create_bucket.assert_not_called()
+        mock_s3.put_object.assert_not_called()
+
+    @patch("boto3.client")
+    def test_validate_s3_path_absent_default_bucket_is_created(self, _mock_boto_client):
+        from botocore.exceptions import ClientError
+        from sagemaker.train.common_utils.finetune_utils import _validate_s3_path_exists
+
+        mock_session = self._default_bucket_session()
+        mock_s3 = Mock()
+        mock_s3.head_bucket.side_effect = ClientError(
+            {"Error": {"Code": "404", "Message": "Not Found"}}, "HeadBucket"
+        )
+        mock_s3.list_objects_v2.return_value = {"Contents": [{"Key": "output/"}]}
+        mock_session.boto_session.client.return_value = mock_s3
+
+        _validate_s3_path_exists("s3://sagemaker-us-east-1-123456789012/output", mock_session)
+
+        mock_s3.create_bucket.assert_called_once_with(Bucket="sagemaker-us-east-1-123456789012")
+
+    @patch("boto3.client")
+    def test_validate_s3_path_explicit_bucket_403_is_not_an_ownership_error(
+        self, _mock_boto_client
+    ):
+        """A 403 on a user-supplied bucket is a plain access problem, not sniping."""
+        from botocore.exceptions import ClientError
+        from sagemaker.core.exceptions import DefaultBucketOwnershipError
+        from sagemaker.train.common_utils.finetune_utils import _validate_s3_path_exists
+
+        mock_session = self._default_bucket_session()
+        mock_s3 = Mock()
+        mock_s3.head_bucket.side_effect = ClientError({"Error": {"Code": "403"}}, "HeadBucket")
+        mock_session.boto_session.client.return_value = mock_s3
+
+        with pytest.raises(ValueError, match="Failed to validate/create S3 path") as error:
+            _validate_s3_path_exists("s3://their-bucket/output", mock_session)
+        assert not isinstance(error.value, DefaultBucketOwnershipError)
+        mock_s3.head_bucket.assert_called_once_with(Bucket="their-bucket")
 
 
 class TestPipelineVariableDataset:

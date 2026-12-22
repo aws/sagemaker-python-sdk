@@ -442,10 +442,7 @@ def download_folder(bucket_name, prefix, target, sagemaker_session):
 
     # Spot check: enforce ownership only when downloading from the session's default
     # bucket. Cross-account buckets are left untouched.
-    expected_owner = sagemaker_session._get_account_id_if_default_bucket(bucket_name)
-    extra_args = None
-    if expected_owner:
-        extra_args = {"ExpectedBucketOwner": expected_owner}
+    extra_args = sagemaker_session.s3_owner_kwargs(bucket_name) or None
 
     # Try to download the prefix as an object first, in case it is a file and not a 'directory'.
     # Do this first, in case the object has broader permissions than the bucket.
@@ -647,10 +644,10 @@ def _save_model(repacked_model_uri, tmp_model_path, sagemaker_session, kms_key):
         # assert ownership to defend against bucket-squatting on the predictable default
         # name. Other caller-supplied buckets are left untouched.
         if sagemaker_session is not None:
-            expected_owner = sagemaker_session._get_account_id_if_default_bucket(bucket)
-            if expected_owner:
+            owner_kwargs = sagemaker_session.s3_owner_kwargs(bucket)
+            if owner_kwargs:
                 extra_args = dict(extra_args) if extra_args else {}
-                extra_args["ExpectedBucketOwner"] = expected_owner
+                extra_args.update(owner_kwargs)
 
         sagemaker_session.boto_session.resource(
             "s3", region_name=sagemaker_session.boto_region_name
@@ -915,10 +912,7 @@ def download_file(bucket_name, path, target, sagemaker_session):
     # bucket. Non-default buckets (e.g. caller-supplied model URIs pointing at shared
     # or cross-account data) are downloaded without ExpectedBucketOwner to preserve
     # legitimate cross-account flows.
-    expected_owner = sagemaker_session._get_account_id_if_default_bucket(bucket_name)
-    extra_args = None
-    if expected_owner:
-        extra_args = {"ExpectedBucketOwner": expected_owner}
+    extra_args = sagemaker_session.s3_owner_kwargs(bucket_name) or None
 
     bucket.download_file(path, target, ExtraArgs=extra_args)
 

@@ -26,7 +26,7 @@ from sagemaker.ai_registry.data_preparer.preparer import DataPreparer
 def preparer():
     session = MagicMock()
     session.boto_region_name = "us-west-2"
-    session._get_account_id_if_default_bucket.return_value = None
+    session.s3_owner_kwargs.return_value = {}
     p = DataPreparer(sagemaker_session=session)
     return p
 

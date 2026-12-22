@@ -31,6 +31,7 @@ import botocore
 import botocore.config
 from botocore.exceptions import ClientError
 from sagemaker.core import exceptions
+from sagemaker.core.exceptions import DefaultBucketOwnershipError
 from sagemaker.core.common_utils import (
     secondary_training_status_changed,
     secondary_training_status_message,
@@ -177,6 +178,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # this may also be set again inside :func:`_initialize` if it is None
         self.default_bucket_prefix = default_bucket_prefix
         self._default_bucket_set_by_sdk = False
+        self._account_id = None
 
         self.s3_resource = None
         self.s3_client = None
@@ -285,14 +287,19 @@ class Session(object):  # pylint: disable=too-many-public-methods
     def account_id(self) -> str:
         """Get the AWS account id of the caller.
 
+        The result is cached on the session after the first successful STS call: a
+        ``Session`` is bound to one set of credentials, so the account cannot change.
+
         Returns:
             AWS account ID.
         """
-        region = self.boto_session.region_name
-        sts_client = self.boto_session.client(
-            "sts", region_name=region, endpoint_url=sts_regional_endpoint(region)
-        )
-        return sts_client.get_caller_identity()["Account"]
+        if self._account_id is None:
+            region = self.boto_session.region_name
+            sts_client = self.boto_session.client(
+                "sts", region_name=region, endpoint_url=sts_regional_endpoint(region)
+            )
+            self._account_id = sts_client.get_caller_identity()["Account"]
+        return self._account_id
 
     @property
     def config(self) -> Dict | None:
@@ -424,10 +431,10 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # Spot check: if the resolved bucket is the session's default bucket, enforce
         # ownership on the upload to defend against bucket-squatting on the predictable
         # default name. Other buckets are left untouched to preserve cross-account flows.
-        expected_owner = self._get_account_id_if_default_bucket(bucket)
-        if expected_owner:
+        owner_kwargs = self.s3_owner_kwargs(bucket)
+        if owner_kwargs:
             extra_args = dict(extra_args) if extra_args else {}
-            extra_args["ExpectedBucketOwner"] = expected_owner
+            extra_args.update(owner_kwargs)
 
         # Generate a tuple for each file that we want to upload of the form (local_path, s3_key).
         files = []
@@ -493,9 +500,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         if kms_key is not None:
             put_kwargs["SSEKMSKeyId"] = kms_key
             put_kwargs["ServerSideEncryption"] = "aws:kms"
-        expected_owner = self._get_account_id_if_default_bucket(bucket)
-        if expected_owner:
-            put_kwargs["ExpectedBucketOwner"] = expected_owner
+        put_kwargs.update(self.s3_owner_kwargs(bucket))
 
         s3_object.put(**put_kwargs)
 
@@ -527,15 +532,13 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # assert ownership on the list/download calls to defend against squatting on
         # the predictable default bucket name. Non-default buckets are left untouched
         # to preserve legitimate cross-account flows.
-        expected_owner = self._get_account_id_if_default_bucket(bucket)
+        owner_kwargs = self.s3_owner_kwargs(bucket)
 
         # Initialize the variables used to loop through the contents of the S3 bucket.
         keys = []
         directories = []
         next_token = ""
-        base_parameters = {"Bucket": bucket, "Prefix": key_prefix}
-        if expected_owner:
-            base_parameters["ExpectedBucketOwner"] = expected_owner
+        base_parameters = {"Bucket": bucket, "Prefix": key_prefix, **owner_kwargs}
 
         # Loop through the contents of the bucket, 1,000 objects at a time. Gathering all keys into
         # a "keys" list.
@@ -563,8 +566,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # For each object key, create the directory on the local machine if needed, and then
         # download the file.
         download_extra_args = dict(extra_args) if extra_args else {}
-        if expected_owner:
-            download_extra_args["ExpectedBucketOwner"] = expected_owner
+        download_extra_args.update(owner_kwargs)
         downloaded_paths = []
         for dir_path in directories:
             validate_path_within_directory(dir_path, path)
@@ -606,10 +608,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
         # Spot check: assert ownership only when the caller is reading from the
         # session's default bucket. Other buckets (e.g. JumpStart content buckets)
         # are read without ExpectedBucketOwner to preserve cross-account flows.
-        get_kwargs = {"Bucket": bucket, "Key": key_prefix}
-        expected_owner = self._get_account_id_if_default_bucket(bucket)
-        if expected_owner:
-            get_kwargs["ExpectedBucketOwner"] = expected_owner
+        get_kwargs = {"Bucket": bucket, "Key": key_prefix, **self.s3_owner_kwargs(bucket)}
 
         # Explicitly passing a None kms_key to boto3 throws a validation error.
         s3_object = s3.get_object(**get_kwargs)
@@ -632,7 +631,9 @@ class Session(object):  # pylint: disable=too-many-public-methods
             s3 = self.s3_resource
 
         s3_bucket = s3.Bucket(name=bucket)
-        s3_objects = s3_bucket.objects.filter(Prefix=key_prefix).all()
+        s3_objects = s3_bucket.objects.filter(
+            Prefix=key_prefix, **self.s3_owner_kwargs(bucket)
+        ).all()
         return [s3_object.key for s3_object in s3_objects]
 
     def default_bucket(self):
@@ -729,7 +730,14 @@ class Session(object):  # pylint: disable=too-many-public-methods
                     bucket_name,
                     expected_bucket_owner_id,
                 )
-                raise
+                raise DefaultBucketOwnershipError(
+                    bucket_name,
+                    expected_bucket_owner_id,
+                    f"S3 reports the bucket exists but is not owned by account "
+                    f"{expected_bucket_owner_id}.",
+                    operation_name=e.operation_name,
+                ) from e
+            raise
 
     def general_bucket_check_if_user_has_permission(
         self, bucket_name, s3, bucket, region, bucket_creation_date_none
@@ -777,12 +785,18 @@ class Session(object):  # pylint: disable=too-many-public-methods
                             "pass a custom default_bucket parameter to sagemaker.Session.",
                             bucket.name,
                         )
-                    else:
-                        LOGGER.error(
-                            "Bucket %s exists, but access is forbidden. Please try again "
-                            "after adding appropriate access.",
-                            bucket.name,
-                        )
+                        raise DefaultBucketOwnershipError(
+                            bucket_name,
+                            extra_args.get("ExpectedBucketOwner"),
+                            "S3 reports the bucket exists but is not owned by the caller's "
+                            "account, or access to it is forbidden.",
+                            operation_name=e.operation_name,
+                        ) from e
+                    LOGGER.error(
+                        "Bucket %s exists, but access is forbidden. Please try again "
+                        "after adding appropriate access.",
+                        bucket.name,
+                    )
                     raise
                 else:
                     raise
@@ -826,55 +840,116 @@ class Session(object):  # pylint: disable=too-many-public-methods
             boto_session (boto3.session.Session): The underlying Boto3 session which AWS service
         """
         region = boto_session.region_name
-        account = boto_session.client(
-            "sts", region_name=region, endpoint_url=sts_regional_endpoint(region)
-        ).get_caller_identity()["Account"]
+        if boto_session is self.boto_session:
+            account = self.account_id()
+        else:
+            account = boto_session.client(
+                "sts", region_name=region, endpoint_url=sts_regional_endpoint(region)
+            ).get_caller_identity()["Account"]
+        # The only place in the SDK that spells out the default bucket name. Every other
+        # module must obtain it through ``Session.default_bucket()`` so that the ownership
+        # check in ``_create_s3_bucket_if_it_does_not_exist`` cannot be bypassed.
         return "sagemaker-{}-{}".format(region, account)
 
     def _get_account_id_if_default_bucket(self, bucket):
-        """Return the caller's account id if ``bucket`` is the SDK-generated default bucket.
+        """Return the caller's account id if ``bucket`` is the SDK-derived default bucket.
 
-        Used by S3 operations that receive a caller-supplied bucket name to apply the
-        "spot check": when the bucket matches the SDK-generated default bucket name,
-        the call should assert ownership via ``ExpectedBucketOwner`` to defend against
-        bucket-squatting on the predictable default name. For any other bucket — including
-        user-overridden default buckets (which may legitimately be cross-account),
-        JumpStart, marketplace artifacts, or shared-team buckets — this returns ``None``
-        so the call proceeds unchanged.
+        This is the single ownership gate for the predictable default bucket name
+        ``sagemaker-{region}-{account_id}``. Every SDK S3 operation that receives a bucket
+        name consults it (through :meth:`s3_owner_kwargs`) and, when it returns an account
+        id, asserts ownership with ``ExpectedBucketOwner`` so that S3 rejects a bucket
+        another account pre-created under that name (bucket sniping). For any other bucket,
+        including a user-overridden default bucket (``Session(default_bucket=...)`` or
+        ``DefaultS3Bucket`` in sagemaker_config, which may legitimately live in another
+        account), JumpStart or marketplace content buckets and shared team buckets, it
+        returns ``None`` so the call proceeds unchanged.
 
-        This check is passive: it does not trigger default-bucket resolution or creation.
-        If ``default_bucket()`` has not been called yet, this returns ``None``.
+        The check does not require :meth:`default_bucket` to have been called first: when
+        the default bucket has not been resolved yet, ``bucket`` is compared against the name
+        the SDK would derive for this session. The check never triggers bucket creation.
+
+        It fails closed: if ``bucket`` looks like this session's default bucket but the
+        caller's account id cannot be resolved from STS, a
+        :class:`~sagemaker.core.exceptions.DefaultBucketOwnershipError` is raised instead of
+        proceeding without the ownership assertion.
 
         Args:
             bucket (str): The bucket name the caller is about to use.
 
         Returns:
-            Optional[str]: The expected account id, or ``None`` if the spot check does
-                not apply.
+            Optional[str]: The account id to pass as ``ExpectedBucketOwner``, or ``None`` if
+                ``bucket`` is not the SDK-derived default bucket.
+
+        Raises:
+            DefaultBucketOwnershipError: If ``bucket`` is (or may be) the SDK-derived default
+                bucket and the caller's account id cannot be resolved.
         """
         if not bucket:
             return None
 
-        # Only apply the spot check when the SDK generated the bucket name itself.
-        # User-overridden default buckets (_default_bucket_name_override) may legitimately
-        # be in another account, so we must not assert caller-account ownership on them.
-        if not self._default_bucket_set_by_sdk:
+        # Fast path: default_bucket() already ran. Assert ownership only if the SDK derived
+        # the name itself; a user-chosen default bucket may legitimately be cross-account.
+        if self._default_bucket is not None:
+            if self._default_bucket_set_by_sdk and bucket == self._default_bucket:
+                return self._resolve_expected_owner(bucket)
             return None
 
-        # Use the already-resolved default bucket (fast, no side effects).
-        # _default_bucket is only set after default_bucket() has been called at least once.
-        if self._default_bucket and bucket == self._default_bucket:
-            try:
-                return self.account_id()
-            except Exception:  # pylint: disable=broad-except
-                # account_id() issues an STS call; if it fails we skip the spot check
-                # rather than block the S3 operation.
-                LOGGER.warning(
-                    "Could not resolve caller account id for ExpectedBucketOwner check "
-                    "on bucket %s; proceeding without the check.",
-                    bucket,
-                )
-        return None
+        # default_bucket() has not run yet. A user-chosen default bucket is never checked,
+        # and only buckets that carry this session's region prefix can be the derived
+        # default, so unrelated buckets never cost an STS call.
+        prefix = self._default_bucket_name_prefix()
+        if self._default_bucket_name_override or not bucket.startswith(prefix):
+            return None
+        account = self._resolve_expected_owner(bucket)
+        return account if bucket == prefix + account else None
+
+    def _default_bucket_name_prefix(self):
+        """Return the region-specific prefix of the SDK-derived default bucket name."""
+        return f"sagemaker-{self.boto_region_name}-"
+
+    def _resolve_expected_owner(self, bucket):
+        """Return the caller's account id, failing closed if STS cannot be reached.
+
+        Args:
+            bucket (str): The default-bucket candidate the check is being performed for;
+                used only for the error message.
+        """
+        try:
+            return self.account_id()
+        except Exception as e:  # pylint: disable=broad-except
+            raise DefaultBucketOwnershipError(
+                bucket,
+                None,
+                f"the caller's account id could not be resolved from STS "
+                f"({type(e).__name__}: {e}), so bucket ownership cannot be verified.",
+                operation_name="GetCallerIdentity",
+            ) from e
+
+    def s3_owner_kwargs(self, bucket) -> dict:
+        """Return the ``ExpectedBucketOwner`` keyword arguments for an S3 call on ``bucket``.
+
+        This is the one helper SDK code should use when building an S3 request against a
+        bucket it did not receive as an explicit, user-supplied location. It returns
+        ``{"ExpectedBucketOwner": <caller account id>}`` when ``bucket`` is this session's
+        SDK-derived default bucket and ``{}`` otherwise, so the result can be spread into
+        any boto3 S3 call or ``ExtraArgs`` dict unconditionally::
+
+            s3.put_object(Bucket=bucket, Key=key, Body=body, **session.s3_owner_kwargs(bucket))
+            s3.upload_file(path, bucket, key, ExtraArgs=session.s3_owner_kwargs(bucket) or None)
+
+        See :meth:`_get_account_id_if_default_bucket` for the exact rule and the fail-closed
+        behavior when the caller's account cannot be resolved.
+
+        Args:
+            bucket (str): The bucket name the caller is about to use.
+
+        Returns:
+            dict: ``{"ExpectedBucketOwner": account_id}`` or ``{}``.
+        """
+        expected_owner = self._get_account_id_if_default_bucket(bucket)
+        if expected_owner:
+            return {"ExpectedBucketOwner": expected_owner}
+        return {}
 
     def determine_bucket_and_prefix(
         self, bucket: Optional[str] = None, key_prefix: Optional[str] = None, sagemaker_session=None

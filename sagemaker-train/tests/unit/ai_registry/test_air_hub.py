@@ -322,12 +322,20 @@ class TestAIRHub:
             HubContentVersion="1.0.0",
         )
 
-    @patch("sagemaker.ai_registry.air_hub.boto3")
-    def test_upload_to_s3(self, mock_boto3):
-        mock_s3_client = MagicMock()
-        mock_boto3.client.return_value = mock_s3_client
+    @staticmethod
+    def _session_mock(default_bucket="sagemaker-us-west-2-111122223333", account="111122223333"):
+        """A Session stand-in honoring the s3_owner_kwargs contract for *default_bucket*."""
+        session = MagicMock()
+        session.default_bucket.return_value = default_bucket
+        session.s3_owner_kwargs.side_effect = lambda b: (
+            {"ExpectedBucketOwner": account} if b == default_bucket else {}
+        )
+        return session
 
+    def test_upload_to_s3(self):
+        mock_s3_client = MagicMock()
         AIRHub._s3_client = mock_s3_client
+        AIRHub._sagemaker_session = self._session_mock()
 
         result = AIRHub.upload_to_s3("test-bucket", "test/key", "/local/path")
 
@@ -337,12 +345,10 @@ class TestAIRHub:
             "/local/path", "test-bucket", "test/key", ExtraArgs=None
         )
 
-    @patch("sagemaker.ai_registry.air_hub.boto3")
-    def test_download_from_s3(self, mock_boto3):
+    def test_download_from_s3(self):
         mock_s3_client = MagicMock()
-        mock_boto3.client.return_value = mock_s3_client
-
         AIRHub._s3_client = mock_s3_client
+        AIRHub._sagemaker_session = self._session_mock()
 
         AIRHub.download_from_s3("s3://test-bucket/test/key", "/local/path")
 
@@ -351,15 +357,11 @@ class TestAIRHub:
             "test-bucket", "test/key", "/local/path", ExtraArgs=None
         )
 
-    @patch("sagemaker.ai_registry.air_hub.boto3")
-    def test_upload_to_s3_default_bucket_enforces_owner(self, mock_boto3):
+    def test_upload_to_s3_default_bucket_enforces_owner(self):
         """Uploading to the SDK-derived default bucket passes ExpectedBucketOwner."""
-        mock_sts = MagicMock()
-        mock_sts.get_caller_identity.return_value = {"Account": "111122223333"}
-        mock_boto3.client.return_value = mock_sts
-        mock_boto3.session.Session.return_value.region_name = "us-west-2"
         mock_s3_client = MagicMock()
         AIRHub._s3_client = mock_s3_client
+        AIRHub._sagemaker_session = self._session_mock()
 
         default_bucket = "sagemaker-us-west-2-111122223333"
         AIRHub.upload_to_s3(default_bucket, "test/key", "/local/path")
@@ -371,15 +373,11 @@ class TestAIRHub:
             ExtraArgs={"ExpectedBucketOwner": "111122223333"},
         )
 
-    @patch("sagemaker.ai_registry.air_hub.boto3")
-    def test_download_from_s3_default_bucket_enforces_owner(self, mock_boto3):
+    def test_download_from_s3_default_bucket_enforces_owner(self):
         """Downloading from the SDK-derived default bucket passes ExpectedBucketOwner."""
-        mock_sts = MagicMock()
-        mock_sts.get_caller_identity.return_value = {"Account": "111122223333"}
-        mock_boto3.client.return_value = mock_sts
-        mock_boto3.session.Session.return_value.region_name = "us-west-2"
         mock_s3_client = MagicMock()
         AIRHub._s3_client = mock_s3_client
+        AIRHub._sagemaker_session = self._session_mock()
 
         default_bucket = "sagemaker-us-west-2-111122223333"
         AIRHub.download_from_s3(f"s3://{default_bucket}/test/key", "/local/path")
@@ -390,6 +388,27 @@ class TestAIRHub:
             "/local/path",
             ExtraArgs={"ExpectedBucketOwner": "111122223333"},
         )
+
+    def test_default_bucket_resolves_through_session(self):
+        """The AI Registry never rebuilds ``sagemaker-{region}-{account}`` itself: the
+        name, the ownership check and bucket creation all live in Session.default_bucket()."""
+        from sagemaker.ai_registry.air_utils import _get_default_bucket
+
+        AIRHub._sagemaker_session = self._session_mock()
+
+        assert AIRHub.default_bucket() == "sagemaker-us-west-2-111122223333"
+        assert _get_default_bucket() == "sagemaker-us-west-2-111122223333"
+        assert AIRHub._sagemaker_session.default_bucket.call_count == 2
+
+    @patch("sagemaker.ai_registry.air_hub.Session")
+    def test_sagemaker_session_created_lazily_and_cached(self, mock_session_cls):
+        AIRHub._sagemaker_session = None
+        sentinel = MagicMock()
+        mock_session_cls.return_value = sentinel
+
+        assert AIRHub._get_sagemaker_session() is sentinel
+        assert AIRHub._get_sagemaker_session() is sentinel
+        mock_session_cls.assert_called_once_with()
 
     def test_generate_hub_names_no_padding(self):
         """Test that generated hub names don't contain = padding characters."""
