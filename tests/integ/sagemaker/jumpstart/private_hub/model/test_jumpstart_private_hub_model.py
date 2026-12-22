@@ -99,6 +99,8 @@ def test_jumpstart_hub_gated_model(setup, add_model_references):
 
     model = JumpStartModel(
         model_id=model_id,
+        # Newest version that still lists ml.g5.2xlarge for inference.
+        model_version="1.4.1",
         role=get_sm_session().get_caller_identity_arn(),
         sagemaker_session=get_sm_session(),
         hub_name=os.environ[ENV_VAR_JUMPSTART_SDK_TEST_HUB_NAME],

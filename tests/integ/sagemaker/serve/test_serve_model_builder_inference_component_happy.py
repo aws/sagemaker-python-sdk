@@ -52,8 +52,9 @@ INSTANCE_TYPE = "ml.g5.2xlarge"
 def model_builder_llama_inference_component():
     return ModelBuilder(
         model=LLAMA_2_7B_JS_ID,
-        # Pin: JumpStart v5.0.0 default image fails to start for this model.
-        model_version="4.*",
+        # Pin: 5.x uses a different image (LMI 22) that fails to start here and does
+        # not list ml.g5.2xlarge. 4.25.0 is the last 4.x version.
+        model_version="4.25.0",
         schema_builder=SchemaBuilder(sample_input, sample_output),
         resource_requirements=ResourceRequirements(
             requests={"memory": 24576, "num_accelerators": 1, "copies": 1, "num_cpus": 8}
