@@ -505,6 +505,49 @@ class TestResolveAndValidateRole:
             for r in caplog.records
         )
 
+    def test_permissions_boundary_region_deny_warns_and_proceeds(self, caplog):
+        """Regression test for #6515: the session region is passed; a boundary deny only warns."""
+        mock_session, mock_iam, _ = _make_session(
+            "arn:aws:sts::123456789012:assumed-role/NotebookRole/sess"
+        )
+        mock_session.boto_session.region_name = "eu-west-2"
+        mock_iam.get_role.return_value = {
+            "Role": {
+                "Arn": "arn:aws:iam::123456789012:role/NotebookRole",
+                "AssumeRolePolicyDocument": _trusted_doc(),
+            }
+        }
+        paginator = MagicMock()
+        paginator.paginate.return_value = [
+            {
+                "EvaluationResults": [
+                    {
+                        "EvalActionName": "ecr:GetAuthorizationToken",
+                        "EvalDecision": "explicitDeny",
+                        "PermissionsBoundaryDecisionDetail": {
+                            "AllowedByPermissionsBoundary": False
+                        },
+                    }
+                ]
+            }
+        ]
+        mock_iam.get_paginator.return_value = paginator
+
+        with caplog.at_level(logging.WARNING, logger="sagemaker.core.helper.iam_role_resolver"):
+            result = resolve_and_validate_role(
+                provided_role=None,
+                role_type="training",
+                sagemaker_session=mock_session,
+            )
+
+        assert result == "arn:aws:iam::123456789012:role/NotebookRole"
+        _, kwargs = paginator.paginate.call_args
+        assert kwargs["ContextEntries"][0]["ContextKeyValues"] == ["eu-west-2"]
+        assert any(
+            r.levelno == logging.WARNING and "Could not verify permissions" in r.getMessage()
+            for r in caplog.records
+        )
+
     def test_validate_role_false_skips_validation(self):
         """Setting validate_role=False skips permission and trust checks."""
         mock_session, mock_iam, _ = _make_session(
@@ -1123,6 +1166,93 @@ class TestSimulateDeniedActions:
         # explicitDeny is always definitively denied, even if AllowedByOrganizations=False
         assert denied == ["cloudwatch:PutMetricData"]
         assert unverifiable == ["s3:GetObject", "s3:PutObject"]
+
+    def _iam_with_results(self, results):
+        mock_iam = MagicMock()
+        paginator = MagicMock()
+        paginator.paginate.return_value = [{"EvaluationResults": results}]
+        mock_iam.get_paginator.return_value = paginator
+        return mock_iam, paginator
+
+    def test_explicit_deny_from_permissions_boundary_is_unverifiable(self):
+        """Regression test for #6515: a region-restricting boundary's deny can't be verified."""
+        mock_iam, _ = self._iam_with_results(
+            [
+                {
+                    "EvalActionName": "ecr:GetAuthorizationToken",
+                    "EvalDecision": "explicitDeny",
+                    "PermissionsBoundaryDecisionDetail": {"AllowedByPermissionsBoundary": False},
+                },
+                {
+                    "EvalActionName": "ec2:CreateNetworkInterface",
+                    "EvalDecision": "explicitDeny",
+                    "MatchedStatements": [
+                        {
+                            "SourcePolicyId": "RegionBoundary",
+                            "SourcePolicyType": "Permissions Boundary Policy",
+                        }
+                    ],
+                },
+            ]
+        )
+        denied, unverifiable = _simulate_denied_actions(
+            mock_iam,
+            "arn:aws:iam::1:role/R",
+            ["ecr:GetAuthorizationToken", "ec2:CreateNetworkInterface"],
+        )
+        assert denied == []
+        assert unverifiable == ["ecr:GetAuthorizationToken", "ec2:CreateNetworkInterface"]
+
+    def test_explicit_deny_from_identity_policy_stays_denied(self):
+        mock_iam, _ = self._iam_with_results(
+            [
+                {
+                    "EvalActionName": "s3:DeleteBucket",
+                    "EvalDecision": "explicitDeny",
+                    "PermissionsBoundaryDecisionDetail": {"AllowedByPermissionsBoundary": True},
+                    "MatchedStatements": [
+                        {"SourcePolicyId": "DenyDeletes", "SourcePolicyType": "IAM Policy"},
+                        {
+                            "SourcePolicyId": "RegionBoundary",
+                            "SourcePolicyType": "Permissions Boundary Policy",
+                        },
+                    ],
+                },
+            ]
+        )
+        denied, unverifiable = _simulate_denied_actions(
+            mock_iam, "arn:aws:iam::1:role/R", ["s3:DeleteBucket"]
+        )
+        assert denied == ["s3:DeleteBucket"]
+        assert unverifiable == []
+
+    def test_passes_region_as_simulation_context(self):
+        mock_iam, paginator = self._iam_with_results(
+            [{"EvalActionName": "s3:GetObject", "EvalDecision": "allowed"}]
+        )
+        _simulate_denied_actions(
+            mock_iam, "arn:aws:iam::1:role/R", ["s3:GetObject"], region="eu-west-2"
+        )
+        paginator.paginate.assert_called_once_with(
+            PolicySourceArn="arn:aws:iam::1:role/R",
+            ActionNames=["s3:GetObject"],
+            ContextEntries=[
+                {
+                    "ContextKeyName": "aws:RequestedRegion",
+                    "ContextKeyValues": ["eu-west-2"],
+                    "ContextKeyType": "string",
+                }
+            ],
+        )
+
+    def test_no_simulation_context_without_region(self):
+        mock_iam, paginator = self._iam_with_results(
+            [{"EvalActionName": "s3:GetObject", "EvalDecision": "allowed"}]
+        )
+        _simulate_denied_actions(mock_iam, "arn:aws:iam::1:role/R", ["s3:GetObject"])
+        paginator.paginate.assert_called_once_with(
+            PolicySourceArn="arn:aws:iam::1:role/R", ActionNames=["s3:GetObject"]
+        )
 
 
 class TestVerifyHyperPodConnectPermissions:

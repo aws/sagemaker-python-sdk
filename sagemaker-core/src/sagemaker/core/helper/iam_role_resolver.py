@@ -378,9 +378,12 @@ def _is_unverifiable_denial(result: dict) -> bool:
     masked by) `AllowedByOrganizations == false` or
     `AllowedByPermissionsBoundary == false` cannot be definitively verified by
     the client-side policy simulator.
+
+    An `explicitDeny` is definitive, except when it comes from the permissions
+    boundary: a boundary that denies requests outside some regions (for example
+    with a negated `aws:RequestedRegion` condition) matches whenever the
+    simulator doesn't know the region, so its deny can't be verified either.
     """
-    if result.get("EvalDecision") == "explicitDeny":
-        return False
     org_detail = result.get("OrganizationsDecisionDetail", {})
     org_allowed = org_detail.get("AllowedByOrganizations") if isinstance(org_detail, dict) else None
     pb_detail = result.get("PermissionsBoundaryDecisionDetail", {})
@@ -388,36 +391,71 @@ def _is_unverifiable_denial(result: dict) -> bool:
         pb_detail.get("AllowedByPermissionsBoundary") if isinstance(pb_detail, dict) else None
     )
 
+    if result.get("EvalDecision") == "explicitDeny":
+        return pb_allowed in (False, "false", "False") or _denied_only_by_boundary(result)
+
     # Handle boolean False, string "false", "False", etc.
     if org_allowed in (False, "false", "False") or pb_allowed in (False, "false", "False"):
         return True
     return False
 
 
+def _denied_only_by_boundary(result: dict) -> bool:
+    """Return True if every statement that matched comes from the permissions boundary."""
+    statements = result.get("MatchedStatements") or []
+    if not statements:
+        return False
+    for statement in statements:
+        source_type = statement.get("SourcePolicyType", "") if isinstance(statement, dict) else ""
+        if str(source_type).replace(" ", "").lower() != "permissionsboundarypolicy":
+            return False
+    return True
+
+
+def _region_context(region: Optional[str]) -> List[dict]:
+    """Simulation context that tells the simulator which region requests go to."""
+    if not isinstance(region, str) or not region:
+        return []
+    return [
+        {
+            "ContextKeyName": "aws:RequestedRegion",
+            "ContextKeyValues": [region],
+            "ContextKeyType": "string",
+        }
+    ]
+
+
 def _simulate_denied_actions(
-    iam_client, role_arn: str, actions: List[str]
+    iam_client, role_arn: str, actions: List[str], region: Optional[str] = None
 ) -> Tuple[List[str], List[str]]:
     """Return lists of (denied_actions, unverifiable_actions) for ``role_arn``.
 
     Wraps the paginated ``iam:SimulatePrincipalPolicy`` call so both the role-
     validation path and the HyperPod caller-side check share one implementation.
     The pagination matters: a truncated first page must not produce a false
-    "all allowed" verdict.
+    "all allowed" verdict. When ``region`` is given, it is passed as the
+    ``aws:RequestedRegion`` context key, so region-restricting policies are
+    evaluated for the region the SDK will actually call.
 
     Returns:
         (denied_actions, unverifiable_actions):
-            denied_actions: actions definitively denied (explicitDeny, or
-                implicitDeny without org/permissions-boundary conditions).
-            unverifiable_actions: actions returning implicitDeny with
-                AllowedByOrganizations=False or AllowedByPermissionsBoundary=False,
-                which the simulator cannot evaluate due to conditions.
+            denied_actions: actions definitively denied (explicitDeny not caused
+                by the permissions boundary, or implicitDeny without
+                org/permissions-boundary conditions).
+            unverifiable_actions: actions denied with AllowedByOrganizations=False
+                (implicitDeny only) or AllowedByPermissionsBoundary=False, which
+                the simulator cannot evaluate due to conditions.
 
     Raises ClientError on failures the caller must interpret (e.g. AccessDenied
     when the principal can't self-simulate, NoSuchEntity when the role is gone).
     """
     evaluation_results = []
     paginator = iam_client.get_paginator("simulate_principal_policy")
-    for page in paginator.paginate(PolicySourceArn=role_arn, ActionNames=actions):
+    paginate_kwargs = {"PolicySourceArn": role_arn, "ActionNames": actions}
+    context_entries = _region_context(region)
+    if context_entries:
+        paginate_kwargs["ContextEntries"] = context_entries
+    for page in paginator.paginate(**paginate_kwargs):
         evaluation_results.extend(page.get("EvaluationResults", []))
 
     denied = []
@@ -433,7 +471,7 @@ def _simulate_denied_actions(
 
 
 def _evaluate_permissions(
-    iam_client, role_arn: str, role_type: str
+    iam_client, role_arn: str, role_type: str, region: Optional[str] = None
 ) -> Tuple[Optional[bool], List[str]]:
     """Evaluate whether a role has the required permissions for an operation.
 
@@ -453,7 +491,9 @@ def _evaluate_permissions(
         return True, []
 
     try:
-        denied, unverifiable = _simulate_denied_actions(iam_client, role_arn, required_actions)
+        denied, unverifiable = _simulate_denied_actions(
+            iam_client, role_arn, required_actions, region=region
+        )
         if denied:
             logger.info(
                 "Role '%s' is missing permissions for: %s",
@@ -464,7 +504,7 @@ def _evaluate_permissions(
         if unverifiable:
             logger.info(
                 "Cannot definitively verify permissions for role '%s' due to "
-                "Organizations SCPs or permissions boundaries (%s returned implicitDeny "
+                "Organizations SCPs or permissions boundaries (%s were denied "
                 "with AllowedByOrganizations/AllowedByPermissionsBoundary=false); "
                 "permission verdict unknown.",
                 role_arn,
@@ -708,7 +748,9 @@ def resolve_and_validate_role(
         return role_arn
 
     # Permission check (definitive denial blocks; unverifiable warns).
-    verdict, denied = _evaluate_permissions(iam_client, role_arn, role_type)
+    verdict, denied = _evaluate_permissions(
+        iam_client, role_arn, role_type, region=boto_session.region_name
+    )
     if verdict is False:
         raise RoleValidationError(
             _build_validation_error_message(role_arn, role_type, missing_actions=denied)
@@ -785,7 +827,10 @@ def verify_hyperpod_connect_permissions(
 
     try:
         denied, unverifiable = _simulate_denied_actions(
-            iam_client, caller_role_arn, list(HYPERPOD_CLI_CONNECT_ACTIONS)
+            iam_client,
+            caller_role_arn,
+            list(HYPERPOD_CLI_CONNECT_ACTIONS),
+            region=boto_session.region_name,
         )
     except ClientError as e:
         error_code = e.response.get("Error", {}).get("Code", "")
@@ -868,7 +913,10 @@ def verify_evaluation_caller_permissions(
 
     try:
         denied, unverifiable = _simulate_denied_actions(
-            iam_client, caller_role_arn, list(EVALUATION_CALLER_ACTIONS)
+            iam_client,
+            caller_role_arn,
+            list(EVALUATION_CALLER_ACTIONS),
+            region=boto_session.region_name,
         )
     except ClientError as e:
         error_code = e.response.get("Error", {}).get("Code", "")
