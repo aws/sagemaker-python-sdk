@@ -3044,3 +3044,14 @@ def test_data_channel_out_of_root_symlink_is_not_rejected(
         channel = model_trainer.create_input_data_channel("train", data_dir)
     assert channel.channel_name == "train"
     mock_upload_data.assert_called_once()
+
+
+@patch("sagemaker.train.utils.datetime")
+def test_get_unique_name_keeps_timestamp_for_long_base_name(mock_datetime):
+    from datetime import datetime
+
+    from sagemaker.train.utils import _get_unique_name
+
+    mock_datetime.now.return_value = datetime(2026, 9, 26, 12, 34, 56)
+
+    assert _get_unique_name("a" * 60) == "a" * 48 + "-20260926123456"
