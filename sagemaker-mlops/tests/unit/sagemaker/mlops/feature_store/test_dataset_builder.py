@@ -3,6 +3,7 @@
 """Unit tests for dataset_builder.py"""
 
 import datetime
+import re
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 import pandas as pd
@@ -15,6 +16,7 @@ from sagemaker.mlops.feature_store.dataset_builder import (
     JoinTypeEnum,
     JoinComparatorEnum,
     construct_feature_group_to_be_merged,
+    _to_hub_content_name,
 )
 from sagemaker.mlops.feature_store.feature_definition import (
     FeatureDefinition,
@@ -471,6 +473,24 @@ class TestDatasetBuilderRegisterAsDataset:
             assert call_kwargs["sagemaker_session"] == mock_session
             assert call_kwargs["wait"] is False
 
+    def test_register_uses_valid_hub_content_name(self, mock_session):
+        """Underscores and long feature group names still yield a valid HubContentName."""
+        fg = MagicMock(spec=FeatureGroup)
+        fg.feature_group_name = "customer_features_" + "x" * 46
+        fg.feature_group_arn = "arn:aws:sagemaker:us-west-2:123456789012:feature-group/fg"
+        builder = DatasetBuilder(
+            _sagemaker_session=mock_session,
+            _base=fg,
+            _output_path="s3://bucket/output",
+            _register_as_dataset=True,
+        )
+
+        with patch("sagemaker.ai_registry.dataset.DataSet.create") as mock_create:
+            builder._register_as_hub_content_dataset(csv_path="s3://bucket/output/result.csv")
+            name = mock_create.call_args[1]["name"]
+            assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
+            assert name.startswith("fs-customer-features-")
+
     def test_register_graceful_on_access_denied(self, mock_session, mock_feature_group, caplog):
         """AccessDeniedException logs warning, doesn't raise."""
         builder = DatasetBuilder(
@@ -601,3 +621,35 @@ class TestDatasetBuilderRegisterAsDataset:
             builder._to_csv_from_feature_group()
 
         mock_register.assert_not_called()
+
+
+_HUB_CONTENT_NAME_PATTERN = r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+
+
+class TestToHubContentName:
+    TIMESTAMP = "20240101-120000"
+
+    def test_keeps_valid_name_unchanged(self):
+        assert _to_hub_content_name("customers-fg", self.TIMESTAMP) == (
+            "fs-customers-fg-20240101-120000"
+        )
+
+    def test_replaces_underscores_with_hyphens(self):
+        name = _to_hub_content_name("customer_features_v2", self.TIMESTAMP)
+        assert name == "fs-customer-features-v2-20240101-120000"
+        assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
+
+    def test_keeps_44_character_base_name(self):
+        name = _to_hub_content_name("a" * 44, self.TIMESTAMP)
+        assert name == f"fs-{'a' * 44}-20240101-120000"
+        assert len(name) == 63
+
+    def test_trims_64_character_base_name(self):
+        name = _to_hub_content_name("a" * 64, self.TIMESTAMP)
+        assert name == f"fs-{'a' * 44}-20240101-120000"
+        assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
+
+    def test_drops_trailing_hyphen_after_trimming(self):
+        name = _to_hub_content_name("a" * 43 + "_b", self.TIMESTAMP)
+        assert name == f"fs-{'a' * 43}-20240101-120000"
+        assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)

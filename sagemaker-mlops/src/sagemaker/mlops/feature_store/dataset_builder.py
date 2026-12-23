@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 _DEFAULT_CATALOG = "AwsDataCatalog"
 _DEFAULT_DATABASE = "sagemaker_featurestore"
 
+# HubContentName is stricter than FeatureGroupName: [a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}.
+_HUB_CONTENT_NAME_MAX_LEN = 63
+
 _DTYPE_TO_FEATURE_TYPE = {
     "object": "String",
     "string": "String",
@@ -41,6 +44,26 @@ _DTYPE_TO_ATHENA_TYPE = {
     "bool": "BOOLEAN",
     "datetime64[ns]": "TIMESTAMP",
 }
+
+
+def _to_hub_content_name(base_name: str, timestamp: str) -> str:
+    """Build a valid HubContentName of the form ``fs-<base_name>-<timestamp>``.
+
+    A feature group name may contain underscores and be up to 64 characters long, while a
+    HubContentName allows only letters, digits and hyphens, up to 63 characters. Underscores
+    are replaced with hyphens and the base name is trimmed so the whole name fits.
+
+    Args:
+        base_name: Feature group name (or another base label) to derive the name from.
+        timestamp: Timestamp suffix, e.g. ``20240101-120000``.
+
+    Returns:
+        str: A name accepted by ``ImportHubContent``.
+    """
+    prefix, suffix = "fs-", f"-{timestamp}"
+    max_base_len = _HUB_CONTENT_NAME_MAX_LEN - len(prefix) - len(suffix)
+    safe_base = base_name.replace("_", "-")[:max_base_len].rstrip("-")
+    return f"{prefix}{safe_base}{suffix}"
 
 
 class TableType(Enum):
@@ -891,7 +914,7 @@ class DatasetBuilder:
         else:
             base_name = "dataframe-dataset"
         timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        dataset_name = f"fs-{base_name}-{timestamp}"
+        dataset_name = _to_hub_content_name(base_name, timestamp)
 
         try:
             from sagemaker.ai_registry.dataset import DataSet
