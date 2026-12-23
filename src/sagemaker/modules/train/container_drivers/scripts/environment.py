@@ -18,6 +18,8 @@ import multiprocessing
 import subprocess
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 import logging
@@ -185,7 +187,7 @@ def set_env(
     # Hyperparameters
     hps = deserialize_hyperparameters(hyperparameters_config)
     for key, value in hps.items():
-        key_upper = key.replace("-", "_").upper()
+        key_upper = re.sub(r"[^0-9A-Za-z_]", "_", key).upper()
         env_vars[f"SM_HP_{key_upper}"] = value
     env_vars["SM_HPS"] = hps
 
@@ -237,7 +239,7 @@ def set_env(
     }
     with open(output_file, "w") as f:
         for key, value in env_vars.items():
-            f.write(f"export {key}='{safe_serialize(value)}'\n")
+            f.write(f"export {key}={shlex.quote(safe_serialize(value))}\n")
 
     logger.info("Environment Variables:")
     log_env_variables(env_vars_dict=env_vars)
