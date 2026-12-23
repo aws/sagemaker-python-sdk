@@ -1,0 +1,89 @@
+{
+  "about": "Module lists the data_preparer job-code lint checks imports against. They are observed on jobs: no API publishes them, and they may change. When a job's error and these lists disagree, the job's error decides. Copied verbatim, in document order, from the fenced lists of the aws-ai-ml agent skill's references at the commit below; update them together.",
+  "source_commit": "b5c0f7934e8daa7ccb340beaf5031053a007b425",
+  "sdg": {
+    "source_doc": "synthetic-dataset-generation/references/execution-environment.md",
+    "source_section": "Allowed Modules",
+    "stdlib": [
+      "abc",
+      "base64",
+      "collections",
+      "copy",
+      "csv",
+      "dataclasses",
+      "datetime",
+      "decimal",
+      "enum",
+      "functools",
+      "glob",
+      "hashlib",
+      "io",
+      "itertools",
+      "json",
+      "logging",
+      "math",
+      "operator",
+      "random",
+      "re",
+      "statistics",
+      "string",
+      "struct",
+      "textwrap",
+      "threading",
+      "time",
+      "typing",
+      "uuid"
+    ],
+    "third_party": [
+      "faker",
+      "numpy",
+      "pandas"
+    ],
+    "submodules": [
+      "collections.abc"
+    ],
+    "note": "os is not listed but imports in the service; the lint reports it as an import-os warning, never an import error."
+  },
+  "byoc": {
+    "source_doc": "dataset-transformation/references/api-execution-flow.md",
+    "source_section": "Direct BYOC path",
+    "imported": [
+      "json",
+      "csv",
+      "re",
+      "io",
+      "collections",
+      "itertools",
+      "math",
+      "datetime",
+      "hashlib",
+      "base64",
+      "os",
+      "pandas",
+      "numpy",
+      "random",
+      "string",
+      "statistics",
+      "functools",
+      "copy",
+      "textwrap",
+      "uuid",
+      "decimal",
+      "typing"
+    ],
+    "refused": [
+      "zipfile",
+      "gzip",
+      "glob",
+      "unicodedata",
+      "heapq",
+      "bisect",
+      "struct",
+      "sys",
+      "sqlite3",
+      "pyarrow",
+      "boto3"
+    ],
+    "note": "Of os, only os.path and os.listdir are available to custom code; any other os attribute is an os-call error."
+  }
+}

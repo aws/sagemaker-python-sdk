@@ -77,7 +77,13 @@ _DATA_PREPARER = "sagemaker.ai_registry.data_preparer"
 _OPERATORS = f"{_DATA_PREPARER}.auto_labeling.operators"
 
 # One folder per primitive, layer second: a primitive owns its shapes and its operators.
-PRIMITIVES = ["auto_labeling"]
+PRIMITIVES = ["auto_labeling", "code_lint", "sdg"]
+
+# Every module of the SDG-side packages (job-code lint, spec check, spec builder), by package.
+SDG_SIDE_MODULES = {
+    "code_lint": ["__main__", "_rules", "lint"],
+    "sdg": ["formats", "spec", "spec_check", "spec_model"],
+}
 
 # The operator subsystems of the labeling primitive, by the question each answers.
 OPERATOR_PACKAGES = ["inspect", "seed", "spec", "job", "score", "review", "report"]
@@ -208,6 +214,56 @@ class TestLayoutRules:
                     "constants",
                     "defaults",
                 ), f"{name} imports {imported}, which is neither a root module nor its primitive"
+
+    @pytest.mark.parametrize(
+        "package, name", [(p, n) for p, names in SDG_SIDE_MODULES.items() for n in names]
+    )
+    def test_the_sdg_side_packages_import_only_the_root_and_themselves(self, package, name):
+        mod = importlib.import_module(f"{_DATA_PREPARER}.{package}.{name}")
+        for imported in _imports_of(mod):
+            if not imported.startswith(_DATA_PREPARER + "."):
+                continue
+            head = imported[len(_DATA_PREPARER) + 1 :].split(".", 1)[0]
+            assert (
+                head == package or head.startswith("_") or head == "exceptions"
+            ), f"{package}.{name} imports {imported}"
+
+    @pytest.mark.parametrize("package", sorted(SDG_SIDE_MODULES))
+    def test_the_sdg_side_modules_are_listed(self, package):
+        root = importlib.import_module(f"{_DATA_PREPARER}.{package}")
+        found = [info.name for info in pkgutil.iter_modules(root.__path__)]
+        assert sorted(found) == sorted(SDG_SIDE_MODULES[package])
+
+    def test_the_sdg_side_packages_are_not_re_exported_at_the_top(self):
+        """Their import path is the package itself until the import policy is decided."""
+        top = importlib.import_module(_DATA_PREPARER)
+        for name in (
+            "lint_job_code",
+            "module_lists",
+            "check_spec",
+            "SUPPORTED_OUTPUT_FORMATS",
+            "SdgSpec",
+            "TabularSdgSpec",
+        ):
+            assert name not in top.__all__ and not hasattr(top, name)
+
+    def test_the_sdg_spec_builders_are_importable_but_not_in_all(self):
+        """Like every non-exception class here, they are imported by name, not by ``*``."""
+        sdg = importlib.import_module(f"{_DATA_PREPARER}.sdg")
+        for name in (
+            "SdgSpec",
+            "TabularSdgSpec",
+            "OutputSchema",
+            "DataGeneration",
+            "DataField",
+            "CategoricalField",
+            "DataVerification",
+            "InputData",
+            "InputFile",
+        ):
+            obj = getattr(sdg, name)
+            assert obj.__module__ == f"{_DATA_PREPARER}.sdg.spec_model"
+            assert name not in sdg.__all__
 
     def test_no_common_folder(self):
         """Shared code is a private root module, promoted when a second primitive imports it."""
