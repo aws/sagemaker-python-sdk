@@ -43,6 +43,16 @@ _DTYPE_TO_ATHENA_TYPE = {
 }
 
 
+def _event_time_cast(feature_type: Union[str, FeatureTypeEnum]) -> str:
+    if isinstance(feature_type, FeatureTypeEnum):
+        feature_type = feature_type.value
+    return (
+        "from_iso8601_timestamp"
+        if feature_type == FeatureTypeEnum.STRING.value
+        else "from_unixtime"
+    )
+
+
 class TableType(Enum):
     """Kind of table a dataset builder can read from."""
 
@@ -801,11 +811,7 @@ class DatasetBuilder:
     def _construct_event_time_conditions(
         self, table: str, event_time_feature: FeatureDefinition
     ) -> List[str]:
-        cast_fn = (
-            "from_iso8601_timestamp"
-            if event_time_feature.feature_type == FeatureTypeEnum.STRING
-            else "from_unixtime"
-        )
+        cast_fn = _event_time_cast(event_time_feature.feature_type)
         conditions = []
         if self._event_time_starting_timestamp:
             conditions.append(
@@ -831,16 +837,8 @@ class DatasetBuilder:
         )
 
         if self._point_in_time_accurate_join:
-            base_cast = (
-                "from_iso8601_timestamp"
-                if self._event_time_identifier_feature_type == FeatureTypeEnum.STRING
-                else "from_unixtime"
-            )
-            fg_cast = (
-                "from_iso8601_timestamp"
-                if fg.event_time_identifier_feature.feature_type == FeatureTypeEnum.STRING
-                else "from_unixtime"
-            )
+            base_cast = _event_time_cast(self._event_time_identifier_feature_type)
+            fg_cast = _event_time_cast(fg.event_time_identifier_feature.feature_type)
             join += (
                 f'\nAND {base_cast}(fg_base."{self._event_time_identifier_feature_name}") >= '
                 f'{fg_cast}(fg_{suffix}."{fg.event_time_identifier_feature.feature_name}")'
