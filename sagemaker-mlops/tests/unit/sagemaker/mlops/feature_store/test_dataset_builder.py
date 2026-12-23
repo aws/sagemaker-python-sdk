@@ -3,6 +3,7 @@
 """Unit tests for dataset_builder.py"""
 
 import datetime
+import hashlib
 import re
 import pytest
 from unittest.mock import Mock, patch, MagicMock
@@ -629,27 +630,44 @@ _HUB_CONTENT_NAME_PATTERN = r"[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
 class TestToHubContentName:
     TIMESTAMP = "20240101-120000"
 
+    @staticmethod
+    def _digest(name):
+        return hashlib.sha256(name.encode("utf-8")).hexdigest()[:6]
+
     def test_keeps_valid_name_unchanged(self):
         assert _to_hub_content_name("customers-fg", self.TIMESTAMP) == (
             "fs-customers-fg-20240101-120000"
         )
-
-    def test_replaces_underscores_with_hyphens(self):
-        name = _to_hub_content_name("customer_features_v2", self.TIMESTAMP)
-        assert name == "fs-customer-features-v2-20240101-120000"
-        assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
 
     def test_keeps_44_character_base_name(self):
         name = _to_hub_content_name("a" * 44, self.TIMESTAMP)
         assert name == f"fs-{'a' * 44}-20240101-120000"
         assert len(name) == 63
 
-    def test_trims_64_character_base_name(self):
-        name = _to_hub_content_name("a" * 64, self.TIMESTAMP)
-        assert name == f"fs-{'a' * 44}-20240101-120000"
+    def test_replaces_underscores_and_appends_hash(self):
+        name = _to_hub_content_name("customer_features_v2", self.TIMESTAMP)
+        digest = self._digest("customer_features_v2")
+        assert name == f"fs-customer-features-v2-{digest}-20240101-120000"
         assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
 
+    def test_underscore_and_hyphen_names_do_not_collide(self):
+        assert _to_hub_content_name("customer_events", self.TIMESTAMP) != (
+            _to_hub_content_name("customer-events", self.TIMESTAMP)
+        )
+
+    def test_trims_64_character_base_name_and_keeps_timestamp(self):
+        name = _to_hub_content_name("a" * 64, self.TIMESTAMP)
+        assert name == f"fs-{'a' * 37}-{self._digest('a' * 64)}-20240101-120000"
+        assert len(name) == 63
+        assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
+
+    def test_long_names_with_same_prefix_do_not_collide(self):
+        assert _to_hub_content_name("a" * 50 + "-x", self.TIMESTAMP) != (
+            _to_hub_content_name("a" * 50 + "-y", self.TIMESTAMP)
+        )
+
     def test_drops_trailing_hyphen_after_trimming(self):
-        name = _to_hub_content_name("a" * 43 + "_b", self.TIMESTAMP)
-        assert name == f"fs-{'a' * 43}-20240101-120000"
+        base = "a" * 36 + "_" + "b" * 10
+        name = _to_hub_content_name(base, self.TIMESTAMP)
+        assert name == f"fs-{'a' * 36}-{self._digest(base)}-20240101-120000"
         assert re.fullmatch(_HUB_CONTENT_NAME_PATTERN, name)
