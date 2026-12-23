@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.34.0 (2026-12-23)
+
+### Bug Fixes
+
+- fix: replace six with stdlib equivalents in core and train (#6682)
+- fix: honor trailing serialize_output_to_json in invoke_function (#6684)
+- fix: prevent invoke_function from parsing pipeline parameter values as options (#6668)
+- fix: harden MPI driver environment setup (#6671)
+
+### Tests
+
+- fix(ci): fix the tests and codestyle-test failures (#6664)
+
+
 ## v2.33.0 (2026-12-16)
 
 ### New Features
