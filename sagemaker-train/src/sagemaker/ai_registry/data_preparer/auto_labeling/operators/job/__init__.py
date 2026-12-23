@@ -26,6 +26,8 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.round impor
     submit_round,
     read_round,
     round_summary,
+    route_refinement,
+    certify_rows,
     RoundRefused,
 )
 from sagemaker.ai_registry.data_preparer.auto_labeling.operators.job.request import (  # noqa: F401
@@ -101,6 +103,8 @@ __all__ = [
     "labeling_run_record",
     # helpers
     "round_summary",
+    "route_refinement",
+    "certify_rows",
     "build_labeling_request",
     "spec_score_scale",
     "scratch_dataset_name",

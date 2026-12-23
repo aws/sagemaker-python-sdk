@@ -351,6 +351,7 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     label_field=None,
     target=None,
     review_dataset_name=None,
+    max_review_rows=None,
     graders=None,
     hub_name=None,
     confidence_method=None,
@@ -392,6 +393,9 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         review_dataset_name: Sets ``Routing``: the corpus run that routes low-confidence
             rows to a review DataSet of this name (which must differ from
             ``dataset_name``).
+        max_review_rows: ``Routing.MaxReviewRows``: review at most this many routed
+            rows, the least confident first, plus the full spot-check. An integer
+            of at least 1; needs ``review_dataset_name``.
         graders: Summarization only: grader model ids or ``{ModelId, ReasoningEffort?}``.
         hub_name: ``OutputDataConfig.HubName``.
         confidence_method: ``agreement``, ``stated`` or ``verbalized`` (opt-in).
@@ -473,6 +477,20 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
     if len(set(models)) != len(models):
         raise LabelingRequestError("ModelConfig.SampleGenerationModelConfigs repeats a model id")
     routing = review_dataset_name is not None
+    if max_review_rows is not None:
+        if not routing:
+            raise LabelingRequestError(
+                "Routing.MaxReviewRows caps the review DataSet, so it needs "
+                "Routing.ReviewDatasetName (review_dataset_name)"
+            )
+        if (
+            isinstance(max_review_rows, bool)
+            or not isinstance(max_review_rows, int)
+            or max_review_rows < 1
+        ):
+            raise LabelingRequestError(
+                f"Routing.MaxReviewRows must be an integer of at least 1, got {max_review_rows!r}"
+            )
     if routing:
         validate_dataset_name(review_dataset_name, "Routing.ReviewDatasetName")
         # Compared case-insensitively, as the control plane's labeling validation does
@@ -589,6 +607,8 @@ def build_labeling_request(  # pylint: disable=too-many-statements,too-many-loca
         config["Optimizer"] = dict(optimizer)
     if routing:
         config["Routing"] = {"ReviewDatasetName": review_dataset_name}
+        if max_review_rows is not None:
+            config["Routing"]["MaxReviewRows"] = max_review_rows
     generation_config = {
         "DatasetSpecification": {"SpecS3Uri": spec_s3_uri},
         "DatasetOptions": {"Type": type_value, "Config": config},
@@ -653,6 +673,8 @@ def request_summary(document):
                 summary[name] = cfg["Confidence"][key]
     if "Optimizer" in cfg:
         summary["optimizer"] = cfg["Optimizer"]
+    if "MaxReviewRows" in (cfg.get("Routing") or {}):
+        summary["max_review_rows"] = cfg["Routing"]["MaxReviewRows"]
     return summary
 
 
@@ -691,7 +713,14 @@ def labeling_options_from_document(document: Dict[str, Any]) -> S.LabelingOption
     if cfg.get("Demos"):
         kwargs["demos"] = S.Demos(s3_uri=cfg["Demos"]["S3Uri"])
     if cfg.get("Routing"):
-        kwargs["routing"] = S.Routing(review_dataset_name=cfg["Routing"]["ReviewDatasetName"])
+        if "MaxReviewRows" in cfg["Routing"] and cfg["Routing"]["MaxReviewRows"] is None:
+            raise LabelingRequestError(
+                "Routing.MaxReviewRows is null; leave it out for no review cap"
+            )
+        kwargs["routing"] = S.Routing(
+            review_dataset_name=cfg["Routing"]["ReviewDatasetName"],
+            max_review_rows=cfg["Routing"].get("MaxReviewRows"),
+        )
     scoring = cfg.get("Scoring") or {}
     if task == "summarization":
         kwargs["graders"] = [

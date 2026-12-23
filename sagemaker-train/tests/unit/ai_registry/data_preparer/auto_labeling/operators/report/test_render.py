@@ -251,7 +251,8 @@ def _fold(job_proj, **spot):
     rep.update(
         review_progress={"rows": 179, "answered": 20, "remaining": 159},
         review={"started_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-31T10:00:00Z"},
-        job_summary_sha256=job_summary_sha256(SUMMARY),
+        # the fold fingerprint names the job: a re-run can write the same summary
+        job_summary_sha256=job_summary_sha256(SUMMARY, job_id=DELIVERABLE["job_arn"]),
     )
     _write(os.path.join(job_proj, "review_seed.fold.json"), rep)
 
@@ -573,3 +574,103 @@ def test_single_format_out_is_still_the_file(job_proj, tmp_path):
     res = report.write_report(job_proj, fmt="md", out=out)
     assert os.path.exists(out) and res["md"] == out and res["html"] is None
     assert not os.path.exists(os.path.join(job_proj, "report.md"))
+
+
+def test_the_review_count_is_the_review_dataset_size_under_a_review_cap(tmp_path):
+    """Under Routing.MaxReviewRows the review DataSet holds RowsRouted - RowsRoutedNotReviewed routed rows."""
+    summary = {
+        "RowsRouted": 60,
+        "RowsRoutedNotReviewed": 40,
+        "MaxReviewRows": 20,
+        "SpotCheckRows": 19,
+    }
+    counts, total = report._review_split_counts(str(tmp_path), summary)
+    assert (counts, total) == ({"low_confidence": 20, "spot_check": 19}, 39)
+    uncapped = {"RowsRouted": 60, "SpotCheckRows": 19}
+    assert report._review_split_counts(str(tmp_path), uncapped)[1] == 79
+
+
+def test_the_routed_tile_counts_the_reviewed_routed_rows_under_a_review_cap(job_proj):
+    """Under Routing.MaxReviewRows the tile shows RowsRouted - RowsRoutedNotReviewed, as the paragraph does."""
+    capped = dict(
+        SUMMARY, RowsRouted=60, RowsRoutedNotReviewed=40, MaxReviewRows=20, SpotCheckRows=19
+    )
+    _write(os.path.join(job_proj, "labeling_summary.json"), capped)
+    md = _md(job_proj)
+    assert "| Routed to review | 20 | 40 more routed, not reviewed (review cap) |" in md
+    assert "**39** rows" in md and "| low_confidence | 20 |" in md
+    html = _html(job_proj)
+    assert (
+        '<div class="metric-value">20</div><div class="metric-label">Routed to review</div>' in html
+    )
+    _write(os.path.join(job_proj, "labeling_summary.json"), dict(capped, RowsRoutedNotReviewed=0))
+    assert "| Routed to review | 60 |  |" in _md(job_proj)
+    _write(os.path.join(job_proj, "labeling_summary.json"), SUMMARY)
+    assert "| Routed to review | 150 |  |" in _md(job_proj)
+
+
+def test_the_certificate_row_names_the_rows_the_review_cap_left_out(job_proj):
+    """Under Routing.MaxReviewRows the row keeps RowsRouted and says how many are reviewed."""
+    capped = dict(
+        SUMMARY, RowsRouted=60, RowsRoutedNotReviewed=40, MaxReviewRows=20, SpotCheckRows=19
+    )
+    _write(os.path.join(job_proj, "labeling_summary.json"), capped)
+    row = (
+        "| Rows routed to review | 60 (20 in the review DataSet; 40 ship with the "
+        "model's label, not reviewed: review cap) |"
+    )
+    assert row in _md(job_proj)
+    _write(os.path.join(job_proj, "labeling_summary.json"), dict(capped, RowsRoutedNotReviewed=0))
+    assert "| Rows routed to review | 60 |" in _md(job_proj)
+    _write(os.path.join(job_proj, "labeling_summary.json"), SUMMARY)
+    assert "| Rows routed to review | 150 |" in _md(job_proj)
+
+
+# The two certificate messages that say where the routed rows went, before the review cap.
+NO_PROMISE_TAIL = "Report the held-out score instead; rows below the cutoff went to review."
+NOT_CERTIFIED_TEXT = (
+    "Not certified (): the job accepted nothing on a guarantee, so every model-labeled "
+    "row is in the review set. Add gold rows, lower the target (0.85 at the least), or "
+    "ship labels with no promise."
+)
+
+
+def test_the_no_promise_warning_says_the_review_cap_kept_only_some_routed_rows(job_proj):
+    """Under Routing.MaxReviewRows not every row below the cutoff went to review."""
+    unmet = dict(SUMMARY, Status="NotCertified", StatusReason="target_not_met", RowsRouted=60)
+    capped = dict(unmet, RowsRoutedNotReviewed=40, MaxReviewRows=20)
+    _write(os.path.join(job_proj, "labeling_summary.json"), capped)
+    md = _md(job_proj)
+    assert (
+        "Report the held-out score instead; rows below the cutoff were routed, and the "
+        "review cap keeps the 20 least confident in the review set." in md
+    )
+    assert NO_PROMISE_TAIL not in md
+    # Without a cap, or a cap that left nothing out, the warning is the one from before.
+    for summary in (unmet, dict(capped, RowsRoutedNotReviewed=0)):
+        _write(os.path.join(job_proj, "labeling_summary.json"), summary)
+        md = _md(job_proj)
+        assert (
+            "> No accuracy guarantee: the accepted rows' lower bound did not clear the "
+            f"target. {NO_PROMISE_TAIL}\n" in md
+        )
+        assert "review cap keeps" not in md
+
+
+def test_the_not_certified_message_says_the_review_cap_kept_only_some_rows(job_proj):
+    """Not certified routes every model-labeled row; under a cap the review set holds N of them."""
+    uncertified = dict(SUMMARY, Status="NotCertified", StatusReason="", RowsRouted=60)
+    capped = dict(uncertified, RowsRoutedNotReviewed=40, MaxReviewRows=20)
+    _write(os.path.join(job_proj, "labeling_summary.json"), capped)
+    md = _md(job_proj)
+    assert (
+        "> Not certified (): the job accepted nothing on a guarantee, so every model-labeled "
+        "row is routed; the review cap keeps the 20 least confident in the review set. Add "
+        "gold rows, lower the target (0.85 at the least), or ship labels with no promise.\n"
+    ) in md
+    assert "model-labeled row is in the review set" not in md
+    for summary in (uncertified, dict(capped, RowsRoutedNotReviewed=0)):
+        _write(os.path.join(job_proj, "labeling_summary.json"), summary)
+        md = _md(job_proj)
+        assert f"> {NOT_CERTIFIED_TEXT}\n" in md
+        assert "review cap keeps" not in md

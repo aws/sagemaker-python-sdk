@@ -113,6 +113,198 @@ REPLY_KEYS_LINE = (
 )
 
 
+# The model restates the label set under `### Label Set` in a form it picks (`- AGREE: ...`,
+# `- **AGREE**: ...`, a table). The labeling job reads the Label Set from the template's
+# `| Label | Definition |` table, `- **name:**` bullets or plain `- name: ...` bullets, and
+# refuses a spec it cannot read ("spec.md has no Label Set"). The rewrite still writes the
+# table, the form every reader of the Label Set takes.
+_LABEL_SET_SECTION = re.compile(
+    r"(?im)^(#+[ \t]*label[ \t]*set\b[^\n]*\n)(.*?)(?=^#+\s|\Z)", re.DOTALL
+)
+# An NER spec often names its entity types under `## Entity Types` (or `## Types`)
+# instead. The job reads only a `Label Set` heading, so the rewrite renames this heading.
+_TYPES_SECTION = re.compile(
+    r"(?im)^((#+)[ \t]*(?:entity[ \t]*types?|types?)[ \t]*\n)(.*?)(?=^#+\s|\Z)", re.DOTALL
+)
+# The name starts and ends on a non-space character, so a run of spaces is scanned
+# once (from the character before it) and the match stays linear on a long line.
+_LABEL_BULLET = re.compile(
+    r"^\s*[-*+]\s+(?P<name>\S(?:.*?\S)??)\s*(?::|\s[\u2013\u2014-]\s)\s*(?P<definition>.*)$"
+)
+
+# A fence line: three or more backticks, then an optional info string (```json).
+# A reply the model wrapped in one outer ```lang ... ``` fence keeps working, since the
+# job's parsers read headings inside a fence, but the fence (and the inner ```json
+# Output Schema block) is noise in every labeler prompt and in the delivered spec.
+_FENCE_LINE = re.compile(r"^[ \t]*`{3,}[ \t]*(?P<info>[^`\s]*)")
+# The info strings of a wrapper the model may open and never close.
+_WRAPPER_INFO = ("", "markdown", "md")
+# Literal placeholder tokens the induction prompt used to ask for; they land in the
+# spec's context sections and, when the induced spec ships, in the delivered spec.
+_PLACEHOLDER = re.compile(r"\[(?:placeholder|unknown|unspecified|tbd)\]", re.IGNORECASE)
+
+
+def _fences_pair_up(lines):
+    """Whether the fence lines in ``lines`` close every block they open, in order.
+
+    The same rule as :func:`_strip_outer_fence`: a fence with an info string opens a
+    block, and a bare fence closes the innermost open block or opens one when none is.
+    """
+    depth = 0
+    for line in lines:
+        fence = _FENCE_LINE.match(line)
+        if fence:
+            depth += 1 if fence.group("info") or depth == 0 else -1
+    return depth == 0
+
+
+def _strip_outer_fence(spec):
+    """Return ``spec`` with one wrapping ```lang ... ``` fence removed; inner blocks kept.
+
+    The fence lines are walked in order. A fence with an info string (```json) opens a
+    block; a bare fence closes the innermost open block, or opens one when none is open.
+    The reply is unwrapped only when its first non-blank line opens a block that closes
+    on its last non-blank line, so an Output Schema's inner ```json block is kept and a
+    leading example block is not mistaken for a wrapper. Whitespace (a trailing newline
+    or CRLF) may follow the closing fence. An explicit ```markdown or ```md opener closed
+    by a bare fence on the last non-blank line is a wrapper even when the spec inside it
+    has a bare ``` code block, provided the fences inside pair up as blocks on their
+    own. When the first block never closes and it opened as ```markdown, ```md or a bare
+    fence, the model opened a wrapper and did not close it: only that opening line is
+    dropped, so the inner blocks stay balanced. Anything else is returned unchanged.
+    """
+    lines = (spec or "").splitlines(keepends=True)
+    filled = [i for i, line in enumerate(lines) if line.strip()]
+    opener = _FENCE_LINE.match(lines[filled[0]]) if filled else None
+    if not opener:
+        return spec
+    first, last = filled[0], filled[-1]
+    closer = _FENCE_LINE.match(lines[last])
+    if (
+        last != first
+        and opener.group("info").lower() in ("markdown", "md")
+        and closer
+        and not closer.group("info")
+        and _fences_pair_up(lines[first + 1 : last])
+    ):
+        # An explicit ```markdown / ```md wrapper closed by a bare fence on the last line,
+        # with the fences inside pairing up: a wrapper even when an inner block is bare.
+        return re.sub(r"\r?\n\Z", "", "".join(lines[first + 1 : last]))
+    depth = 0
+    for i in range(first, last + 1):
+        fence = _FENCE_LINE.match(lines[i])
+        if not fence:
+            continue
+        depth += 1 if fence.group("info") or depth == 0 else -1
+        if depth == 0:
+            if i != last:
+                return spec  # the first block closed early: it is not a wrapper
+            return re.sub(r"\r?\n\Z", "", "".join(lines[first + 1 : last]))
+    if opener.group("info").lower() in _WRAPPER_INFO:
+        return "".join(lines[first + 1 :])
+    return spec
+
+
+def _placeholder_warnings(spec):
+    """Return a one-item list naming the placeholder tokens left in ``spec``, else ``[]``.
+
+    The tokens are ``[placeholder]``, ``[unknown]``, ``[unspecified]`` and ``[tbd]``.
+
+    These sit in the context sections, not the rules, so they do not fail the job; the
+    warning lets the caller resolve them before the spec is delivered.
+    """
+    found = sorted({m.group(0).lower() for m in _PLACEHOLDER.finditer(spec or "")})
+    if not found:
+        return []
+    return [
+        "induce_spec WARNING: the spec still has placeholder token(s) "
+        + ", ".join(found)
+        + "; fill these context details (or delete the clause) before delivering the spec"
+    ]
+
+
+def _bullet_definition(raw_name, definition):
+    """A Label Set bullet's definition, with the name's bold or italic marks removed.
+
+    The name's closing marks can land in the definition: at its start in
+    ``- **AGREE:** belongs`` (``***`` for a bold-italic name), or at its end when the
+    bold covers the whole bullet, ``- **AGREE: belongs**``. Those marks go, and so does
+    a wrapper around the whole definition, ``- AGREE: **belongs**``. Any other
+    emphasis is the definition's own and stays: ``**important** cases`` and
+    ``cases *rare*`` are kept as written. A ``|`` is escaped for the table cell.
+    """
+    text = definition.strip()
+    lead = raw_name[: len(raw_name) - len(raw_name.lstrip("*"))]
+    if lead and not raw_name.endswith("*"):
+        if text.startswith(lead):
+            text = text[len(lead) :].lstrip()
+        elif text.endswith(lead) and text[: -len(lead)].count(lead) % 2 == 0:
+            text = text[: -len(lead)].rstrip()
+    for mark in ("***", "**", "*"):
+        inner = text[len(mark) : -len(mark)]
+        if (
+            len(text) > 2 * len(mark)
+            and text.startswith(mark)
+            and text.endswith(mark)
+            and "*" not in inner
+        ):
+            text = inner.strip()
+            break
+    if not text.strip("*"):  # only marks: an empty definition, as before
+        text = ""
+    return text.replace("|", "\\|")
+
+
+def _label_set_as_table(spec, labels):
+    """The spec with a bullet Label Set rewritten as the template's two-column table.
+
+    Only a Label Set whose every non-blank line is a ``- <label>: <definition>`` bullet
+    (bold or backticked names too) naming each of ``labels`` once is rewritten; the
+    labels keep the spelling given in ``labels`` and the order of the bullets; a ``|`` in a
+    label or a definition gets a backslash before it, which the labeling job reads back as
+    a literal ``|`` and not a column break. A
+    ``Label Set`` section is used when there is one; otherwise an ``Entity Types`` or
+    ``Types`` section (an NER spec names its entity types there, and so may a
+    classification spec), whose heading is then renamed ``Label Set`` at the same level,
+    since the labeling job reads only a ``Label Set`` heading. Any other spec, including
+    one that already has a table, is returned unchanged, and so is one with a row made only
+    of dashes, colons and spaces (a ``-`` label with no definition), which the job would
+    read as a separator row.
+    """
+    match = _LABEL_SET_SECTION.search(spec)
+    heading = match.group(1) if match else None
+    body = 2
+    if not match:
+        match = _TYPES_SECTION.search(spec)
+        heading = f"{match.group(2)} Label Set\n" if match else None
+        body = 3
+    if not match or not labels:
+        return spec
+    wanted = {str(label).lower(): str(label) for label in labels}
+    rows, seen = [], set()
+    for line in match.group(body).splitlines():
+        if not line.strip():
+            continue
+        bullet = _LABEL_BULLET.match(line.strip())
+        if not bullet:
+            return spec
+        raw_name = bullet.group("name").strip(": \t")
+        name = raw_name.strip("*`: \t").lower()
+        if name not in wanted or name in seen:
+            return spec
+        seen.add(name)
+        definition = _bullet_definition(raw_name, bullet.group("definition"))
+        label = wanted[name].replace("|", "\\|")  # as the definition: not a column break
+        row = f"| {label} | {definition} |"
+        if set(row.replace("|", "").strip()) <= set("-: "):
+            return spec  # the job would read this row as the table's separator and skip it
+        rows.append(row)
+    if seen != set(wanted):
+        return spec
+    table = "\n".join(["", "| Label | Definition |", "|---|---|", *rows, "", ""])
+    return spec[: match.start(1)] + heading + table + spec[match.end(body) :]
+
+
 def _row_text(row, text_fields):
     """A row's input field(s) on one line, capped at 400 characters.
 
@@ -179,15 +371,17 @@ directly above it - never leave a `###` section between two `##` sections withou
 its parent):
 1. `## Use Case Context` - one or two lines describing the labeling task from the \
 task description above: what data is being labeled and how the labels will be used \
-(e.g. fine-tuning, evaluation, analytics). Use a placeholder where a detail is unknown.
+(e.g. fine-tuning, evaluation, analytics). Omit a detail you do not know rather than \
+writing a placeholder.
 2. `## Quality Standards` - one or two lines of high-level quality criteria (e.g. \
 label accuracy, consistency across similar inputs, coverage of the confusable pairs \
 below). Keep it brief.
 3. `## Input Data` - one line describing the corpus being labeled (input field, \
-domain) from the task description; use a placeholder where a detail is unknown.
+domain) from the task description; omit a detail you do not know rather than writing \
+a placeholder.
 4. `### Labelled Seed` (nested under `## Input Data`) - one line noting the labeled \
-seed these rules were induced from (ground-truth field, approximate size); use a \
-placeholder where unknown.
+seed these rules were induced from (ground-truth field, approximate size); omit a \
+detail you do not know rather than writing a placeholder.
 5. `## Labelling Configuration` - the parent section holding the label set and rules \
 below; no prose of its own is required.
 6. `### Label Set` (nested under `## Labelling Configuration`) - restate the label \
@@ -303,7 +497,7 @@ Write a markdown labeling spec with EXACTLY these sections, in this order, using
 these exact headers AND heading levels (each `###` section MUST be nested under the \
 `##` section shown directly above it):
 1. `## Use Case Context` - one or two lines on what is being scored and how the \
-scores will be used. Use a placeholder where a detail is unknown.
+scores will be used. Omit a detail you do not know rather than writing a placeholder.
 2. `## Quality Standards` - one or two lines (rank agreement with expert scores, \
 consistent use of the whole scale).
 3. `## Input Data` - one line describing the input field(s) and domain.
@@ -419,7 +613,9 @@ follow to reproduce these labels on NEW unseen text.
 
 Write a markdown labeling spec with:
 1. A one-line task description.
-2. The type list with a one-line definition each.
+2. A `### Label Set` section listing the entity types as a `| Label | Definition |` \
+table, one row per type, using these type names exactly: {labels}. The labeling job \
+reads the entity types from this table and refuses a spec without it.
 3. For EACH type, 2-4 concrete discriminating rules drawn from the contexts above \
 (what cues push a span INTO this type vs a confusable other type). Be specific, not generic.
 4. A "Type-vs-type tie-breakers" section for the ambiguous cases the examples reveal.
@@ -575,7 +771,8 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             task=task,
             gt_key=gt_field,
         )
-        spec = _safe_spec_text(call(prompt, model_id, region))
+        spec = _strip_outer_fence(_safe_spec_text(call(prompt, model_id, region)))
+        notes.extend(_placeholder_warnings(spec))
         summary = {
             "task": task,
             "levels": [format_level(v) for v in anchors],
@@ -623,7 +820,9 @@ def induce_spec(  # pylint: disable=too-many-locals,too-many-branches,too-many-a
             label_key=gt_field,
             reply_keys_line=reply_keys_line,
         )
-    spec = _safe_spec_text(call(prompt, model_id, region))
+    spec = _strip_outer_fence(_safe_spec_text(call(prompt, model_id, region)))
+    spec = _label_set_as_table(spec, labels)
+    notes.extend(_placeholder_warnings(spec))
     summary = {"labels": labels, "induce_rows": len(rows), "chars": len(spec)}
     return InducedSpec(spec=spec, prompt=prompt, summary=summary, warnings=notes)
 

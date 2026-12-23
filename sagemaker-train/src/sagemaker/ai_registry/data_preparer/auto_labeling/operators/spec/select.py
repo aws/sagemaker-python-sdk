@@ -34,6 +34,7 @@ breakdowns it is a no-op.
 
 from __future__ import absolute_import
 
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -51,6 +52,9 @@ EXPECTED_SHAPE = (
 )
 # Finer gains are within the noise a small val split can resolve.
 DEFAULT_MIN_GAIN = 0.02
+# Mirrors operators/job/round.py: below this many val rows per class on average, the val
+# split is too small to rank specs, so a refined spec is not shipped over the initial one.
+VAL_ROWS_PER_CLASS_FLOOR = 5
 ITERS_ALIAS_WARNING = (
     "select_best_spec: warning: top-level 'iterations' is a deprecated "
     "alias for 'iters'; rename the key to 'iters'."
@@ -258,7 +262,11 @@ def _decision(initial, res, min_gain, per_type_tol) -> SpecDecision:
 
 
 def select(
-    data: Any, min_gain: float = DEFAULT_MIN_GAIN, per_type_tol: Optional[float] = None
+    data: Any,
+    min_gain: float = DEFAULT_MIN_GAIN,
+    per_type_tol: Optional[float] = None,
+    val_counts: Optional[Dict[Any, int]] = None,
+    require_dev_gain: bool = False,
 ) -> SpecDecision:
     """Pick which spec ships: the gold gate (val + the do-no-harm floor).
 
@@ -267,17 +275,35 @@ def select(
     held-out number optimistic. Its ``spec`` is what the corpus run uses.
 
     Args:
-        data: ``{"initial": {"spec", "val", "breakdown"?}, "iters": [{"spec", "val",
-            "breakdown"?}, ...]}``. ``val`` is the val job's ``HeldOutAccuracy``;
-            ``breakdown`` is that job's per-class or per-type F1, for the per-type floor.
-            Every ``val`` must be a number: a candidate whose scoring failed is left
-            out of the document, not passed as ``null``.
+        data: ``{"initial": {"spec", "val", "breakdown"?, "dev"?}, "iters": [{"spec",
+            "val", "breakdown"?, "dev"?}, ...]}``. ``val`` is the val job's
+            ``HeldOutAccuracy``; ``breakdown`` is that job's per-class or per-type F1,
+            for the per-type floor; ``dev`` is the dev-split accuracy, read only by the
+            ``require_dev_gain`` guard. Every ``val`` must be a number: a candidate
+            whose scoring failed is left out of the document, not passed as ``null``.
         min_gain: The least val improvement that prefers a refined spec over the
             initial one. The 0.02 default is the noise a small val split can resolve;
             a finer gain is treated as no improvement.
         per_type_tol: When set and breakdowns are present, reject a refined spec that
             regresses any initially-passing type by more than this, even if aggregate
             val improved.
+        val_counts: The val split's rows per class. When given and the split averages
+            fewer than ``VAL_ROWS_PER_CLASS_FLOOR`` rows per class, the val scores are
+            too noisy to rank specs, so the initial spec ships (do no harm). ``None``
+            (the default) keeps the prior behavior: rank on val regardless of size. An
+            empty mapping (for example, counts read from a missing val file) means the
+            counts are unknown and is treated like ``None``.
+        require_dev_gain: Opt-in both-splits guard, **off by default** so the decision
+            is unchanged unless asked for. When ``True`` and both the initial spec and
+            the chosen refined spec carry a ``dev`` score, a refined spec ships only if
+            it also beats the initial spec on dev by ``min_gain``; a val-only gain that
+            dev does not confirm ships the initial spec instead. A 0.02-0.03 val gain on
+            a small val split is often sampling noise (earlier val-only picks
+            that lost 11-15 proof points), and the guard is expected to block picks like
+            those; that effect is not measured. Dev is a weak confirmation, since the
+            refiner edits against dev failures, so dev leans toward the refined spec. With
+            no finite ``dev`` scores the guard cannot run and adds a warning rather than
+            changing the decision.
 
     Returns:
         A :class:`SpecDecision`: ``ship`` is ``refined`` or ``initial``, ``spec`` the
@@ -301,6 +327,26 @@ def select(
     initial = data["initial"]
     iters = data.get("iters", [])
 
+    if val_counts and iters:
+        n_classes = max(1, len(val_counts))
+        total = sum(val_counts.values())
+        if total / n_classes < VAL_ROWS_PER_CLASS_FLOOR:
+            spec = initial["spec"]
+            decision = SpecDecision(
+                ship="initial",
+                spec=spec,
+                val=initial["val"],
+                min_gain=min_gain,
+                reason=(
+                    f"val too small to rank specs: {total} rows for {n_classes} class(es) "
+                    f"(< {VAL_ROWS_PER_CLASS_FLOOR} per class); shipping initial (do no harm)"
+                ),
+                per_type_tol=per_type_tol,
+                shipped_spec_file=os.path.basename(spec) if spec else None,
+            )
+            decision.warnings = notes
+            return decision
+
     def _skip(cand):
         if per_type_tol is None:
             return None
@@ -309,6 +355,56 @@ def select(
     res = select_with_floor(initial["val"], iters, min_gain, skip=_skip)
     decision = _decision(initial, res, min_gain, per_type_tol)
     decision.warnings = notes
+    if require_dev_gain and decision.ship == "refined":
+        decision = _apply_dev_guard(decision, initial, res["best"], min_gain, per_type_tol, notes)
+    return decision
+
+
+def _finite_score(value):
+    """Whether ``value`` is a usable score: an int or float, not a bool, and finite."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _apply_dev_guard(decision, initial, best, min_gain, per_type_tol, notes):
+    """The opt-in both-splits guard: confirm a val win on the dev split or ship initial.
+
+    Both the initial spec and the chosen refined spec must carry a finite numeric
+    ``dev``; with either missing, non-numeric, a bool, NaN or infinite, the guard cannot
+    run and only warns. A refined spec whose dev gain is below ``min_gain`` is overridden
+    to the initial spec, keeping the decision's ``per_type_rejected`` record.
+    """
+    init_dev = initial.get("dev")
+    best_dev = (best or {}).get("dev")
+    if not _finite_score(init_dev) or not _finite_score(best_dev):
+        decision.warnings = list(notes) + [
+            "select: require_dev_gain is set but a finite numeric 'dev' score is missing on "
+            "the initial spec or the chosen spec; shipped on val only (dev gain unchecked)"
+        ]
+        return decision
+    dev_gain = best_dev - init_dev
+    if dev_gain < min_gain:
+        spec = initial["spec"]
+        out = SpecDecision(
+            ship="initial",
+            spec=spec,
+            val=initial["val"],
+            initial_val=initial["val"],
+            best_refined_val=best["val"],
+            gain=round(decision.gain, 4) if decision.gain is not None else None,
+            min_gain=min_gain,
+            reason=(
+                f"both-splits guard: refined spec gained {decision.gain} on val but dev did "
+                f"not confirm it (dev {init_dev} -> {best_dev}, gain {dev_gain:.4f} "
+                f"< min_gain {min_gain}); shipping initial"
+            ),
+            per_type_tol=per_type_tol,
+            per_type_rejected=decision.per_type_rejected,
+            shipped_spec_file=os.path.basename(spec) if spec else None,
+            selection_mode="gold-gate+dev-guard",
+        )
+        out.warnings = notes
+        return out
+    decision.selection_mode = "gold-gate+dev-guard"
     return decision
 
 
@@ -325,6 +421,8 @@ def select_labeling_spec(
     scores: Optional[Dict[str, Any]] = None,
     min_gain: float = DEFAULT_MIN_GAIN,
     per_type_tol: Optional[float] = None,
+    val_counts: Optional[Dict[Any, int]] = None,
+    require_dev_gain: bool = False,
     out: Optional[str] = None,
 ) -> SpecDecision:
     """Pick the spec that ships from the refinement rounds, and write it as the project's spec.
@@ -353,6 +451,12 @@ def select_labeling_spec(
         min_gain: The do-no-harm floor: the val gain a refined spec needs to ship.
         per_type_tol: With per-class breakdowns, reject a refined spec that regresses a
             passing class by more than this.
+        val_counts: The val split's rows per class; when the split is below the
+            per-class floor, the initial spec ships. ``None`` keeps the prior behavior.
+        require_dev_gain: Opt-in both-splits guard (off by default); forwarded to
+            :func:`select`. A refined spec must also beat the initial spec on the dev
+            split to ship. Both ``rounds`` forms carry each round's dev accuracy as ``dev``;
+            a ``scores`` document must carry it itself.
         out: Where the shipped spec is copied; ``<project_dir>/labeling_spec.md`` when ``None``.
 
     Returns:
@@ -382,6 +486,7 @@ def select_labeling_spec(
                         "val": r.val_accuracy,
                         "val_macro_f1": r.val_macro_f1,
                         "breakdown": r.val.breakdown or None,
+                        "dev": r.dev.accuracy if r.dev is not None else None,
                     }.items()
                     if v is not None
                 }
@@ -393,7 +498,13 @@ def select_labeling_spec(
     scores_path = os.path.join(project_dir, "scores.json")
     with open(scores_path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps(scores, indent=2) + "\n")
-    decision = select(scores, min_gain=min_gain, per_type_tol=per_type_tol)
+    decision = select(
+        scores,
+        min_gain=min_gain,
+        per_type_tol=per_type_tol,
+        val_counts=val_counts,
+        require_dev_gain=require_dev_gain,
+    )
     decision_path = os.path.join(project_dir, "work", "decision.json")
     os.makedirs(os.path.dirname(decision_path), exist_ok=True)
     with open(decision_path, "w", encoding="utf-8") as fh:

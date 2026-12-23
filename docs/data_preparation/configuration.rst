@@ -122,9 +122,12 @@ What each grant is for:
 ``s3:GetObject`` / ``s3:PutObject``
   Read the input dataset and write job output. Note the ``/*`` suffix — these
   are object-level actions and do not apply to the bucket ARN itself.
+  When a job fails with the service's generic message, ``s3:GetObject`` on the output
+  prefix also lets the SDK read the container's reason from ``report.json``.
 
 ``s3:ListBucket``
-  Enumerate objects under the input prefix.
+  Enumerate objects under the input prefix, and under the output prefix to find
+  ``report.json`` when a job fails with the generic message.
 
 ``s3:GetBucketLocation``
   Easy to miss, and its absence is not obvious: the job proceeds through

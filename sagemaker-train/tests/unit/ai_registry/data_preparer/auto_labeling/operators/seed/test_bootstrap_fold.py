@@ -459,3 +459,40 @@ class TestCheckFold:
             ["3"],
         )
         assert rep["sample_rows"] == 4 and not rep["ok"]
+
+
+class TestCertificateValid:
+    @staticmethod
+    def _calibrated_fold(**kwargs):
+        sample = [
+            {"id": f"c{i}", "text": "t", "label": "pos", "split": "spot_check"} for i in range(29)
+        ]
+        return B.fold_human_labels(sample, _returns(29, 0), job_status="Certified", **kwargs)
+
+    def test_a_false_certificate_valid_says_there_is_no_certificate(self):
+        _, rep = self._calibrated_fold(certificate_valid=False)
+        assert rep["certificate_valid"] is False
+        assert rep["spot_check_failed"] is False
+        msg = B.spot_check_message(rep)
+        assert msg.startswith("no certificate: the labeling job's certificate never held")
+        assert "whatever the spot-check finds" in msg and "stands" not in msg
+        assert msg.endswith("Do not state an accuracy figure.\n")
+
+    def test_a_false_certificate_valid_beats_a_withdrawal_and_an_incomplete_review(self):
+        sample = [
+            {"id": f"c{i}", "text": "t", "label": "pos", "split": "spot_check"} for i in range(29)
+        ]
+        for labels in (_returns(29, 7), _returns(10, 0)):
+            _, rep = B.fold_human_labels(
+                sample, labels, job_status="Certified", certificate_valid=False
+            )
+            assert B.spot_check_message(rep).startswith("no certificate:")
+
+    @pytest.mark.parametrize("flag", [None, True])
+    def test_none_and_true_leave_the_report_and_message_unchanged(self, flag):
+        base_rows, base = self._calibrated_fold()
+        rows, rep = self._calibrated_fold(certificate_valid=flag)
+        assert (rows, rep) == (base_rows, base)
+        assert "certificate_valid" not in rep
+        assert B.spot_check_message(rep) == B.spot_check_message(base)
+        assert B.spot_check_message(rep).endswith("the certificate stands.\n")

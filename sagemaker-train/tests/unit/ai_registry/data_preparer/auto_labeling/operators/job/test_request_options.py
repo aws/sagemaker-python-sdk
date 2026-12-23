@@ -59,6 +59,7 @@ def _round_trip(doc):
             }
         },
         {"Routing": {"ReviewDatasetName": "tickets-review"}, "Scoring": {"Target": 0.9}},
+        {"Routing": {"ReviewDatasetName": "tickets-review", "MaxReviewRows": 200}},
         {"Demos": {"S3Uri": "s3://b/demos.jsonl"}},
         {"EvaluationData": {"LabelField": "gt_label", "S3Uri": "s3://b/gold.jsonl"}},
         {"Confidence": {"Method": "verbalized"}},
@@ -81,3 +82,65 @@ def test_a_config_key_the_typed_options_do_not_take_is_refused():
     doc = _doc(SomethingNew={"x": 1})
     with pytest.raises(R.LabelingRequestError, match="SomethingNew"):
         R.labeling_options_from_document(doc)
+
+
+def _routed(**kw):
+    return R.build_labeling_request(
+        task="classification",
+        text_fields=["text"],
+        spec_s3_uri="s3://b/spec.md",
+        model_ids=["model-a", "model-b"],
+        dataset_name="tickets",
+        output_s3_uri="s3://b/out/",
+        input_s3_uri="s3://b/in.jsonl",
+        **kw,
+    )
+
+
+def test_max_review_rows_is_sent_in_routing_only_when_set():
+    plain = _routed(review_dataset_name="tickets-review")
+    assert plain["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"] == {
+        "ReviewDatasetName": "tickets-review"
+    }
+    assert "max_review_rows" not in R.request_summary(plain)
+    capped = _routed(review_dataset_name="tickets-review", max_review_rows=200)
+    assert capped["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"] == {
+        "ReviewDatasetName": "tickets-review",
+        "MaxReviewRows": 200,
+    }
+    assert R.request_summary(capped)["max_review_rows"] == 200
+
+
+@pytest.mark.parametrize("bad", [0, -1, -(10**12), True, False, 2.0, 2.5, "10", [3], float("nan")])
+def test_max_review_rows_must_be_a_positive_integer(bad):
+    with pytest.raises(R.LabelingRequestError, match="MaxReviewRows must be an integer"):
+        _routed(review_dataset_name="tickets-review", max_review_rows=bad)
+
+
+def test_max_review_rows_needs_routing():
+    with pytest.raises(R.LabelingRequestError, match="needs Routing.ReviewDatasetName"):
+        R.build_labeling_request(
+            task="classification",
+            text_fields=["text"],
+            spec_s3_uri="s3://b/spec.md",
+            model_ids=["model-a"],
+            dataset_name="tickets",
+            output_s3_uri="s3://b/out/",
+            input_s3_uri="s3://b/in.jsonl",
+            max_review_rows=10,
+        )
+
+
+def test_a_document_with_a_null_max_review_rows_is_refused():
+    """The service refuses "MaxReviewRows": null by name, so the document is not submitted without it."""
+    doc = _routed(review_dataset_name="tickets-review")
+    doc["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]["MaxReviewRows"] = None
+    with pytest.raises(R.LabelingRequestError, match="MaxReviewRows is null"):
+        R.labeling_options_from_document(doc)
+
+
+def test_a_large_max_review_rows_is_sent_unchanged_and_round_trips():
+    huge = 10**30
+    doc = _routed(review_dataset_name="tickets-review", max_review_rows=huge)
+    assert doc["GenerationConfig"]["DatasetOptions"]["Config"]["Routing"]["MaxReviewRows"] == huge
+    assert _round_trip(doc) == doc["GenerationConfig"]["DatasetOptions"]

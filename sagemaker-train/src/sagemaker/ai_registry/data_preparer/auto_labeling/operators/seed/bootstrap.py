@@ -1101,11 +1101,19 @@ def review_window(  # pylint: disable=too-many-arguments
     return {"started_at": started, "expires_at": expires, "closed": closed}
 
 
+_NO_CERTIFICATE_TEXT = (
+    "no certificate: the labeling job's certificate never held, whatever the spot-check "
+    "finds. Do not state an accuracy figure.\n"
+)
+
+
 def spot_check_message(report: Mapping[str, Any]) -> str:
     """The one-line verdict for a fold report's spot-check, by its basis.
 
     A calibrated run withdraws or keeps the certificate; a run routed on the bar has
-    none, so a failure says the auto-accepted rows do not meet the 0.85 bar.
+    none, so a failure says the auto-accepted rows do not meet the 0.85 bar. A report
+    folded with ``certificate_valid=False`` says there is no certificate, whatever the
+    spot-check finds.
 
     Example::
 
@@ -1122,6 +1130,8 @@ def spot_check_message(report: Mapping[str, Any]) -> str:
         The message, ending in a newline.
     """
     sc = report["spot_check"]
+    if report.get("certificate_valid") is False:
+        return _NO_CERTIFICATE_TEXT
     if sc.get("status") == SPOT_CHECK_INCOMPLETE:
         # Blind until the review is complete: the spot-check conflict count, like the
         # error count, changes when a spot-check row is answered (see _remaining_text).
@@ -1270,6 +1280,7 @@ def fold_human_labels(  # noqa: C901
     known_spot_check: Optional[Mapping[str, Any]] = None,
     review_closed: Optional[str] = None,
     review_closed_earlier: bool = False,
+    certificate_valid: Optional[bool] = None,
 ) -> Tuple[List[Dict], Dict[str, Any]]:
     """Merge the rows people reviewed with the labels they returned into seed rows.
 
@@ -1323,6 +1334,10 @@ def fold_human_labels(  # noqa: C901
             it is open.
         review_closed_earlier: An earlier fold already closed this review
             (``review_window``'s ``closed_earlier``): it stays failed.
+        certificate_valid: The corpus run's ``labeled_dataset.json`` ``certificate_valid``
+            (``deliverable.get("certificate_valid")``). ``False`` writes it to the report
+            and :func:`spot_check_message` then says there is no certificate; ``None``
+            or ``True`` change nothing.
 
     Returns:
         ``(seed_rows, report)``.
@@ -1440,6 +1455,8 @@ def fold_human_labels(  # noqa: C901
         "per_provenance_kept": dict(sorted(per_prov.items())),
         "per_class_kept": dict(sorted(per_class.items(), key=lambda kv: str(kv[0]))),
     }
+    if certificate_valid is False:
+        report["certificate_valid"] = False
     if multi:
         report["multi_annotation_agreed"] = multi
     if conflicts:

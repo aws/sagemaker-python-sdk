@@ -298,3 +298,58 @@ def test_read_first_row_follows_a_corpus_ref_pointer(tmp_path, monkeypatch):
     bad.write_text("{}")
     with pytest.raises(DataPreparerOperatorError, match="source_s3_uri"):
         ii.read_first_row(str(bad))
+
+
+class TestReservedDataColumns:
+    """Non-text input columns the job writes are flagged, and the no-id warning
+    notes that positional ids change on reorder/filter."""
+
+    def test_numeric_and_list_reserved_columns_are_flagged(self):
+        row = {"id": "x", "text": "hi", "n_responders": 3, "jury_votes": []}
+        cols = ii.reserved_data_columns(row)
+        assert "n_responders" in cols and "jury_votes" in cols
+        assert "text" not in cols and "id" not in cols
+
+    def test_ner_span_check_columns_are_flagged(self):
+        # The job writes these three on NER rows, so an input column of that name is replaced.
+        row = {
+            "id": "x",
+            "text": "hi",
+            "n_boundary_disagreements": 1,
+            "n_spans_unanchored": 0,
+            "n_spans_case_only": 2,
+        }
+        assert sorted(ii.reserved_data_columns(row)) == [
+            "n_boundary_disagreements",
+            "n_spans_case_only",
+            "n_spans_unanchored",
+        ]
+
+    def test_inspect_warns_on_reserved_data_columns(self, tmp_path):
+        p = tmp_path / "corpus.jsonl"
+        p.write_text(
+            json.dumps({"id": "x", "text": "hi", "n_responders": 3, "jury_votes": []}) + "\n"
+        )
+        rep = ii.inspect(corpus=str(p))
+        assert rep.corpus["reserved_data_fields"] == ["n_responders", "jury_votes"]
+        assert any("job writes on the labeled row" in w for w in rep.warnings)
+
+    def test_no_id_warning_mentions_reorder(self, tmp_path):
+        p = tmp_path / "corpus.jsonl"
+        p.write_text(json.dumps({"text": "hi"}) + "\n")
+        rep = ii.inspect(corpus=str(p))
+        assert any("reordered or filtered" in w for w in rep.warnings)
+
+
+def test_reserved_data_columns_skip_gt_private_and_unicode_names():
+    from sagemaker.ai_registry.data_preparer.auto_labeling.operators.inspect import inputs as ii
+
+    row = {
+        "id": "1",
+        "texte_\u00e9": "x",
+        "gt_label": "a",
+        "_x": 1,
+        "n_responders": 0,
+        "source": "web",
+    }
+    assert ii.reserved_data_columns(row) == ["n_responders", "source"]

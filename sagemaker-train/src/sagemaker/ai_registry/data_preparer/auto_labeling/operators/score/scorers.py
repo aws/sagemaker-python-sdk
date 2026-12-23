@@ -193,7 +193,7 @@ def span_multiset(entities: Any) -> Counter:
 def score_ner(pairs: Sequence[Pair]) -> ScoreResult:
     """Entity-level micro-F1 on ``(type, text)`` spans (primary) and per-type F1.
 
-    The job's row rule (span sets equal) is the accuracy.
+    The job's row rule (span multisets equal) is the accuracy.
     """
     scored = [(p, g) for p, g in pairs if g is not None]
     m = metrics.multiset_micro_f1((span_multiset(p), span_multiset(g)) for p, g in scored)
