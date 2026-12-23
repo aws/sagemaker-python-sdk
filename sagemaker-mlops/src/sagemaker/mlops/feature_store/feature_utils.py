@@ -308,6 +308,7 @@ def download_csv_from_s3(
     s3_uri: str,
     session: Session,
     kms_key: str = None,
+    dtype: Optional[Dict[str, str]] = None,
 ) -> DataFrame:
     """Download CSV from S3 and return as DataFrame.
 
@@ -315,6 +316,7 @@ def download_csv_from_s3(
         s3_uri: S3 URI of the CSV file.
         session: Session instance for boto calls.
         kms_key: KMS key for decryption (default: None).
+        dtype: Optional pandas types for declared feature columns.
 
     Returns:
         DataFrame with CSV contents.
@@ -328,14 +330,13 @@ def download_csv_from_s3(
     )
 
     local_file = s3_uri.split("/")[-1]
-    df = pd.read_csv(local_file)
-    os.remove(local_file)
-
-    metadata_file = f"{local_file}.metadata"
-    if os.path.exists(metadata_file):
-        os.remove(metadata_file)
-
-    return df
+    try:
+        return pd.read_csv(local_file, dtype=dtype)
+    finally:
+        os.remove(local_file)
+        metadata_file = f"{local_file}.metadata"
+        if os.path.exists(metadata_file):
+            os.remove(metadata_file)
 
 
 def get_session_from_role(region: str, assume_role: str = None) -> Session:
