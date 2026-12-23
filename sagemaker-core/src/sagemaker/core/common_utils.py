@@ -42,8 +42,7 @@ import botocore
 from botocore.utils import merge_dicts
 from botocore import exceptions
 from botocore.exceptions import ClientError
-from six.moves.urllib import parse
-from six import viewitems
+from urllib import parse
 
 import sagemaker
 
@@ -2067,7 +2066,7 @@ def flatten_dict(
     flat_dict = {}
 
     def _flatten(_d, depth, parent=None):
-        key_value_iterable = viewitems(_d)
+        key_value_iterable = _d.items()
         has_item = False
         for key, value in key_value_iterable:
             has_item = True
@@ -2108,7 +2107,7 @@ def unflatten_dict(d: Dict[str, Any]) -> Dict[str, Any]:
     """
 
     unflattened_dict = {}
-    for flat_key, value in viewitems(d):
+    for flat_key, value in d.items():
         key_tuple = flat_key
         nested_set_dict(unflattened_dict, key_tuple, value)
 

@@ -20,9 +20,8 @@ import sys
 import tempfile
 from abc import ABCMeta
 from abc import abstractmethod
-from six import with_metaclass
 
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 import sagemaker.core
 
@@ -94,7 +93,7 @@ def get_batch_strategy_instance(strategy, splitter):
     raise ValueError('Invalid Batch Strategy: %s - Valid Strategies: "SingleRecord", "MultiRecord"')
 
 
-class DataSource(with_metaclass(ABCMeta, object)):
+class DataSource(metaclass=ABCMeta):
     """Placeholder docstring"""
 
     @abstractmethod
@@ -201,7 +200,7 @@ class S3DataSource(DataSource):
         return self.files.get_root_dir()
 
 
-class Splitter(with_metaclass(ABCMeta, object)):
+class Splitter(metaclass=ABCMeta):
     """Placeholder docstring"""
 
     @abstractmethod
@@ -296,7 +295,7 @@ class RecordIOSplitter(Splitter):
                 yield record
 
 
-class BatchStrategy(with_metaclass(ABCMeta, object)):
+class BatchStrategy(metaclass=ABCMeta):
     """Placeholder docstring"""
 
     def __init__(self, splitter):

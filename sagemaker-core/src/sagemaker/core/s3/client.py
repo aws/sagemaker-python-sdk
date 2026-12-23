@@ -22,7 +22,7 @@ from datetime import datetime
 from functools import reduce
 from typing import Iterator, Optional, Tuple, Union
 
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 from sagemaker.core.helper.session_helper import Session
 
 logger = logging.getLogger("sagemaker")

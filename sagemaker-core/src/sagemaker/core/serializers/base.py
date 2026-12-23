@@ -22,7 +22,6 @@ import json
 import sys
 import numpy as np
 from pandas import DataFrame
-from six import with_metaclass
 
 # Lazy import to avoid circular dependency with amazon modules
 # from sagemaker.core.serializers.utils import write_numpy_to_dense_tensor
@@ -58,7 +57,7 @@ class BaseSerializer(abc.ABC):
         """The MIME type of the data sent to the inference endpoint."""
 
 
-class SimpleBaseSerializer(with_metaclass(abc.ABCMeta, BaseSerializer)):
+class SimpleBaseSerializer(BaseSerializer):
     """Abstract base class for creation of new serializers.
 
     This class extends the API of :class:~`sagemaker.serializers.BaseSerializer` with more

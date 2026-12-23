@@ -14,8 +14,9 @@
 
 The "module imports without torch" tests use subprocess instead of
 importlib.reload to avoid poisoning the class hierarchy in the current
-process.  six.with_metaclass + old-style super() breaks when a module
-is reloaded because the class identity changes, causing
+process.  The explicit ``super(Class, self)`` calls in the serializers and
+deserializers break when a module is reloaded because the class identity
+changes, causing
 ``TypeError: super(type, obj): obj must be an instance or subtype of type``
 in subsequent tests that instantiate serializers/deserializers.
 """
@@ -58,7 +59,7 @@ def test_serializer_module_imports_without_torch():
     """Verify that non-torch serializers can be imported and instantiated without torch.
 
     Runs in a subprocess to avoid polluting the current process's class
-    hierarchy via importlib.reload (which breaks six.with_metaclass).
+    hierarchy via importlib.reload (which breaks explicit super() calls).
     """
     code = textwrap.dedent("""\
         import sys

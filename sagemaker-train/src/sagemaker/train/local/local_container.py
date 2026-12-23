@@ -47,7 +47,7 @@ from sagemaker.core.common_utils import (
 from sagemaker.core.utils.utils import Unassigned
 from sagemaker.core.shapes import DataSource
 
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 # Constant defined here to avoid importing from sagemaker.serve.model
 # which would unnecessarily load deployment-related dependencies
