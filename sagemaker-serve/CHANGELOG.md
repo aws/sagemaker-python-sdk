@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.34.0 (2026-12-23)
+
+### Bug Fixes
+
+- fix(serve): read async failure file as text instead of deserializing it (#6638)
+- fix: reuse the caller's LocalSession for local model and endpoint operations in ModelBuilder (#6646)
+- fix: skip user-agent decoration when the client has no _user_agent_creator (#6603)
+
+### Tests
+
+- fix(ci): fix the tests and codestyle-test failures (#6664)
+
+
 ## v1.33.0 (2026-12-16)
 
 ### Bug Fixes

@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.34.0 (2026-12-23)
+
+### New Features
+
+- feature: add an inference proxy for RFT rollouts (#6659)
+- feat(train): telemetry for training sessions, MT RFT and budget (#6654)
+- feat(train): support stopping_condition (MaxRuntimeInSeconds) in MultiTurnRLTrainer (#6661)
+
+### Bug Fixes
+
+- fix: replace six with stdlib equivalents in core and train (#6682)
+- fix: honor trailing serialize_output_to_json in invoke_function (#6684)
+- fix: prevent invoke_function from parsing pipeline parameter values as options (#6668)
+- fix: harden MPI driver environment setup (#6671)
+- fix: tighten evaluation pipeline definition handling (#6670)
+
+### Tests
+
+- fix(ci): fix the tests and codestyle-test failures (#6664)
+
+
 ## v1.33.0 (2026-12-16)
 
 ### New Features
