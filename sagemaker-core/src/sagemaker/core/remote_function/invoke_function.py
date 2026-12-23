@@ -64,17 +64,23 @@ def _parse_args(args):
     if args is not None and "--property_references" in args:
         marker = args.index("--property_references")
         property_references = args[marker + 1 :]
-        run_in_context = None
-        # The SDK appends "--run_in_context <value>" after all property-reference
-        # pairs, so it is the trailing key/value when present. Everything else
-        # after the marker is caller-controlled data, not an option.
-        if len(property_references) >= 2 and property_references[-2] == "--run_in_context":
-            run_in_context = property_references[-1]
-            property_references = property_references[:-2]
+        # The SDK appends "--run_in_context <value>" and then
+        # "--serialize_output_to_json true" after all property-reference pairs, so
+        # peel them off the end in reverse order. Everything else after the marker
+        # is caller-controlled data, not an option.
+        trailing = {}
+        for option in ("--serialize_output_to_json", "--run_in_context"):
+            if len(property_references) >= 2 and property_references[-2] == option:
+                trailing[option] = property_references[-1]
+                property_references = property_references[:-2]
         parsed, _ = parser.parse_known_args(args[:marker])
         parsed.property_references = property_references
-        if run_in_context is not None:
-            parsed.run_in_context = run_in_context
+        if "--run_in_context" in trailing:
+            parsed.run_in_context = trailing["--run_in_context"]
+        if "--serialize_output_to_json" in trailing:
+            parsed.serialize_output_to_json = (
+                str(trailing["--serialize_output_to_json"]).lower() == "true"
+            )
         return parsed
 
     parsed, _ = parser.parse_known_args(args)
