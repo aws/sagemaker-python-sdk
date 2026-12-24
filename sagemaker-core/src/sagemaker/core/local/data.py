@@ -356,20 +356,49 @@ class MultiRecordStrategy(BatchStrategy):
         Returns:
             generator of records
         """
-        buffer = None
+        empty = None
+        # Keep the records of the current group in a list and join them only
+        # when the group is yielded: joining them for every new record copies
+        # the whole group each time, which is quadratic in its record count.
+        records = []
+        length = 0
+        widest = None
+        # The record that did not fit in the last group and so started this
+        # one, until another non-empty record joins it. Joining empty records
+        # to it gives back that record itself, whose size can differ from the
+        # size of a new str: one-character str such as "\xe9" are shared.
+        first = None
         for element in self.splitter.split(file):
-            if buffer is None:
+            if empty is None:
                 # Match the buffer type to the record type so binary inputs
                 # concatenate correctly instead of raising a TypeError.
-                buffer = b"" if isinstance(element, bytes) else ""
-            if _payload_size_within_limit(buffer + element, size):
-                buffer += element
+                empty = b"" if isinstance(element, bytes) else ""
+            element_widest = _widest_item(empty, element)
+            if not length:
+                group_widest = element_widest
+                payload_size = sys.getsizeof(empty + element)
+            elif first is not None and not element:
+                group_widest = widest
+                payload_size = sys.getsizeof(first + element)
             else:
-                tmp = buffer
-                buffer = element
-                yield tmp
-        if buffer is not None and _validate_payload_size(buffer, size):
-            yield buffer
+                group_widest = max(widest, element_widest)
+                payload_size = _joined_size(group_widest, length + len(element))
+            if size == 0 or payload_size < size * 1024 * 1024:
+                if element:
+                    first = None
+                records.append(element)
+                length += len(element)
+                widest = group_widest
+            else:
+                yield empty.join(records)
+                first = element or None
+                records = [element]
+                length = len(element)
+                widest = element_widest
+        if records:
+            buffer = empty.join(records)
+            if _validate_payload_size(buffer, size):
+                yield buffer
 
 
 class SingleRecordStrategy(BatchStrategy):
@@ -396,6 +425,32 @@ class SingleRecordStrategy(BatchStrategy):
         for element in self.splitter.split(file):
             if _validate_payload_size(element, size):
                 yield element
+
+
+def _widest_item(empty, record):
+    """Return one item that is as wide as the widest item of ``record``.
+
+    That is ``b"a"`` for bytes, and for str its largest character, since the
+    largest character sets how many bytes each character of a str takes.
+
+    Raises:
+        TypeError: If ``record`` cannot be joined to ``empty``, as joining it would.
+    """
+    if isinstance(empty + record[:0], bytes):
+        return b"a"
+    return "a" if record.isascii() else max(record)
+
+
+def _joined_size(widest, length):
+    """Return sys.getsizeof() of ``length`` items joined, the widest being ``widest``.
+
+    The size of a new str or bytes only depends on its length and on how wide
+    its widest item is, so it can be found without building the joined value.
+    It is measured on new two and three item values, since a one item value
+    can be a shared object that also holds a cached UTF-8 copy of itself.
+    """
+    two = sys.getsizeof(widest * 2)
+    return two + (length - 2) * (sys.getsizeof(widest * 3) - two)
 
 
 def _payload_size_within_limit(payload, size):
