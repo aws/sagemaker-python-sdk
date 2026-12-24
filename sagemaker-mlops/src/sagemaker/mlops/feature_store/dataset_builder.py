@@ -9,6 +9,7 @@ import datetime
 import logging
 
 import pandas as pd
+from botocore.exceptions import ClientError
 
 from sagemaker.core.helper.session_helper import Session
 from sagemaker.core.telemetry import Feature, _telemetry_emitter
@@ -868,9 +869,9 @@ class DatasetBuilder:
     ) -> None:
         """Register the output CSV as a SM Dataset (HubContent) for lineage tracking.
 
-        This is a best-effort operation: if it fails due to missing permissions
-        (AccessDeniedException), a warning is logged and the method returns without
-        raising — the primary workflow (returning the CSV) is not affected.
+        Missing-permission failures (AccessDeniedException) are logged and do not
+        block the primary workflow (returning the CSV). Other registration failures
+        (for example invalid hub content payloads) are propagated to the caller.
 
         Args:
             csv_path: S3 path of the generated CSV file.
@@ -893,18 +894,24 @@ class DatasetBuilder:
         timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         dataset_name = f"fs-{base_name}-{timestamp}"
 
+        # Lineage is recorded in the dataset description. Do not send ContentMetadata on the
+        # HubContent document: ImportHubContent rejects that block (see issue #6647).
+        description = (
+            f"Dataset extracted from Feature Groups: {', '.join(source_fg_arns)}. "
+            "ExtractionMethod=FeatureStoreDatasetBuilder"
+        )
+        if query_execution_id:
+            description += f"; AthenaQueryExecutionId={query_execution_id}"
+
         try:
+            from sagemaker.ai_registry.air_constants import DatasetFileFormat
             from sagemaker.ai_registry.dataset import DataSet
 
             DataSet.create(
                 name=dataset_name,
                 source=csv_path,
-                content_metadata={
-                    "SourceFeatureGroups": source_fg_arns,
-                    "ExtractionMethod": "FeatureStoreDatasetBuilder",
-                    "AthenaQueryExecutionId": query_execution_id or "",
-                },
-                description=f"Dataset extracted from Feature Groups: {', '.join(source_fg_arns)}",
+                description=description,
+                dataset_file_format=DatasetFileFormat.CUSTOM,
                 sagemaker_session=self._sagemaker_session,
                 wait=False,
             )
@@ -914,9 +921,14 @@ class DatasetBuilder:
                 source_fg_arns,
             )
         except Exception as e:
-            # Graceful fallback: log warning, don't block the primary workflow
             error_msg = str(e)
-            if "AccessDenied" in error_msg or "not authorized" in error_msg.lower():
+            access_denied = "AccessDenied" in error_msg or "not authorized" in error_msg.lower()
+            if isinstance(e, ClientError):
+                access_denied = (
+                    access_denied
+                    or e.response.get("Error", {}).get("Code") == "AccessDeniedException"
+                )
+            if access_denied:
                 logger.warning(
                     "Unable to register dataset as HubContent due to missing permissions "
                     "(sagemaker:ImportHubContent). Lineage will not be created for this "
@@ -924,9 +936,5 @@ class DatasetBuilder:
                     "permission to your execution role. Error: %s",
                     error_msg,
                 )
-            else:
-                logger.warning(
-                    "Failed to register dataset as HubContent. Lineage will not be created. "
-                    "Error: %s",
-                    error_msg,
-                )
+                return
+            raise
