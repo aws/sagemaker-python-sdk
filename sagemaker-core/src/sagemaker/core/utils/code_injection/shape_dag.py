@@ -163,13 +163,63 @@ SHAPE_DAG = {
                 "shape": "AIRecommendationAdapterDetails",
                 "type": "structure",
             },
+            {
+                "name": "TargetEvaluations",
+                "shape": "AIRecommendationTargetEvaluationList",
+                "type": "list",
+            },
+            {
+                "name": "EstimatedCost",
+                "shape": "AIRecommendationEstimatedCost",
+                "type": "structure",
+            },
         ],
         "type": "structure",
+    },
+    "AIRecommendationAcceleratorLimit": {
+        "members": [
+            {"name": "Selector", "shape": "AIRecommendationNodeSelector", "type": "structure"},
+            {
+                "name": "MaxAcceleratorDevices",
+                "shape": "AIRecommendationGpuCount",
+                "type": "integer",
+            },
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationAcceleratorLimitList": {
+        "member_shape": "AIRecommendationAcceleratorLimit",
+        "member_type": "structure",
+        "type": "list",
     },
     "AIRecommendationAdapterDetails": {
         "members": [
             {"name": "ModelPackageArns", "shape": "AIAdapterModelPackageEntryList", "type": "list"},
             {"name": "S3Uris", "shape": "AIAdapterS3EntryList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationClusterConfig": {
+        "members": [
+            {"name": "ClusterArn", "shape": "AIRecommendationClusterArn", "type": "string"},
+            {"name": "Namespace", "shape": "AIRecommendationNamespace", "type": "string"},
+            {"name": "QueueName", "shape": "AIRecommendationQueueName", "type": "string"},
+            {
+                "name": "PriorityClassName",
+                "shape": "AIRecommendationPriorityName",
+                "type": "string",
+            },
+            {
+                "name": "ComputeAllowance",
+                "shape": "AIRecommendationComputeAllowance",
+                "type": "structure",
+            },
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationComputeAllowance": {
+        "members": [
+            {"name": "NodeLimits", "shape": "AIRecommendationNodeLimitList", "type": "list"}
         ],
         "type": "structure",
     },
@@ -181,11 +231,25 @@ SHAPE_DAG = {
                 "shape": "AICapacityReservationConfig",
                 "type": "structure",
             },
+            {
+                "name": "ClusterConfig",
+                "shape": "AIRecommendationClusterConfig",
+                "type": "structure",
+            },
+            {
+                "name": "ResourceLimits",
+                "shape": "AIRecommendationResourceLimits",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
     "AIRecommendationConstraint": {
-        "members": [{"name": "Metric", "shape": "AIRecommendationMetric", "type": "string"}],
+        "members": [
+            {"name": "Metric", "shape": "AIRecommendationMetric", "type": "string"},
+            {"name": "Stat", "shape": "AIRecommendationStat", "type": "string"},
+            {"name": "Target", "shape": "AIRecommendationTargetValue", "type": "float"},
+        ],
         "type": "structure",
     },
     "AIRecommendationConstraintList": {
@@ -210,6 +274,11 @@ SHAPE_DAG = {
                 "shape": "AIRecommendationMinCpuMemoryRequiredInMb",
                 "type": "integer",
             },
+            {
+                "name": "RoutingConfig",
+                "shape": "AIRecommendationRoutingConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -224,6 +293,19 @@ SHAPE_DAG = {
         "member_shape": "AIRecommendationDeploymentS3Channel",
         "member_type": "structure",
         "type": "list",
+    },
+    "AIRecommendationEstimatedCost": {
+        "members": [
+            {"name": "HourlyPrice", "shape": "AIRecommendationCostValue", "type": "double"},
+            {
+                "name": "CostPerMillionTokens",
+                "shape": "AIRecommendationCostValue",
+                "type": "double",
+            },
+            {"name": "Currency", "shape": "AIRecommendationCurrency", "type": "string"},
+            {"name": "PriceSource", "shape": "AIRecommendationPriceSource", "type": "structure"},
+        ],
+        "type": "structure",
     },
     "AIRecommendationInferenceSpecification": {
         "members": [
@@ -293,6 +375,24 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "AIRecommendationNodeLimit": {
+        "members": [
+            {"name": "Selector", "shape": "AIRecommendationNodeSelector", "type": "structure"},
+            {"name": "MaxNodes", "shape": "AIRecommendationNodeCount", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationNodeLimitList": {
+        "member_shape": "AIRecommendationNodeLimit",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "AIRecommendationNodeSelector": {
+        "members": [
+            {"name": "InstanceType", "shape": "AIRecommendationInstanceType", "type": "string"}
+        ],
+        "type": "structure",
+    },
     "AIRecommendationOptimizationConfigMap": {
         "key_shape": "String",
         "key_type": "string",
@@ -358,6 +458,60 @@ SHAPE_DAG = {
             {"name": "Constraints", "shape": "AIRecommendationConstraintList", "type": "list"}
         ],
         "type": "structure",
+    },
+    "AIRecommendationPriceFilter": {
+        "members": [
+            {"name": "Field", "shape": "AIRecommendationPriceFilterField", "type": "string"},
+            {"name": "Value", "shape": "AIRecommendationPriceFilterValue", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationPriceFilterList": {
+        "member_shape": "AIRecommendationPriceFilter",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "AIRecommendationPriceSource": {
+        "members": [
+            {"name": "ServiceCode", "shape": "AIRecommendationPriceServiceCode", "type": "string"},
+            {"name": "Filters", "shape": "AIRecommendationPriceFilterList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationResourceLimits": {
+        "members": [
+            {
+                "name": "AcceleratorLimits",
+                "shape": "AIRecommendationAcceleratorLimitList",
+                "type": "list",
+            }
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationRoutingConfig": {
+        "members": [
+            {
+                "name": "RoutingStrategy",
+                "shape": "AIRecommendationRoutingStrategy",
+                "type": "string",
+            }
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationTargetEvaluation": {
+        "members": [
+            {"name": "Metric", "shape": "AIRecommendationTargetEvaluationMetric", "type": "string"},
+            {"name": "Stat", "shape": "AIRecommendationStat", "type": "string"},
+            {"name": "Target", "shape": "AIRecommendationTargetValue", "type": "float"},
+            {"name": "Value", "shape": "AIRecommendationMeasuredValue", "type": "double"},
+            {"name": "Result", "shape": "AIRecommendationTargetResult", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "AIRecommendationTargetEvaluationList": {
+        "member_shape": "AIRecommendationTargetEvaluation",
+        "member_type": "structure",
+        "type": "list",
     },
     "AIWorkloadConfigSummary": {
         "members": [
@@ -429,6 +583,13 @@ SHAPE_DAG = {
         "member_shape": "AcceleratorPartitionType",
         "member_type": "string",
         "type": "list",
+    },
+    "AccessControlConfiguration": {
+        "members": [
+            {"name": "Status", "shape": "AccessControlStatus", "type": "string"},
+            {"name": "AdminPrincipalArn", "shape": "RoleArn", "type": "string"},
+        ],
+        "type": "structure",
     },
     "AccessForbidden": {
         "members": [{"name": "Message", "shape": "Message", "type": "string"}],
@@ -517,6 +678,33 @@ SHAPE_DAG = {
         "member_shape": "AddClusterNodeSpecification",
         "member_type": "structure",
         "type": "list",
+    },
+    "AddInferenceGatewayRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"},
+            {"name": "ClusterArn", "shape": "GlobalInferenceGatewayClusterArn", "type": "string"},
+            {
+                "name": "Namespace",
+                "shape": "GlobalInferenceGatewayKubernetesNamespace",
+                "type": "string",
+            },
+            {
+                "name": "Name",
+                "shape": "GlobalInferenceGatewayKubernetesResourceName",
+                "type": "string",
+            },
+        ],
+        "type": "structure",
+    },
+    "AddInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Gateway", "shape": "GlobalInferenceGatewayMember", "type": "structure"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayMemberStatus", "type": "string"},
+        ],
+        "type": "structure",
     },
     "AddTagsInput": {
         "members": [
@@ -1940,6 +2128,165 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "CapacityReservationDetail": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            },
+            {
+                "name": "SMCapacityReservationId",
+                "shape": "SageMakerCapacityReservationId",
+                "type": "string",
+            },
+            {"name": "Owner", "shape": "AccountId", "type": "string"},
+            {"name": "Status", "shape": "CapacityReservationStatus", "type": "string"},
+            {"name": "InstanceType", "shape": "CapacityReservationInstanceType", "type": "string"},
+            {"name": "AvailabilityZone", "shape": "AvailabilityZone", "type": "string"},
+            {
+                "name": "AvailabilityZoneId",
+                "shape": "CapacityReservationAvailabilityZoneId",
+                "type": "string",
+            },
+            {"name": "TotalInstanceCount", "shape": "TotalInstanceCount", "type": "integer"},
+            {"name": "StartTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "EndTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationEndpointsAssociation": {
+        "members": [
+            {
+                "name": "MlReservationId",
+                "shape": "CapacityReservationMlReservationId",
+                "type": "string",
+            },
+            {"name": "Status", "shape": "CapacityReservationOptInStatus", "type": "string"},
+            {
+                "name": "MatchCriteria",
+                "shape": "CapacityReservationMatchCriteria",
+                "type": "string",
+            },
+            {
+                "name": "EndpointSharing",
+                "shape": "CapacityReservationEndpointSharing",
+                "type": "string",
+            },
+            {"name": "MlReservationArn", "shape": "MlReservationArn", "type": "string"},
+            {"name": "FailureReason", "shape": "FailureReason", "type": "string"},
+            {"name": "AssociatedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationFilter": {
+        "members": [
+            {"name": "Name", "shape": "CapacityReservationFilterName", "type": "string"},
+            {"name": "Values", "shape": "CapacityReservationFilterValues", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationFilterValues": {
+        "member_shape": "CapacityReservationFilterValue",
+        "member_type": "string",
+        "type": "list",
+    },
+    "CapacityReservationFilters": {
+        "member_shape": "CapacityReservationFilter",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "CapacityReservationHyperPodClustersAssociation": {
+        "members": [
+            {"name": "Status", "shape": "CapacityReservationOptInStatus", "type": "string"},
+            {"name": "FailureReason", "shape": "FailureReason", "type": "string"},
+            {"name": "AssociatedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationInstanceUsage": {
+        "members": [
+            {"name": "AccountId", "shape": "AccountId", "type": "string"},
+            {"name": "InUseInstanceCount", "shape": "InUseInstanceCount", "type": "integer"},
+            {
+                "name": "ResourcesUsage",
+                "shape": "CapacityReservationResourceUsageSet",
+                "type": "list",
+            },
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationInstanceUsageSet": {
+        "member_shape": "CapacityReservationInstanceUsage",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "CapacityReservationResourceAssociation": {
+        "members": [
+            {
+                "name": "HyperPodClusters",
+                "shape": "CapacityReservationHyperPodClustersAssociation",
+                "type": "structure",
+            },
+            {
+                "name": "Endpoints",
+                "shape": "CapacityReservationEndpointsAssociation",
+                "type": "structure",
+            },
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationResourceAssociations": {
+        "member_shape": "CapacityReservationResourceAssociation",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "CapacityReservationResourceUsage": {
+        "members": [
+            {"name": "ResourceType", "shape": "CapacityReservationResourceType", "type": "string"},
+            {"name": "InUseInstanceCount", "shape": "InUseInstanceCount", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "CapacityReservationResourceUsageSet": {
+        "member_shape": "CapacityReservationResourceUsage",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "CapacityReservationSummaries": {
+        "member_shape": "CapacityReservationSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "CapacityReservationSummary": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            },
+            {
+                "name": "SMCapacityReservationId",
+                "shape": "SageMakerCapacityReservationId",
+                "type": "string",
+            },
+            {"name": "Owner", "shape": "AccountId", "type": "string"},
+            {"name": "Status", "shape": "CapacityReservationStatus", "type": "string"},
+            {"name": "InstanceType", "shape": "CapacityReservationInstanceType", "type": "string"},
+            {"name": "AvailabilityZone", "shape": "AvailabilityZone", "type": "string"},
+            {
+                "name": "AvailabilityZoneId",
+                "shape": "CapacityReservationAvailabilityZoneId",
+                "type": "string",
+            },
+            {"name": "TotalInstanceCount", "shape": "TotalInstanceCount", "type": "integer"},
+            {"name": "StartTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "EndTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "CapacitySize": {
         "members": [
             {"name": "Type", "shape": "CapacitySizeType", "type": "string"},
@@ -2235,6 +2582,12 @@ SHAPE_DAG = {
             {"name": "PatchingStrategy", "shape": "ClusterPatchingStrategy", "type": "string"},
             {"name": "PatchSchedule", "shape": "ClusterPatchSchedule", "type": "structure"},
             {"name": "DeploymentConfig", "shape": "DeploymentConfiguration", "type": "structure"},
+            {
+                "name": "IdleWaitWindowInSeconds",
+                "shape": "IdleWaitWindowInSecondsValue",
+                "type": "integer",
+            },
+            {"name": "DrainPolicy", "shape": "ClusterDrainPolicy", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -2252,6 +2605,12 @@ SHAPE_DAG = {
                 "type": "structure",
             },
             {"name": "DeploymentConfig", "shape": "DeploymentConfiguration", "type": "structure"},
+            {
+                "name": "IdleWaitWindowInSeconds",
+                "shape": "IdleWaitWindowInSecondsValue",
+                "type": "integer",
+            },
+            {"name": "DrainPolicy", "shape": "ClusterDrainPolicy", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -2283,6 +2642,17 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ClusterDrainPolicy": {
+        "members": [
+            {
+                "name": "DrainTimeoutInSeconds",
+                "shape": "DrainTimeoutInSecondsValue",
+                "type": "integer",
+            },
+            {"name": "OnDrainTimeout", "shape": "ClusterOnDrainTimeout", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "ClusterEbsVolumeConfig": {
         "members": [
             {"name": "VolumeSizeInGB", "shape": "ClusterEbsVolumeSizeInGB", "type": "integer"},
@@ -2303,6 +2673,7 @@ SHAPE_DAG = {
             {"name": "EventDetails", "shape": "EventDetails", "type": "structure"},
             {"name": "Description", "shape": "String", "type": "string"},
             {"name": "EventLevel", "shape": "ClusterEventLevel", "type": "string"},
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
         ],
         "type": "structure",
     },
@@ -2322,6 +2693,7 @@ SHAPE_DAG = {
             {"name": "EventTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "Description", "shape": "String", "type": "string"},
             {"name": "EventLevel", "shape": "ClusterEventLevel", "type": "string"},
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
         ],
         "type": "structure",
     },
@@ -2690,6 +3062,51 @@ SHAPE_DAG = {
         "type": "structure",
     },
     "ClusterOnDemandOptions": {"members": [], "type": "structure"},
+    "ClusterOperationScalingConfiguration": {
+        "members": [
+            {"name": "CurrentCount", "shape": "ClusterOperationCount", "type": "integer"},
+            {"name": "TargetCount", "shape": "ClusterOperationCount", "type": "integer"},
+            {"name": "MinCount", "shape": "ClusterOperationCount", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ClusterOperationScalingDetails": {
+        "members": [
+            {"name": "InstanceGroupName", "shape": "String", "type": "string"},
+            {"name": "Status", "shape": "ClusterOperationStatus", "type": "string"},
+            {
+                "name": "Original",
+                "shape": "ClusterOperationScalingConfiguration",
+                "type": "structure",
+            },
+            {
+                "name": "Desired",
+                "shape": "ClusterOperationScalingConfiguration",
+                "type": "structure",
+            },
+        ],
+        "type": "structure",
+    },
+    "ClusterOperationScalingDetailsList": {
+        "member_shape": "ClusterOperationScalingDetails",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ClusterOperationSummaries": {
+        "member_shape": "ClusterOperationSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ClusterOperationSummary": {
+        "members": [
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
+            {"name": "ClusterArn", "shape": "ClusterArn", "type": "string"},
+            {"name": "Type", "shape": "ClusterOperationType", "type": "string"},
+            {"name": "Status", "shape": "ClusterOperationStatus", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "ClusterOrchestrator": {
         "members": [
             {"name": "Eks", "shape": "ClusterOrchestratorEksConfig", "type": "structure"},
@@ -2907,6 +3324,12 @@ SHAPE_DAG = {
                 "shape": "ClusterInstanceMemoryAllocationPercentage",
                 "type": "integer",
             },
+        ],
+        "type": "structure",
+    },
+    "CodeCommitConfig": {
+        "members": [
+            {"name": "RepositoryName", "shape": "CodeCommitRepositoryName", "type": "string"}
         ],
         "type": "structure",
     },
@@ -3741,6 +4164,11 @@ SHAPE_DAG = {
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
             {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
+            {
+                "name": "CrossRegionTrafficConfig",
+                "shape": "CrossRegionTrafficConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -3815,6 +4243,37 @@ SHAPE_DAG = {
     },
     "CreateFlowDefinitionResponse": {
         "members": [{"name": "FlowDefinitionArn", "shape": "FlowDefinitionArn", "type": "string"}],
+        "type": "structure",
+    },
+    "CreateGlobalInferenceGatewayRequest": {
+        "members": [
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Routing", "shape": "GlobalInferenceGatewayRouting", "type": "structure"},
+            {
+                "name": "ExecutionRoleArn",
+                "shape": "GlobalInferenceGatewayExecutionRoleArn",
+                "type": "string",
+            },
+            {"name": "Gateways", "shape": "GlobalInferenceGatewayMembers", "type": "list"},
+            {"name": "ClientToken", "shape": "GlobalInferenceGatewayClientToken", "type": "string"},
+            {"name": "Tags", "shape": "TagList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "CreateGlobalInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayStatus", "type": "string"},
+            {
+                "name": "ExecutionRoleArn",
+                "shape": "GlobalInferenceGatewayExecutionRoleArn",
+                "type": "string",
+            },
+            {"name": "Routing", "shape": "GlobalInferenceGatewayRouting", "type": "structure"},
+            {"name": "Gateways", "shape": "GlobalInferenceGatewayMembers", "type": "list"},
+        ],
         "type": "structure",
     },
     "CreateHubContentPresignedUrlsRequest": {
@@ -4037,6 +4496,21 @@ SHAPE_DAG = {
         "members": [{"name": "JobArn", "shape": "RecommendationJobArn", "type": "string"}],
         "type": "structure",
     },
+    "CreateInferenceRouterInput": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"},
+            {"name": "RoutingTargets", "shape": "RoutingTargetList", "type": "list"},
+            {"name": "ClientToken", "shape": "InferenceRouterClientToken", "type": "string"},
+            {"name": "Tags", "shape": "TagList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "CreateInferenceRouterOutput": {
+        "members": [
+            {"name": "InferenceRouterArn", "shape": "InferenceRouterArn", "type": "string"}
+        ],
+        "type": "structure",
+    },
     "CreateJobRequest": {
         "members": [
             {"name": "JobName", "shape": "JobName", "type": "string"},
@@ -4100,6 +4574,11 @@ SHAPE_DAG = {
             {"name": "ArtifactStoreUri", "shape": "S3Uri", "type": "string"},
             {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
             {"name": "KmsKeyId", "shape": "KmsKeyId", "type": "string"},
+            {
+                "name": "AccessControlConfiguration",
+                "shape": "AccessControlConfiguration",
+                "type": "structure",
+            },
             {"name": "ModelRegistrationMode", "shape": "ModelRegistrationMode", "type": "string"},
             {
                 "name": "WeeklyMaintenanceWindowStart",
@@ -4697,6 +5176,7 @@ SHAPE_DAG = {
             },
             {"name": "Tags", "shape": "TagList", "type": "list"},
             {"name": "TemplateProviders", "shape": "CreateTemplateProviderList", "type": "list"},
+            {"name": "ProjectConfig", "shape": "ProjectConfig", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -4988,6 +5468,21 @@ SHAPE_DAG = {
     },
     "CreateWorkteamResponse": {
         "members": [{"name": "WorkteamArn", "shape": "WorkteamArn", "type": "string"}],
+        "type": "structure",
+    },
+    "CrossRegionTrafficConfig": {
+        "members": [
+            {
+                "name": "MaxInvocationsPerSecondPerInstance",
+                "shape": "CrossRegionMaxInvocationsPerSecondPerInstance",
+                "type": "integer",
+            },
+            {
+                "name": "MaxCrossRegionPercentPerEndpoint",
+                "shape": "CrossRegionPercentPerEndpoint",
+                "type": "integer",
+            },
+        ],
         "type": "structure",
     },
     "CsvContentTypes": {"member_shape": "CsvContentType", "member_type": "string", "type": "list"},
@@ -5485,6 +5980,11 @@ SHAPE_DAG = {
         "members": [{"name": "EndpointName", "shape": "EndpointName", "type": "string"}],
         "type": "structure",
     },
+    "DeleteEndpointPolicyRequest": {
+        "members": [{"name": "EndpointName", "shape": "EndpointName", "type": "string"}],
+        "type": "structure",
+    },
+    "DeleteEndpointPolicyResponse": {"members": [], "type": "structure"},
     "DeleteExperimentRequest": {
         "members": [{"name": "ExperimentName", "shape": "ExperimentEntityName", "type": "string"}],
         "type": "structure",
@@ -5504,6 +6004,20 @@ SHAPE_DAG = {
         "type": "structure",
     },
     "DeleteFlowDefinitionResponse": {"members": [], "type": "structure"},
+    "DeleteGlobalInferenceGatewayRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"}
+        ],
+        "type": "structure",
+    },
+    "DeleteGlobalInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "DeleteHubContentReferenceRequest": {
         "members": [
             {"name": "HubName", "shape": "HubNameOrArn", "type": "string"},
@@ -5567,6 +6081,12 @@ SHAPE_DAG = {
     "DeleteInferenceExperimentResponse": {
         "members": [
             {"name": "InferenceExperimentArn", "shape": "InferenceExperimentArn", "type": "string"}
+        ],
+        "type": "structure",
+    },
+    "DeleteInferenceRouterInput": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"}
         ],
         "type": "structure",
     },
@@ -6222,6 +6742,26 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "DescribeCapacityReservationRequest": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            }
+        ],
+        "type": "structure",
+    },
+    "DescribeCapacityReservationResponse": {
+        "members": [
+            {
+                "name": "CapacityReservation",
+                "shape": "CapacityReservationDetail",
+                "type": "structure",
+            }
+        ],
+        "type": "structure",
+    },
     "DescribeClusterEventRequest": {
         "members": [
             {"name": "EventId", "shape": "EventId", "type": "string"},
@@ -6244,6 +6784,7 @@ SHAPE_DAG = {
         "members": [
             {"name": "ExtensionDetails", "shape": "ExtensionDetails", "type": "structure"},
             {"name": "NodeSummary", "shape": "ExtensionNodeSummary", "type": "structure"},
+            {"name": "Health", "shape": "ExtensionHealth", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -6257,6 +6798,33 @@ SHAPE_DAG = {
     },
     "DescribeClusterNodeResponse": {
         "members": [{"name": "NodeDetails", "shape": "ClusterNodeDetails", "type": "structure"}],
+        "type": "structure",
+    },
+    "DescribeClusterOperationRequest": {
+        "members": [
+            {"name": "ClusterName", "shape": "ClusterNameOrArn", "type": "string"},
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DescribeClusterOperationResponse": {
+        "members": [
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
+            {"name": "ClusterArn", "shape": "ClusterArn", "type": "string"},
+            {"name": "Type", "shape": "ClusterOperationType", "type": "string"},
+            {"name": "Status", "shape": "ClusterOperationStatus", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {
+                "name": "ScalingDetails",
+                "shape": "ClusterOperationScalingDetailsList",
+                "type": "list",
+            },
+            {
+                "name": "DeepHealthCheckDetails",
+                "shape": "DeepHealthCheckConfigurations",
+                "type": "list",
+            },
+        ],
         "type": "structure",
     },
     "DescribeClusterRequest": {
@@ -6631,6 +7199,11 @@ SHAPE_DAG = {
             {"name": "EnableNetworkIsolation", "shape": "Boolean", "type": "boolean"},
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
             {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
+            {
+                "name": "CrossRegionTrafficConfig",
+                "shape": "CrossRegionTrafficConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -6664,6 +7237,11 @@ SHAPE_DAG = {
             },
             {"name": "MetricsConfig", "shape": "MetricsConfig", "type": "structure"},
             {"name": "TracingConfig", "shape": "TracingConfig", "type": "structure"},
+            {
+                "name": "CrossRegionTrafficConfig",
+                "shape": "CrossRegionTrafficConfig",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -6769,6 +7347,39 @@ SHAPE_DAG = {
             {"name": "OutputConfig", "shape": "FlowDefinitionOutputConfig", "type": "structure"},
             {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
             {"name": "FailureReason", "shape": "FailureReason", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DescribeGlobalInferenceGatewayRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"}
+        ],
+        "type": "structure",
+    },
+    "DescribeGlobalInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {
+                "name": "ExecutionRoleArn",
+                "shape": "GlobalInferenceGatewayExecutionRoleArn",
+                "type": "string",
+            },
+            {"name": "Status", "shape": "GlobalInferenceGatewayStatus", "type": "string"},
+            {"name": "EndpointUrl", "shape": "GlobalInferenceGatewayEndpointUrl", "type": "string"},
+            {
+                "name": "VpcEndpointServiceName",
+                "shape": "GlobalInferenceGatewayVpcEndpointServiceName",
+                "type": "string",
+            },
+            {"name": "Routing", "shape": "GlobalInferenceGatewayRouting", "type": "structure"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {
+                "name": "FailureReason",
+                "shape": "GlobalInferenceGatewayFailureReason",
+                "type": "string",
+            },
         ],
         "type": "structure",
     },
@@ -7087,6 +7698,24 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "DescribeInferenceRouterInput": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"}
+        ],
+        "type": "structure",
+    },
+    "DescribeInferenceRouterOutput": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"},
+            {"name": "InferenceRouterArn", "shape": "InferenceRouterArn", "type": "string"},
+            {"name": "RoutingTargets", "shape": "RoutingTargetList", "type": "list"},
+            {"name": "Status", "shape": "InferenceRouterStatus", "type": "string"},
+            {"name": "StatusReason", "shape": "InferenceRouterStatusReason", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "DescribeJobRequest": {
         "members": [
             {"name": "JobName", "shape": "JobName", "type": "string"},
@@ -7198,6 +7827,11 @@ SHAPE_DAG = {
             {"name": "MlflowVersion", "shape": "MlflowVersion", "type": "string"},
             {"name": "RoleArn", "shape": "RoleArn", "type": "string"},
             {"name": "KmsKeyId", "shape": "KmsKeyId", "type": "string"},
+            {
+                "name": "AccessControlConfiguration",
+                "shape": "AccessControlConfiguration",
+                "type": "structure",
+            },
             {"name": "Status", "shape": "MlflowAppStatus", "type": "string"},
             {"name": "ModelRegistrationMode", "shape": "ModelRegistrationMode", "type": "string"},
             {"name": "AccountDefaultStatus", "shape": "AccountDefaultStatus", "type": "string"},
@@ -7904,6 +8538,8 @@ SHAPE_DAG = {
             {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "LastModifiedBy", "shape": "UserContext", "type": "structure"},
+            {"name": "ProjectType", "shape": "ProjectType", "type": "string"},
+            {"name": "ProjectConfigDetails", "shape": "ProjectConfigDetails", "type": "structure"},
         ],
         "type": "structure",
     },
@@ -7919,6 +8555,7 @@ SHAPE_DAG = {
             {"name": "ReservedCapacityType", "shape": "ReservedCapacityType", "type": "string"},
             {"name": "Status", "shape": "ReservedCapacityStatus", "type": "string"},
             {"name": "AvailabilityZone", "shape": "AvailabilityZone", "type": "string"},
+            {"name": "AvailabilityZoneId", "shape": "AvailabilityZoneId", "type": "string"},
             {"name": "DurationHours", "shape": "ReservedCapacityDurationHours", "type": "long"},
             {"name": "DurationMinutes", "shape": "ReservedCapacityDurationMinutes", "type": "long"},
             {"name": "StartTime", "shape": "Timestamp", "type": "timestamp"},
@@ -7932,6 +8569,39 @@ SHAPE_DAG = {
             },
             {"name": "InUseInstanceCount", "shape": "InUseInstanceCount", "type": "integer"},
             {"name": "UltraServerSummary", "shape": "UltraServerSummary", "type": "structure"},
+        ],
+        "type": "structure",
+    },
+    "DescribeResourceAssociationsRequest": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            },
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DescribeResourceAssociationsResponse": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            },
+            {
+                "name": "SMCapacityReservationId",
+                "shape": "SageMakerCapacityReservationId",
+                "type": "string",
+            },
+            {
+                "name": "ResourceAssociations",
+                "shape": "CapacityReservationResourceAssociations",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",
     },
@@ -8151,6 +8821,7 @@ SHAPE_DAG = {
             },
             {"name": "TotalUltraServerCount", "shape": "UltraServerCount", "type": "integer"},
             {"name": "TargetResources", "shape": "SageMakerResourceNames", "type": "list"},
+            {"name": "ResourceAssociations", "shape": "ResourceAssociations", "type": "list"},
             {
                 "name": "ReservedCapacitySummaries",
                 "shape": "ReservedCapacitySummaries",
@@ -8314,6 +8985,14 @@ SHAPE_DAG = {
         "member_type": "structure",
         "type": "list",
     },
+    "Destination": {
+        "members": [
+            {"name": "ResourceArn", "shape": "DestinationResourceArn", "type": "string"},
+            {"name": "RoutingStatus", "shape": "RoutingStatus", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "DestinationList": {"member_shape": "Destination", "member_type": "structure", "type": "list"},
     "DetachClusterNodeVolumeRequest": {
         "members": [
             {"name": "ClusterArn", "shape": "ClusterArn", "type": "string"},
@@ -8990,8 +9669,16 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "EvalCriteriaConfigList": {
+        "member_shape": "EvalCriteriaConfig",
+        "member_type": "structure",
+        "type": "list",
+    },
     "EvaluationConfig": {
-        "members": [{"name": "EvalCriteria", "shape": "EvalCriteriaConfig", "type": "structure"}],
+        "members": [
+            {"name": "EvalCriteria", "shape": "EvalCriteriaConfig", "type": "structure"},
+            {"name": "EvalCriteriaList", "shape": "EvalCriteriaConfigList", "type": "list"},
+        ],
         "type": "structure",
     },
     "EventDetails": {
@@ -9121,6 +9808,23 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ExtensionHealth": {
+        "members": [{"name": "Issues", "shape": "ExtensionHealthIssues", "type": "list"}],
+        "type": "structure",
+    },
+    "ExtensionHealthIssue": {
+        "members": [
+            {"name": "Code", "shape": "ExtensionHealthIssueCode", "type": "string"},
+            {"name": "Message", "shape": "ExtensionHealthIssueMessage", "type": "string"},
+            {"name": "NodeCount", "shape": "ExtensionNodeCount", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ExtensionHealthIssues": {
+        "member_shape": "ExtensionHealthIssue",
+        "member_type": "structure",
+        "type": "list",
+    },
     "ExtensionNodeSummary": {
         "members": [
             {"name": "TotalCount", "shape": "ExtensionNodeCount", "type": "integer"},
@@ -9141,6 +9845,15 @@ SHAPE_DAG = {
             {"name": "Status", "shape": "ExtensionStatus", "type": "string"},
             {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
         ],
+        "type": "structure",
+    },
+    "ExtensionVersionSummaries": {
+        "member_shape": "ExtensionVersionSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "ExtensionVersionSummary": {
+        "members": [{"name": "ExtensionVersion", "shape": "ExtensionVersion", "type": "string"}],
         "type": "structure",
     },
     "FSxLustreConfig": {
@@ -9417,6 +10130,41 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "GetCapacityReservationUsageRequest": {
+        "members": [
+            {
+                "name": "SMCapacityReservationArn",
+                "shape": "CapacityReservationArn",
+                "type": "string",
+            },
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GetCapacityReservationUsageResponse": {
+        "members": [
+            {
+                "name": "SMCapacityReservationId",
+                "shape": "SageMakerCapacityReservationId",
+                "type": "string",
+            },
+            {"name": "TotalInstanceCount", "shape": "TotalInstanceCount", "type": "integer"},
+            {
+                "name": "AvailableInstanceCount",
+                "shape": "AvailableInstanceCount",
+                "type": "integer",
+            },
+            {"name": "LastRefreshTime", "shape": "Timestamp", "type": "timestamp"},
+            {
+                "name": "InstanceUsageSet",
+                "shape": "CapacityReservationInstanceUsageSet",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "GetDeviceFleetReportRequest": {
         "members": [{"name": "DeviceFleetName", "shape": "EntityName", "type": "string"}],
         "type": "structure",
@@ -9431,6 +10179,18 @@ SHAPE_DAG = {
             {"name": "DeviceStats", "shape": "DeviceStats", "type": "structure"},
             {"name": "AgentVersions", "shape": "AgentVersions", "type": "list"},
             {"name": "ModelStats", "shape": "EdgeModelStats", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "GetEndpointPolicyRequest": {
+        "members": [{"name": "EndpointName", "shape": "EndpointName", "type": "string"}],
+        "type": "structure",
+    },
+    "GetEndpointPolicyResponse": {
+        "members": [
+            {"name": "EndpointName", "shape": "EndpointName", "type": "string"},
+            {"name": "EndpointArn", "shape": "EndpointArn", "type": "string"},
+            {"name": "ResourcePolicy", "shape": "EndpointPolicyDocument", "type": "string"},
         ],
         "type": "structure",
     },
@@ -9514,6 +10274,7 @@ SHAPE_DAG = {
                 "shape": "ModelMonitorExecutionFailureReason",
                 "type": "string",
             },
+            {"name": "ReasonCode", "shape": "ModelMonitorExecutionReasonCode", "type": "string"},
             {"name": "TracesRead", "shape": "ModelMonitorExecutionCount", "type": "long"},
             {"name": "TracesSampled", "shape": "ModelMonitorExecutionCount", "type": "long"},
             {"name": "ScorerCount", "shape": "ModelMonitorScorerCount", "type": "integer"},
@@ -9645,6 +10406,116 @@ SHAPE_DAG = {
         "members": [{"name": "SecretArn", "shape": "SecretArn", "type": "string"}],
         "type": "structure",
     },
+    "GlobalInferenceGatewayFilter": {
+        "members": [
+            {"name": "Name", "shape": "GlobalInferenceGatewayFilterName", "type": "string"},
+            {"name": "Value", "shape": "GlobalInferenceGatewayFilterValue", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewayFilters": {
+        "member_shape": "GlobalInferenceGatewayFilter",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "GlobalInferenceGatewayMember": {
+        "members": [
+            {
+                "name": "Name",
+                "shape": "GlobalInferenceGatewayKubernetesResourceName",
+                "type": "string",
+            },
+            {
+                "name": "Namespace",
+                "shape": "GlobalInferenceGatewayKubernetesNamespace",
+                "type": "string",
+            },
+            {"name": "ClusterArn", "shape": "GlobalInferenceGatewayClusterArn", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewayMemberFilter": {
+        "members": [
+            {"name": "Name", "shape": "GlobalInferenceGatewayMemberFilterName", "type": "string"},
+            {"name": "Value", "shape": "GlobalInferenceGatewayMemberFilterValue", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewayMemberFilters": {
+        "member_shape": "GlobalInferenceGatewayMemberFilter",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "GlobalInferenceGatewayMemberSummaries": {
+        "member_shape": "GlobalInferenceGatewayMemberSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "GlobalInferenceGatewayMemberSummary": {
+        "members": [
+            {
+                "name": "Name",
+                "shape": "GlobalInferenceGatewayKubernetesResourceName",
+                "type": "string",
+            },
+            {
+                "name": "Namespace",
+                "shape": "GlobalInferenceGatewayKubernetesNamespace",
+                "type": "string",
+            },
+            {"name": "ClusterArn", "shape": "GlobalInferenceGatewayClusterArn", "type": "string"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayMemberStatus", "type": "string"},
+            {
+                "name": "FailureReason",
+                "shape": "GlobalInferenceGatewayFailureReason",
+                "type": "string",
+            },
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewayMembers": {
+        "member_shape": "GlobalInferenceGatewayMember",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "GlobalInferenceGatewayRouting": {
+        "members": [
+            {
+                "name": "Weights",
+                "shape": "GlobalInferenceGatewayRoutingWeights",
+                "type": "structure",
+            }
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewayRoutingWeights": {
+        "members": [
+            {"name": "KVHeadroom", "shape": "GlobalInferenceGatewayRoutingWeight", "type": "float"},
+            {"name": "QueueDepth", "shape": "GlobalInferenceGatewayRoutingWeight", "type": "float"},
+            {
+                "name": "RegionProximity",
+                "shape": "GlobalInferenceGatewayRoutingWeight",
+                "type": "float",
+            },
+            {"name": "ErrorRate", "shape": "GlobalInferenceGatewayRoutingWeight", "type": "float"},
+        ],
+        "type": "structure",
+    },
+    "GlobalInferenceGatewaySummaries": {
+        "member_shape": "GlobalInferenceGatewaySummary",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "GlobalInferenceGatewaySummary": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayStatus", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
     "GroupPatternsList": {
         "member_shape": "GroupNamePattern",
         "member_type": "string",
@@ -9673,6 +10544,11 @@ SHAPE_DAG = {
     "HiddenSageMakerImageVersionAliasesList": {
         "member_shape": "HiddenSageMakerImage",
         "member_type": "structure",
+        "type": "list",
+    },
+    "HiddenSpaceFeaturesList": {
+        "member_shape": "SpaceFeature",
+        "member_type": "string",
         "type": "list",
     },
     "HolidayConfig": {
@@ -10796,6 +11672,20 @@ SHAPE_DAG = {
         "member_type": "structure",
         "type": "list",
     },
+    "InferenceRouterSummary": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"},
+            {"name": "InferenceRouterArn", "shape": "InferenceRouterArn", "type": "string"},
+            {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
+        ],
+        "type": "structure",
+    },
+    "InferenceRouterSummaryList": {
+        "member_shape": "InferenceRouterSummary",
+        "member_type": "structure",
+        "type": "list",
+    },
     "InferenceSpecification": {
         "members": [
             {"name": "Containers", "shape": "ModelPackageContainerDefinitionList", "type": "list"},
@@ -11843,6 +12733,25 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ListCapacityReservationsRequest": {
+        "members": [
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+            {"name": "Filters", "shape": "CapacityReservationFilters", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "ListCapacityReservationsResponse": {
+        "members": [
+            {
+                "name": "CapacityReservationSummaries",
+                "shape": "CapacityReservationSummaries",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "ListClusterEventsRequest": {
         "members": [
             {"name": "ClusterName", "shape": "ClusterNameOrArn", "type": "string"},
@@ -11853,6 +12762,7 @@ SHAPE_DAG = {
             {"name": "SortBy", "shape": "EventSortBy", "type": "string"},
             {"name": "SortOrder", "shape": "SortOrder", "type": "string"},
             {"name": "ResourceType", "shape": "ClusterEventResourceType", "type": "string"},
+            {"name": "OperationId", "shape": "ClusterOperationId", "type": "string"},
             {"name": "MaxResults", "shape": "ClusterEventMaxResults", "type": "integer"},
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
@@ -11862,6 +12772,21 @@ SHAPE_DAG = {
         "members": [
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
             {"name": "Events", "shape": "ClusterEventSummaries", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "ListClusterExtensionVersionsRequest": {
+        "members": [
+            {"name": "ExtensionName", "shape": "ExtensionName", "type": "string"},
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListClusterExtensionVersionsResponse": {
+        "members": [
+            {"name": "ExtensionVersions", "shape": "ExtensionVersionSummaries", "type": "list"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",
     },
@@ -11908,6 +12833,31 @@ SHAPE_DAG = {
         "members": [
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
             {"name": "ClusterNodeSummaries", "shape": "ClusterNodeSummaries", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "ListClusterOperationsRequest": {
+        "members": [
+            {"name": "ClusterName", "shape": "ClusterNameOrArn", "type": "string"},
+            {"name": "Status", "shape": "ClusterOperationStatus", "type": "string"},
+            {"name": "Type", "shape": "ClusterOperationType", "type": "string"},
+            {"name": "CreationTimeAfter", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "CreationTimeBefore", "shape": "Timestamp", "type": "timestamp"},
+            {"name": "SortBy", "shape": "ClusterOperationSortBy", "type": "string"},
+            {"name": "SortOrder", "shape": "SortOrder", "type": "string"},
+            {"name": "MaxResults", "shape": "ClusterOperationMaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListClusterOperationsResponse": {
+        "members": [
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+            {
+                "name": "ClusterOperationSummaries",
+                "shape": "ClusterOperationSummaries",
+                "type": "list",
+            },
         ],
         "type": "structure",
     },
@@ -12274,6 +13224,25 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ListGlobalInferenceGatewaysRequest": {
+        "members": [
+            {"name": "Filters", "shape": "GlobalInferenceGatewayFilters", "type": "list"},
+            {"name": "NextToken", "shape": "GlobalInferenceGatewayNextToken", "type": "string"},
+            {"name": "MaxResults", "shape": "GlobalInferenceGatewayMaxResults", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ListGlobalInferenceGatewaysResponse": {
+        "members": [
+            {
+                "name": "GlobalInferenceGatewaySummaries",
+                "shape": "GlobalInferenceGatewaySummaries",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "GlobalInferenceGatewayNextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "ListHubContentVersionsRequest": {
         "members": [
             {"name": "HubName", "shape": "HubNameOrArn", "type": "string"},
@@ -12476,6 +13445,26 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "ListInferenceGatewaysRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"},
+            {"name": "Filters", "shape": "GlobalInferenceGatewayMemberFilters", "type": "list"},
+            {"name": "NextToken", "shape": "GlobalInferenceGatewayNextToken", "type": "string"},
+            {"name": "MaxResults", "shape": "GlobalInferenceGatewayMaxResults", "type": "integer"},
+        ],
+        "type": "structure",
+    },
+    "ListInferenceGatewaysResponse": {
+        "members": [
+            {
+                "name": "InferenceGatewaySummaries",
+                "shape": "GlobalInferenceGatewayMemberSummaries",
+                "type": "list",
+            },
+            {"name": "NextToken", "shape": "GlobalInferenceGatewayNextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "ListInferenceRecommendationsJobStepsRequest": {
         "members": [
             {"name": "JobName", "shape": "RecommendationJobName", "type": "string"},
@@ -12517,6 +13506,20 @@ SHAPE_DAG = {
                 "shape": "InferenceRecommendationsJobs",
                 "type": "list",
             },
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListInferenceRoutersInput": {
+        "members": [
+            {"name": "MaxResults", "shape": "MaxResults", "type": "integer"},
+            {"name": "NextToken", "shape": "NextToken", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ListInferenceRoutersOutput": {
+        "members": [
+            {"name": "InferenceRouters", "shape": "InferenceRouterSummaryList", "type": "list"},
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
         ],
         "type": "structure",
@@ -13327,6 +14330,7 @@ SHAPE_DAG = {
             {"name": "NextToken", "shape": "NextToken", "type": "string"},
             {"name": "SortBy", "shape": "ProjectSortBy", "type": "string"},
             {"name": "SortOrder", "shape": "ProjectSortOrder", "type": "string"},
+            {"name": "ProjectType", "shape": "ProjectType", "type": "string"},
         ],
         "type": "structure",
     },
@@ -14311,6 +15315,7 @@ SHAPE_DAG = {
             {"name": "StartedAt", "shape": "Timestamp", "type": "timestamp"},
             {"name": "EndedAt", "shape": "Timestamp", "type": "timestamp"},
             {"name": "TracesSampled", "shape": "ModelMonitorExecutionCount", "type": "long"},
+            {"name": "ReasonCode", "shape": "ModelMonitorExecutionReasonCode", "type": "string"},
         ],
         "type": "structure",
     },
@@ -15101,6 +16106,84 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "MoveClusterNodeIds": {
+        "member_shape": "ClusterNodeId",
+        "member_type": "string",
+        "type": "list",
+    },
+    "MoveClusterNodeLogicalIds": {
+        "member_shape": "ClusterNodeLogicalId",
+        "member_type": "string",
+        "type": "list",
+    },
+    "MoveClusterNodeLogicalIdsError": {
+        "members": [
+            {"name": "Code", "shape": "MoveClusterNodesErrorCode", "type": "string"},
+            {"name": "Message", "shape": "String", "type": "string"},
+            {"name": "NodeLogicalId", "shape": "ClusterNodeLogicalId", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "MoveClusterNodeLogicalIdsErrorList": {
+        "member_shape": "MoveClusterNodeLogicalIdsError",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "MoveClusterNodesError": {
+        "members": [
+            {"name": "Code", "shape": "MoveClusterNodesErrorCode", "type": "string"},
+            {"name": "Message", "shape": "String", "type": "string"},
+            {"name": "NodeId", "shape": "ClusterNodeId", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "MoveClusterNodesErrorList": {
+        "member_shape": "MoveClusterNodesError",
+        "member_type": "structure",
+        "type": "list",
+    },
+    "MoveClusterNodesRequest": {
+        "members": [
+            {"name": "SourceClusterArn", "shape": "ClusterArn", "type": "string"},
+            {
+                "name": "SourceInstanceGroupName",
+                "shape": "ClusterInstanceGroupName",
+                "type": "string",
+            },
+            {"name": "TargetClusterArn", "shape": "ClusterArn", "type": "string"},
+            {
+                "name": "TargetInstanceGroupName",
+                "shape": "ClusterInstanceGroupName",
+                "type": "string",
+            },
+            {"name": "InstanceCount", "shape": "MoveClusterNodesInstanceCount", "type": "integer"},
+            {"name": "NodeIds", "shape": "MoveClusterNodeIds", "type": "list"},
+            {"name": "NodeLogicalIds", "shape": "MoveClusterNodeLogicalIds", "type": "list"},
+            {
+                "name": "ClientToken",
+                "shape": "MoveClusterNodesRequestClientTokenString",
+                "type": "string",
+            },
+        ],
+        "type": "structure",
+    },
+    "MoveClusterNodesResponse": {
+        "members": [
+            {"name": "Successful", "shape": "MoveClusterNodeIds", "type": "list"},
+            {"name": "Failed", "shape": "MoveClusterNodesErrorList", "type": "list"},
+            {
+                "name": "SuccessfulNodeLogicalIds",
+                "shape": "MoveClusterNodeLogicalIds",
+                "type": "list",
+            },
+            {
+                "name": "FailedNodeLogicalIds",
+                "shape": "MoveClusterNodeLogicalIdsErrorList",
+                "type": "list",
+            },
+        ],
+        "type": "structure",
+    },
     "MultiModelConfig": {
         "members": [{"name": "ModelCacheSetting", "shape": "ModelCacheSetting", "type": "string"}],
         "type": "structure",
@@ -15600,7 +16683,16 @@ SHAPE_DAG = {
             {"name": "Arguments", "shape": "PartnerAppArguments", "type": "map"},
             {"name": "AssignedGroupPatterns", "shape": "AssignedGroupPatternsList", "type": "list"},
             {"name": "RoleGroupAssignments", "shape": "RoleGroupAssignmentsList", "type": "list"},
+            {
+                "name": "EventBridgeConfiguration",
+                "shape": "PartnerAppEventBridgeConfiguration",
+                "type": "structure",
+            },
         ],
+        "type": "structure",
+    },
+    "PartnerAppEventBridgeConfiguration": {
+        "members": [{"name": "EventBusName", "shape": "EventBusName", "type": "string"}],
         "type": "structure",
     },
     "PartnerAppMaintenanceConfig": {
@@ -16562,6 +17654,24 @@ SHAPE_DAG = {
             {"name": "Tags", "shape": "TagList", "type": "list"},
             {"name": "LastModifiedTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "LastModifiedBy", "shape": "UserContext", "type": "structure"},
+            {"name": "ProjectType", "shape": "ProjectType", "type": "string"},
+            {"name": "ProjectConfigDetails", "shape": "ProjectConfigDetails", "type": "structure"},
+        ],
+        "type": "structure",
+    },
+    "ProjectConfig": {
+        "members": [
+            {"name": "RepositoryConfig", "shape": "RepositoryConfig", "type": "structure"},
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ProjectConfigDetails": {
+        "members": [
+            {"name": "RepositoryConfig", "shape": "RepositoryConfig", "type": "structure"},
+            {"name": "RepositoryUrl", "shape": "ProjectRepositoryUrl", "type": "string"},
+            {"name": "LeaderboardArn", "shape": "LeaderboardArn", "type": "string"},
+            {"name": "StatusMessage", "shape": "ProjectStatusMessage", "type": "string"},
         ],
         "type": "structure",
     },
@@ -16573,6 +17683,7 @@ SHAPE_DAG = {
             {"name": "ProjectId", "shape": "ProjectId", "type": "string"},
             {"name": "CreationTime", "shape": "Timestamp", "type": "timestamp"},
             {"name": "ProjectStatus", "shape": "ProjectStatus", "type": "string"},
+            {"name": "ProjectType", "shape": "ProjectType", "type": "string"},
         ],
         "type": "structure",
     },
@@ -16608,6 +17719,17 @@ SHAPE_DAG = {
     },
     "PublicWorkforceTaskPrice": {
         "members": [{"name": "AmountInUsd", "shape": "USD", "type": "structure"}],
+        "type": "structure",
+    },
+    "PutEndpointPolicyRequest": {
+        "members": [
+            {"name": "EndpointName", "shape": "EndpointName", "type": "string"},
+            {"name": "ResourcePolicy", "shape": "EndpointPolicyDocument", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "PutEndpointPolicyResponse": {
+        "members": [{"name": "EndpointArn", "shape": "EndpointArn", "type": "string"}],
         "type": "structure",
     },
     "PutModelPackageGroupPolicyInput": {
@@ -16672,6 +17794,7 @@ SHAPE_DAG = {
             {"name": "StartArns", "shape": "QueryLineageStartArns", "type": "list"},
             {"name": "Direction", "shape": "Direction", "type": "string"},
             {"name": "IncludeEdges", "shape": "Boolean", "type": "boolean"},
+            {"name": "IncludeSource", "shape": "Boolean", "type": "boolean"},
             {"name": "Filters", "shape": "QueryFilters", "type": "structure"},
             {"name": "MaxDepth", "shape": "QueryLineageMaxDepth", "type": "integer"},
             {"name": "MaxResults", "shape": "QueryLineageMaxResults", "type": "integer"},
@@ -16989,6 +18112,33 @@ SHAPE_DAG = {
         "members": [{"name": "EnableRemoteDebug", "shape": "EnableRemoteDebug", "type": "boolean"}],
         "type": "structure",
     },
+    "RemoveInferenceGatewayRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"},
+            {"name": "ClusterArn", "shape": "GlobalInferenceGatewayClusterArn", "type": "string"},
+            {
+                "name": "Namespace",
+                "shape": "GlobalInferenceGatewayKubernetesNamespace",
+                "type": "string",
+            },
+            {
+                "name": "Name",
+                "shape": "GlobalInferenceGatewayKubernetesResourceName",
+                "type": "string",
+            },
+        ],
+        "type": "structure",
+    },
+    "RemoveInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Gateway", "shape": "GlobalInferenceGatewayMember", "type": "structure"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayMemberStatus", "type": "string"},
+        ],
+        "type": "structure",
+    },
     "RenderUiTemplateRequest": {
         "members": [
             {"name": "UiTemplate", "shape": "UiTemplate", "type": "structure"},
@@ -17031,6 +18181,10 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "RepositoryConfig": {
+        "members": [{"name": "CodeCommitConfig", "shape": "CodeCommitConfig", "type": "structure"}],
+        "type": "structure",
+    },
     "ReservedCapacityOffering": {
         "members": [
             {"name": "ReservedCapacityType", "shape": "ReservedCapacityType", "type": "string"},
@@ -17039,6 +18193,7 @@ SHAPE_DAG = {
             {"name": "InstanceType", "shape": "ReservedCapacityInstanceType", "type": "string"},
             {"name": "InstanceCount", "shape": "ReservedCapacityInstanceCount", "type": "integer"},
             {"name": "AvailabilityZone", "shape": "AvailabilityZone", "type": "string"},
+            {"name": "AvailabilityZoneId", "shape": "AvailabilityZoneId", "type": "string"},
             {"name": "DurationHours", "shape": "ReservedCapacityDurationHours", "type": "long"},
             {"name": "DurationMinutes", "shape": "ReservedCapacityDurationMinutes", "type": "long"},
             {"name": "StartTime", "shape": "Timestamp", "type": "timestamp"},
@@ -17091,6 +18246,18 @@ SHAPE_DAG = {
     "ResourceAlreadyExists": {
         "members": [{"name": "Message", "shape": "FailureReason", "type": "string"}],
         "type": "structure",
+    },
+    "ResourceAssociation": {
+        "members": [
+            {"name": "TargetResource", "shape": "SageMakerResourceName", "type": "string"},
+            {"name": "Status", "shape": "ResourceAssociationStatus", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "ResourceAssociations": {
+        "member_shape": "ResourceAssociation",
+        "member_type": "structure",
+        "type": "list",
     },
     "ResourceCatalog": {
         "members": [
@@ -17279,6 +18446,73 @@ SHAPE_DAG = {
             {"name": "RollbackMaximumBatchSize", "shape": "CapacitySize", "type": "structure"},
         ],
         "type": "structure",
+    },
+    "RoutingTarget": {
+        "members": [
+            {"name": "Name", "shape": "RoutingTargetName", "type": "string"},
+            {"name": "Destinations", "shape": "DestinationList", "type": "list"},
+            {
+                "name": "AsyncInferenceConfig",
+                "shape": "RoutingTargetAsyncInferenceConfig",
+                "type": "structure",
+            },
+            {
+                "name": "RoutingPreference",
+                "shape": "InferenceRouterRoutingPreference",
+                "type": "string",
+            },
+        ],
+        "type": "structure",
+    },
+    "RoutingTargetAsyncInferenceClientConfig": {
+        "members": [
+            {
+                "name": "MaxTimeInBacklogSeconds",
+                "shape": "InferenceRouterMaxTimeInBacklogSeconds",
+                "type": "integer",
+            }
+        ],
+        "type": "structure",
+    },
+    "RoutingTargetAsyncInferenceConfig": {
+        "members": [
+            {
+                "name": "OutputConfig",
+                "shape": "RoutingTargetAsyncInferenceOutputConfig",
+                "type": "structure",
+            },
+            {
+                "name": "ClientConfig",
+                "shape": "RoutingTargetAsyncInferenceClientConfig",
+                "type": "structure",
+            },
+        ],
+        "type": "structure",
+    },
+    "RoutingTargetAsyncInferenceNotificationConfig": {
+        "members": [
+            {"name": "SuccessTopic", "shape": "InferenceRouterSnsTopicArn", "type": "string"},
+            {"name": "ErrorTopic", "shape": "InferenceRouterSnsTopicArn", "type": "string"},
+        ],
+        "type": "structure",
+    },
+    "RoutingTargetAsyncInferenceOutputConfig": {
+        "members": [
+            {"name": "S3OutputPath", "shape": "InferenceRouterS3Uri", "type": "string"},
+            {"name": "S3FailurePath", "shape": "InferenceRouterS3Uri", "type": "string"},
+            {"name": "KmsKeyId", "shape": "KmsKeyId", "type": "string"},
+            {
+                "name": "NotificationConfig",
+                "shape": "RoutingTargetAsyncInferenceNotificationConfig",
+                "type": "structure",
+            },
+        ],
+        "type": "structure",
+    },
+    "RoutingTargetList": {
+        "member_shape": "RoutingTarget",
+        "member_type": "structure",
+        "type": "list",
     },
     "RuleParameters": {
         "key_shape": "ConfigKey",
@@ -18134,6 +19368,7 @@ SHAPE_DAG = {
                 "shape": "ExecutionRoleSessionNameMode",
                 "type": "string",
             },
+            {"name": "HiddenSpaceFeatures", "shape": "HiddenSpaceFeaturesList", "type": "list"},
         ],
         "type": "structure",
     },
@@ -18634,6 +19869,7 @@ SHAPE_DAG = {
         "members": [
             {"name": "TrainingPlanOfferingId", "shape": "TrainingPlanOfferingId", "type": "string"},
             {"name": "TargetResources", "shape": "SageMakerResourceNames", "type": "list"},
+            {"name": "EligibleResources", "shape": "SageMakerResourceNames", "type": "list"},
             {"name": "RequestedStartTimeAfter", "shape": "Timestamp", "type": "timestamp"},
             {"name": "RequestedEndTimeBefore", "shape": "Timestamp", "type": "timestamp"},
             {"name": "DurationHours", "shape": "TrainingPlanDurationHours", "type": "long"},
@@ -19572,6 +20808,23 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "UpdateGlobalInferenceGatewayRequest": {
+        "members": [
+            {"name": "Identifier", "shape": "GlobalInferenceGatewayIdentifier", "type": "string"},
+            {"name": "Routing", "shape": "GlobalInferenceGatewayRouting", "type": "structure"},
+        ],
+        "type": "structure",
+    },
+    "UpdateGlobalInferenceGatewayResponse": {
+        "members": [
+            {"name": "Arn", "shape": "GlobalInferenceGatewayArn", "type": "string"},
+            {"name": "Id", "shape": "GlobalInferenceGatewayId", "type": "string"},
+            {"name": "Name", "shape": "GlobalInferenceGatewayName", "type": "string"},
+            {"name": "Status", "shape": "GlobalInferenceGatewayStatus", "type": "string"},
+            {"name": "Routing", "shape": "GlobalInferenceGatewayRouting", "type": "structure"},
+        ],
+        "type": "structure",
+    },
     "UpdateHubContentReferenceRequest": {
         "members": [
             {"name": "HubName", "shape": "HubNameOrArn", "type": "string"},
@@ -19731,6 +20984,19 @@ SHAPE_DAG = {
         ],
         "type": "structure",
     },
+    "UpdateInferenceRouterInput": {
+        "members": [
+            {"name": "InferenceRouterName", "shape": "InferenceRouterName", "type": "string"},
+            {"name": "RoutingTargets", "shape": "RoutingTargetList", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "UpdateInferenceRouterOutput": {
+        "members": [
+            {"name": "InferenceRouterArn", "shape": "InferenceRouterArn", "type": "string"}
+        ],
+        "type": "structure",
+    },
     "UpdateMlflowAppRequest": {
         "members": [
             {"name": "Arn", "shape": "MlflowAppArn", "type": "string"},
@@ -19744,6 +21010,11 @@ SHAPE_DAG = {
             },
             {"name": "DefaultDomainIdList", "shape": "DefaultDomainIdList", "type": "list"},
             {"name": "AccountDefaultStatus", "shape": "AccountDefaultStatus", "type": "string"},
+            {
+                "name": "AccessControlConfiguration",
+                "shape": "AccessControlConfiguration",
+                "type": "structure",
+            },
         ],
         "type": "structure",
     },
@@ -20141,6 +21412,22 @@ SHAPE_DAG = {
         "members": [{"name": "TrainingJobArn", "shape": "TrainingJobArn", "type": "string"}],
         "type": "structure",
     },
+    "UpdateTrainingPlanRequest": {
+        "members": [
+            {"name": "TrainingPlanArn", "shape": "TrainingPlanArn", "type": "string"},
+            {"name": "TargetResources", "shape": "SageMakerResourceNames", "type": "list"},
+        ],
+        "type": "structure",
+    },
+    "UpdateTrainingPlanResponse": {
+        "members": [
+            {"name": "TrainingPlanArn", "shape": "TrainingPlanArn", "type": "string"},
+            {"name": "Status", "shape": "TrainingPlanStatus", "type": "string"},
+            {"name": "TargetResources", "shape": "SageMakerResourceNames", "type": "list"},
+            {"name": "ResourceAssociations", "shape": "ResourceAssociations", "type": "list"},
+        ],
+        "type": "structure",
+    },
     "UpdateTrialComponentRequest": {
         "members": [
             {"name": "TrialComponentName", "shape": "ExperimentEntityName", "type": "string"},
@@ -20341,7 +21628,12 @@ SHAPE_DAG = {
             {"name": "Arn", "shape": "AssociationEntityArn", "type": "string"},
             {"name": "Type", "shape": "String40", "type": "string"},
             {"name": "LineageType", "shape": "LineageType", "type": "string"},
+            {"name": "Source", "shape": "VertexSource", "type": "structure"},
         ],
+        "type": "structure",
+    },
+    "VertexSource": {
+        "members": [{"name": "SourceUri", "shape": "String2048", "type": "string"}],
         "type": "structure",
     },
     "Vertices": {"member_shape": "Vertex", "member_type": "structure", "type": "list"},
