@@ -50,6 +50,12 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (  # noqa: 
 from sagemaker.ai_registry.data_preparer.auto_labeling.summary import (  # noqa: F401
     LabelingSummary,
 )
+from sagemaker.ai_registry.data_preparer.auto_labeling.refinement import (  # noqa: F401
+    RefinementEvidence,
+    RefinementReport,
+    ValidationOutcome,
+    validate_refinement_report,
+)
 
 __all__ = [
     "LabelingOptions",
@@ -69,6 +75,10 @@ __all__ = [
     "Optimizer",
     "Review",
     "LabelingSummary",
+    "RefinementEvidence",
+    "RefinementReport",
+    "ValidationOutcome",
+    "validate_refinement_report",
 ]
 
 

@@ -173,8 +173,13 @@ class TestLabelRound:
 class _Scores:
     """Val HeldOutAccuracy per round, so the routing can be exercised."""
 
-    def __init__(self, fake, *accuracies):
-        self.fake, self.accuracies, self.calls = fake, list(accuracies), 0
+    def __init__(self, fake, *accuracies, held_out_rows=12):
+        self.fake, self.accuracies, self.held_out_rows, self.calls = (
+            fake,
+            list(accuracies),
+            held_out_rows,
+            0,
+        )
         self._read = _Fake.read.__get__(fake)
         J.read_job_results = (
             self.read
@@ -189,7 +194,7 @@ class _Scores:
             "RowsMissing": 0,
             "HeldOutAccuracy": acc,
             "HeldOutLowerBound95": acc - 0.1,
-            "HeldOutRows": 8,
+            "HeldOutRows": self.held_out_rows,
             "JurorModelIds": ["m"],
             "Warnings": [],
         }
@@ -275,11 +280,32 @@ class TestRefinementRounds:
             next(rounds)
         assert len(fake.submits) == 2
 
+    def test_incomplete_evidence_surfaces_without_refining(self, project, monkeypatch):
+        data, fake = self._project(project, monkeypatch)
+        _breakdown(monkeypatch, {"a": 0.6, "b": 0.95})
+        _Scores(fake, 0.8, held_out_rows=8)
+        rounds = tune_labeling_spec(
+            str(project),
+            data,
+            spec=str(project / "labeling_spec.md"),
+            s3_prefix="s3://b/p/",
+            role_arn=ROLE,
+            gate=0.85,
+        )
+
+        findings = next(rounds)
+
+        assert findings.report_validation.valid is False
+        assert findings.decision == "surface"
+        assert findings.validation_counts == {"a": 6, "b": 6}
+        assert "does not match HeldOutRows 8" in findings.decision_reason
+
     def test_thin_val_never_refines(self, project, monkeypatch):
         data, fake = self._project(
             project, monkeypatch, per_class_val=2
         )  # 8 per class -> 2 val rows each
-        _Scores(fake, 0.5)
+        _breakdown(monkeypatch, {"a": 0.5, "b": 0.5})
+        _Scores(fake, 0.5, held_out_rows=4)
         rounds = tune_labeling_spec(
             str(project),
             data,
