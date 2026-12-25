@@ -23,13 +23,13 @@ def prepare_for_smd(
     shared_libs: List[str],
     dependencies: dict,
     inference_spec: InferenceSpec = None,
-) -> None:
+) -> str:
     """Prepares artifacts for SageMaker model deployment.
 
     Writes the inference entrypoint, dependencies and a ``metadata.json`` holding the
-    SHA-256 digest of ``serve.pkl``. Nothing is returned: the digest is verified in the
-    container against ``metadata.json``, so there is no secret to hand back to the
-    caller.
+    SHA-256 digest of ``serve.pkl``. The digest is returned so the caller can pin it in the
+    container environment (``SAGEMAKER_SERVE_PICKLE_SHA256``), where it is verified before
+    ``serve.pkl`` is loaded. The digest is not a secret.
 
     Args:
         model_path (str) : Argument
@@ -69,3 +69,5 @@ def prepare_for_smd(
     hash_value = compute_hash(buffer=buffer)
     with open(str(code_dir.joinpath("metadata.json")), "wb") as metadata:
         metadata.write(_MetaData(hash_value).to_json())
+
+    return hash_value

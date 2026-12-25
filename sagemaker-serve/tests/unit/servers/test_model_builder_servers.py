@@ -240,12 +240,13 @@ class TestBuildForTorchServe(unittest.TestCase):
         """Test building for LOCAL_CONTAINER mode."""
         self.builder.mode = Mode.LOCAL_CONTAINER
         self.builder.model = Mock()
-        mock_ts_prepare.return_value = ""
+        mock_ts_prepare.return_value = "a" * 64
         mock_create.return_value = Mock()
 
         self.builder._build_for_torchserve()
 
         mock_ts_prepare.assert_called_once()
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "a" * 64)
         self.assertEqual(self.builder.secret_key, "")
         mock_create.assert_called_once()
 
@@ -260,13 +261,14 @@ class TestBuildForTorchServe(unittest.TestCase):
         """Test building for SAGEMAKER_ENDPOINT mode."""
         self.builder.mode = Mode.SAGEMAKER_ENDPOINT
         self.builder.model = Mock()
-        mock_ts_prepare.return_value = ""
+        mock_ts_prepare.return_value = "b" * 64
         mock_create.return_value = Mock()
         mock_prepare.return_value = ("s3://bucket/model.tar.gz", None)
 
         self.builder._build_for_torchserve()
 
         mock_ts_prepare.assert_called_once()
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "b" * 64)
         self.assertEqual(self.builder.secret_key, "")
         mock_prepare.assert_called_with(should_upload_artifacts=True)
 
@@ -1143,13 +1145,14 @@ class TestBuildForTensorFlowServing(unittest.TestCase):
     @patch.object(MockModelBuilderServers, "_create_model")
     def test_build_mlflow_model(self, mock_create, mock_prepare_mode, mock_tf_prepare, mock_save):
         """Test building MLflow model for TensorFlow Serving."""
-        mock_tf_prepare.return_value = ""
+        mock_tf_prepare.return_value = "c" * 64
         mock_create.return_value = Mock()
         mock_prepare_mode.return_value = ("s3://bucket/model.tar.gz", None)
 
         self.builder._build_for_tensorflow_serving()
 
         self.assertEqual(self.builder.secret_key, "")
+        self.assertEqual(self.builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "c" * 64)
         mock_save.assert_called_once()
         mock_create.assert_called_once()
 
@@ -2094,6 +2097,95 @@ class TestJumpStartBuilders(unittest.TestCase):
         self.assertTrue(self.builder.prepared_for_mms)
         mock_mms_res.assert_called_once()
         mock_create.assert_called_once()
+
+
+class TestPickleDigestIsPinnedForEveryPickleServer(unittest.TestCase):
+    """Every server that loads serve.pkl gets its digest in the container environment."""
+
+    @patch("sagemaker.serve.model_builder_servers.prepare_for_smd")
+    @patch.object(MockModelBuilderServers, "_save_model_inference_spec")
+    @patch.object(MockModelBuilderServers, "_get_processing_unit")
+    @patch.object(MockModelBuilderServers, "_get_smd_image_uri")
+    @patch.object(MockModelBuilderServers, "_prepare_for_mode")
+    @patch.object(MockModelBuilderServers, "_create_model")
+    def test_smd(self, mock_create, mock_mode, mock_img, mock_unit, mock_save, mock_prepare):
+        mock_unit.return_value = "gpu"
+        mock_img.return_value = "smd-image-uri"
+        mock_prepare.return_value = "c" * 64
+        mock_mode.return_value = ("s3://bucket/model.tar.gz", None)
+        mock_create.return_value = Mock()
+        builder = MockModelBuilderServers()
+        builder.model_server = ModelServer.SMD
+        builder.mode = Mode.SAGEMAKER_ENDPOINT
+        builder.image_uri = None
+        builder.model = Mock()
+
+        builder._build_for_smd()
+
+        self.assertEqual(builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "c" * 64)
+
+    @patch("sagemaker.serve.model_builder_servers.save_pkl")
+    @patch("sagemaker.serve.model_builder_servers.prepare_for_mms")
+    @patch("sagemaker.serve.model_builder_servers._get_nb_instance")
+    @patch("sagemaker.serve.model_server.multi_model_server.prepare._create_dir_structure")
+    @patch.object(MockModelBuilderServers, "_auto_detect_image_uri")
+    @patch.object(MockModelBuilderServers, "_prepare_for_mode")
+    @patch.object(MockModelBuilderServers, "_create_model")
+    def test_mms_in_both_modes(
+        self, mock_create, mock_mode, mock_detect, mock_dir, mock_nb, mock_prepare, mock_save
+    ):
+        mock_nb.return_value = None
+        mock_create.return_value = Mock()
+        mock_mode.return_value = ("s3://bucket/model.tar.gz", None)
+        for mode, digest in ((Mode.LOCAL_CONTAINER, "d" * 64), (Mode.SAGEMAKER_ENDPOINT, "e" * 64)):
+            mock_prepare.return_value = digest
+            builder = MockModelBuilderServers()
+            builder.model_server = ModelServer.MMS
+            builder.mode = mode
+            builder.inference_spec = Mock()
+
+            builder._build_for_transformers()
+
+            self.assertEqual(builder.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], digest)
+
+    @patch("sagemaker.serve.model_builder_servers._detect_framework_and_version")
+    @patch("sagemaker.serve.model_builder_servers._get_model_base")
+    @patch.object(MockModelBuilderServers, "_normalize_framework_to_enum")
+    @patch.object(MockModelBuilderServers, "_validate_for_triton")
+    @patch.object(MockModelBuilderServers, "_save_inference_spec")
+    @patch.object(MockModelBuilderServers, "_prepare_for_triton")
+    @patch.object(MockModelBuilderServers, "_prepare_for_mode")
+    @patch.object(MockModelBuilderServers, "_create_model")
+    def test_triton_pins_digest_only_when_a_pickle_was_written(
+        self,
+        mock_create,
+        mock_mode,
+        mock_prepare,
+        mock_save,
+        mock_validate,
+        mock_normalize,
+        mock_base,
+        mock_detect_fw,
+    ):
+        mock_base.return_value = "pytorch_model"
+        mock_detect_fw.return_value = ("pytorch", "1.8.0")
+        mock_normalize.return_value = "PYTORCH"
+        mock_create.return_value = Mock()
+        mock_mode.return_value = ("s3://bucket/model.tar.gz", None)
+
+        mock_prepare.return_value = "f" * 64
+        pickled = MockModelBuilderServers()
+        pickled.model_server = ModelServer.TRITON
+        pickled.model = Mock()
+        pickled._build_for_triton()
+        self.assertEqual(pickled.env_vars["SAGEMAKER_SERVE_PICKLE_SHA256"], "f" * 64)
+
+        mock_prepare.return_value = None  # ONNX export: no serve.pkl
+        onnx = MockModelBuilderServers()
+        onnx.model_server = ModelServer.TRITON
+        onnx.model = Mock()
+        onnx._build_for_triton()
+        self.assertNotIn("SAGEMAKER_SERVE_PICKLE_SHA256", onnx.env_vars)
 
 
 if __name__ == "__main__":

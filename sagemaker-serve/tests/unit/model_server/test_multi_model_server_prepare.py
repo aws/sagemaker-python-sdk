@@ -91,7 +91,7 @@ class TestMultiModelServerPrepare(unittest.TestCase):
         mock_inference_spec = Mock()
 
         with patch("builtins.open", mock_open(read_data=b"test data")):
-            prepare_for_mms(
+            result = prepare_for_mms(
                 model_path=str(model_path),
                 shared_libs=[],
                 dependencies={},
@@ -102,6 +102,7 @@ class TestMultiModelServerPrepare(unittest.TestCase):
 
         mock_inference_spec.prepare.assert_called_once_with(str(model_path))
         mock_capture.assert_called_once()
+        self.assertEqual(result, "test-hash")
 
     @patch("builtins.input", return_value="")
     @patch("sagemaker.serve.model_server.multi_model_server.prepare.compute_hash")

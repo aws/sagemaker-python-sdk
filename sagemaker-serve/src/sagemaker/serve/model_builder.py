@@ -90,6 +90,7 @@ from sagemaker.serve.utils.types import ModelServer, ModelHub
 from sagemaker.serve.detector.image_detector import _get_model_base, _detect_framework_and_version
 from sagemaker.serve.detector.pickler import save_pkl, save_xgboost
 from sagemaker.serve.validations.check_image_uri import is_1p_image_uri, validate_hub_ecr_address
+from sagemaker.serve.validations.check_integrity import PICKLE_SHA256_ENV_VAR
 from sagemaker.core.inference_config import ResourceRequirements
 from sagemaker.serve.inference_recommendation_mixin import _InferenceRecommenderMixin
 from sagemaker.serve.model_builder_utils import _ModelBuilderUtils
@@ -3617,6 +3618,11 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             self.mode = mode
         if role_arn:
             self.role_arn = role_arn
+
+        # A digest pinned by an earlier build must not carry over to a different server or
+        # artifact when this builder is reused.
+        if self.env_vars:
+            self.env_vars.pop(PICKLE_SHA256_ENV_VAR, None)
 
         self.serve_settings = self._get_serve_setting()
 

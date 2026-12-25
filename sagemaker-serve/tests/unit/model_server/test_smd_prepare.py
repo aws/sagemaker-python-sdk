@@ -105,12 +105,11 @@ class TestSmdPrepare(unittest.TestCase):
         self.assertTrue(any(str(shared_lib) in str(call) for call in mock_copy.call_args_list))
 
     @patch("sagemaker.serve.model_server.smd.prepare.capture_dependencies")
-    def test_prepare_for_smd_returns_none(self, mock_capture):
-        """prepare_for_smd records the digest in metadata.json and returns nothing.
+    def test_prepare_for_smd_returns_the_digest(self, mock_capture):
+        """prepare_for_smd records the digest in metadata.json and returns it.
 
-        The secret key it used to return was removed for CVE-2026-8596; the digest is
-        verified against metadata.json in the container instead. See issue #6200 --
-        callers must not resurrect ``secret_key = prepare_for_smd(...)``.
+        The caller pins the digest in the container environment. It is not a secret; the
+        HMAC secret key this function used to return was removed for CVE-2026-8596.
         """
         import hashlib
         import json
@@ -124,9 +123,10 @@ class TestSmdPrepare(unittest.TestCase):
 
         result = prepare_for_smd(model_path=str(model_path), shared_libs=[], dependencies={})
 
-        self.assertIsNone(result)
+        expected = hashlib.sha256(b"test data").hexdigest()
+        self.assertEqual(result, expected)
         metadata = json.loads((code_dir / "metadata.json").read_bytes())
-        self.assertEqual(metadata["sha256_hash"], hashlib.sha256(b"test data").hexdigest())
+        self.assertEqual(metadata["sha256_hash"], expected)
 
     @patch("sagemaker.serve.model_server.smd.prepare.capture_dependencies")
     def test_prepare_for_smd_writes_sagemaker_free_entrypoint(self, mock_capture):
