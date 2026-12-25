@@ -33,6 +33,7 @@ from sagemaker.core.shapes import (
     HyperParameterTuningJobWarmStartConfig,
     HyperParameterTuningJobStrategyConfig,
     HyperParameterTuningInstanceConfig,
+    ParentHyperParameterTuningJob,
     TuningJobCompletionCriteria,
     Channel,
 )
@@ -999,12 +1000,21 @@ class HyperparameterTuner(object):
         all_parents = {self.latest_tuning_job.hyper_parameter_tuning_job_name}
         if additional_parents:
             all_parents = all_parents.union(additional_parents)
+        warm_start_config = HyperParameterTuningJobWarmStartConfig(
+            warm_start_type=warm_start_type.value,
+            parent_hyper_parameter_tuning_jobs=[
+                ParentHyperParameterTuningJob(hyper_parameter_tuning_job_name=name)
+                # key=repr because pipeline variables cannot be compared or converted with str()
+                for name in sorted(all_parents, key=repr)
+            ],
+        )
 
         if self.model_trainer is not None:
             return HyperparameterTuner(
                 model_trainer=model_trainer if model_trainer else self.model_trainer,
                 objective_metric_name=self.objective_metric_name,
                 hyperparameter_ranges=self._hyperparameter_ranges,
+                metric_definitions=self.metric_definitions,
                 strategy=self.strategy,
                 strategy_config=self.strategy_config,
                 completion_criteria_config=self.completion_criteria_config,
@@ -1012,9 +1022,7 @@ class HyperparameterTuner(object):
                 max_jobs=self.max_jobs,
                 max_parallel_jobs=self.max_parallel_jobs,
                 max_runtime_in_seconds=self.max_runtime_in_seconds,
-                warm_start_config=HyperParameterTuningJobWarmStartConfig(
-                    warm_start_type=warm_start_type, parents=all_parents
-                ),
+                warm_start_config=warm_start_config,
                 early_stopping_type=self.early_stopping_type,
                 random_seed=self.random_seed,
             )
@@ -1042,9 +1050,7 @@ class HyperparameterTuner(object):
             max_jobs=self.max_jobs,
             max_parallel_jobs=self.max_parallel_jobs,
             max_runtime_in_seconds=self.max_runtime_in_seconds,
-            warm_start_config=HyperParameterTuningJobWarmStartConfig(
-                warm_start_type=warm_start_type, parents=all_parents
-            ),
+            warm_start_config=warm_start_config,
             early_stopping_type=self.early_stopping_type,
             random_seed=self.random_seed,
         )
