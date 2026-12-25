@@ -1138,3 +1138,45 @@ class TestHyperparameterTunerTagInheritance:
         parameter = ParameterString(name="TagValue")
 
         assert _to_boto_tag(parameter) is parameter
+
+
+class TestTransferLearningTunerWarmStartConfig:
+    """Test the warm start config that ``transfer_learning_tuner`` builds."""
+
+    @staticmethod
+    def _parent_names(tuner):
+        parents = tuner.warm_start_config.parent_hyper_parameter_tuning_jobs
+        return [parent.hyper_parameter_tuning_job_name for parent in parents]
+
+    def test_parents_and_metric_definitions_are_carried_over(self):
+        """Test the new tuner names its parents and keeps the metric definitions."""
+        metric_definitions = [{"Name": "accuracy", "Regex": "accuracy=([0-9.]+)"}]
+        tuner = HyperparameterTuner(
+            model_trainer=_create_mock_model_trainer(),
+            objective_metric_name="accuracy",
+            hyperparameter_ranges=_create_single_hp_range(),
+            metric_definitions=metric_definitions,
+        )
+        tuner.latest_tuning_job = MagicMock(hyper_parameter_tuning_job_name="parent-job")
+
+        pipeline_parent = ParameterString(name="ParentJob")
+
+        new_tuner = tuner.transfer_learning_tuner(additional_parents={"other-job", pipeline_parent})
+
+        assert new_tuner.warm_start_config.warm_start_type == "TransferLearning"
+        assert self._parent_names(new_tuner) == ["other-job", "parent-job", pipeline_parent]
+        assert new_tuner.metric_definitions == metric_definitions
+
+    def test_tuner_created_from_model_trainer_dict(self):
+        """Test a tuner built with ``create`` can also be warm started."""
+        tuner = HyperparameterTuner.create(
+            model_trainer_dict={"trainer": _create_mock_model_trainer()},
+            objective_metric_name_dict={"trainer": "accuracy"},
+            hyperparameter_ranges_dict={"trainer": _create_single_hp_range()},
+        )
+        tuner.latest_tuning_job = MagicMock(hyper_parameter_tuning_job_name="parent-job")
+
+        new_tuner = tuner.transfer_learning_tuner()
+
+        assert new_tuner.warm_start_config.warm_start_type == "TransferLearning"
+        assert self._parent_names(new_tuner) == ["parent-job"]
