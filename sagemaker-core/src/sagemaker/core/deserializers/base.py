@@ -342,7 +342,7 @@ class JSONLinesDeserializer(SimpleBaseDeserializer):
         try:
             body = stream.read().decode("utf-8")
             lines = body.rstrip().split("\n")
-            return [json.loads(line) for line in lines]
+            return [json.loads(line) for line in lines if line.strip()]
         finally:
             stream.close()
 
