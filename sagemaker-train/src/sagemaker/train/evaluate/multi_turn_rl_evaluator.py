@@ -136,7 +136,7 @@ class MultiTurnRLEvaluator(BaseEvaluator):
 
             execution = evaluator.evaluate()
             execution.wait()
-            execution.show_results()
+            print(f"MLflow: {execution.mlflow_url}")
     """
 
     # --- Declared fields -------------------------------------------------
@@ -596,8 +596,11 @@ class MultiTurnRLEvaluator(BaseEvaluator):
         Returns:
             MTRLEvaluationExecution: The started pipeline execution, or None
             if dry_run=True.
-            Call ``.wait()`` to block until completion and ``.show_results()``
-            to render the aggregate report.
+            Call ``.wait()`` to block until completion. Aggregate metrics
+            (pass@k, mean reward) are tracked in MLflow: use
+            ``.get_mlflow_url()`` for a deep link to the run (or read the
+            ``.mlflow_url`` attribute, also printed when the job is
+            submitted), and ``.s3_output_path`` for the raw output.
 
         Example:
 
@@ -605,7 +608,7 @@ class MultiTurnRLEvaluator(BaseEvaluator):
 
                 execution = evaluator.evaluate()
                 execution.wait()
-                execution.show_results()
+                print(f"MLflow: {execution.mlflow_url}")
 
                 # Validate without submitting:
                 evaluator.evaluate(dry_run=True)
