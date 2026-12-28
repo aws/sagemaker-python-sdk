@@ -14,7 +14,9 @@ Here we assert request shaping, sequence numbering, and error propagation.
 from __future__ import annotations
 
 import asyncio
+import json
 
+import boto3
 import pytest
 from botocore.exceptions import ClientError
 
@@ -695,6 +697,276 @@ def test_forward_omits_loss_fn_config_when_none():
     tc.forward([[1, 2]], loss_fn_inputs=_ce(2)).result()
     fwd = rt.execute_calls[0]["operationConfig"]["forward"]
     assert "lossFnConfig" not in fwd
+
+
+# --- dpo_sigmoid --------------------------------------------------------------
+
+#: One packed preference pair: prompt 1 2 3, chosen 11 12, rejected 21 22 23.
+_DPO_TOKENS = [1, 2, 3, 11, 1, 2, 3, 21, 22]
+_DPO_CONFIG = {"beta": 0.1, "label_smoothing": 0.0, "reference_free": False, "sft_weight": 0.0}
+
+
+def _dpo_inputs(**overrides):
+    """The pair's loss inputs, with entries replaced, or dropped when given ``None``."""
+    inputs = {
+        "target_tokens": [2, 3, 11, 12, 2, 3, 21, 22, 23],
+        "weights": [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        "dpo_boundary_offset": [4],
+        "ref_log_prob": [-0.5] * 9,
+    }
+    inputs.update(overrides)
+    return {k: v for k, v in inputs.items() if v is not None}
+
+
+def _dpo_pair(**overrides):
+    from sagemaker.train.training_session.types import Datum, ModelInput
+
+    return Datum(
+        model_input=ModelInput.from_ints(_DPO_TOKENS), loss_fn_inputs=_dpo_inputs(**overrides)
+    )
+
+
+def test_forward_backward_sends_a_dpo_request_as_built():
+    from sagemaker.train.training_session.types import LossFunction
+
+    tc, rt = _client()
+    tc.forward_backward(
+        [_dpo_pair()], loss_fn=LossFunction.DPO_SIGMOID, loss_fn_config=_DPO_CONFIG
+    ).result()
+
+    fb = rt.execute_calls[0]["operationConfig"]["forwardBackward"]
+    assert fb["lossFnName"] == "dpo_sigmoid"
+    assert fb["lossFnConfig"] == _DPO_CONFIG
+    assert fb["lossFnConfig"]["reference_free"] is False  # a bool, not 0.0
+    inputs = fb["datumList"][0]["lossFnInputs"]
+    assert inputs["dpo_boundary_offset"] == {"data": [4], "dtype": "int64", "shape": [1]}
+    assert inputs["ref_log_prob"]["shape"] == [9]
+
+
+def test_a_malformed_dpo_pair_is_refused_before_anything_is_sent():
+    tc, rt = _client()
+    with pytest.raises(ValueError, match=r"datum\[0\].*dpo_boundary_offset"):
+        tc.forward_backward(
+            [_dpo_pair(dpo_boundary_offset=[9])], loss_fn="dpo_sigmoid", loss_fn_config=_DPO_CONFIG
+        )
+    assert rt.execute_calls == []
+
+
+def test_forward_reads_reference_free_from_the_loss_config():
+    tc, rt = _client()
+    pair = _dpo_pair(ref_log_prob=None)
+    with pytest.raises(ValueError, match="requires ref_log_prob"):
+        tc.forward([pair], loss_fn="dpo_sigmoid")
+    assert rt.execute_calls == []
+
+    tc.forward([pair], loss_fn="dpo_sigmoid", loss_fn_config={"reference_free": True}).result()
+    fwd = rt.execute_calls[0]["operationConfig"]["forward"]
+    assert fwd["lossFnConfig"] == {"reference_free": True}
+
+
+class _DpoMetricsRuntime(FakeRuntime):
+    """Answers each forward-backward op with DPO metrics for the pairs it carried."""
+
+    def get_training_operation_result(self, **kwargs):
+        self.get_calls.append(kwargs)
+        index = int(kwargs["operationId"].split("-")[1]) - 1
+        pairs = len(self.execute_calls[index]["operationConfig"]["forwardBackward"]["datumList"])
+        return {
+            "status": "Completed",
+            "operationResult": {
+                "forwardBackward": {
+                    "metrics": {"dpo/num_pairs": float(pairs), "dpo/loss": 0.5 + index}
+                }
+            },
+        }
+
+
+def test_a_split_dpo_batch_reports_the_total_pair_count(monkeypatch):
+    """Splitting is safe for DPO: the service sums the pairs up to optim_step.
+
+    The pair count is the one DPO metric that is a count, not a mean, so the
+    combined result has to total it rather than average it.
+    """
+    from sagemaker.train.training_session import training_client as tc_mod
+
+    original = tc_mod.chunk_datum_list
+    monkeypatch.setattr(
+        tc_mod, "chunk_datum_list", lambda dl, **kw: original(dl, max_len=3, max_bytes=10**9)
+    )
+    rt = _DpoMetricsRuntime()
+    tc = TrainingClient("sess-1", rt)
+
+    result = tc.forward_backward(
+        [_dpo_pair() for _ in range(4)], loss_fn="dpo_sigmoid", loss_fn_config=_DPO_CONFIG
+    ).result()
+
+    assert len(rt.execute_calls) == 2  # 3 + 1
+    assert result.metrics["dpo/num_pairs"] == 4.0
+    # Means over pairs stay pair-weighted: (0.5 * 3 + 1.5 * 1) / 4.
+    assert result.metrics["dpo/loss"] == pytest.approx(0.75)
+
+
+def _reference_pair(prompt, chosen, rejected):
+    """A packed DPO datum without ref_log_prob, built as the module README builds it."""
+    from sagemaker.train.training_session.types import Datum, ModelInput
+
+    sides = [prompt + chosen, prompt + rejected]
+    return Datum(
+        model_input=ModelInput.from_ints(sides[0][:-1] + sides[1][:-1]),
+        loss_fn_inputs={
+            "target_tokens": sides[0][1:] + sides[1][1:],
+            "weights": [0.0] * (len(prompt) - 1)
+            + [1.0] * len(chosen)
+            + [0.0] * (len(prompt) - 1)
+            + [1.0] * len(rejected),
+            "dpo_boundary_offset": [len(sides[0]) - 1],
+        },
+    )
+
+
+def _marked_logprobs(datum):
+    """The log-probs the fake service returns for a datum: its first token, then its position.
+
+    One more value than the datum has tokens, as the service returns them.
+    """
+    tokens = datum["modelInput"]["chunks"][0]["tokens"]
+    return [-(tokens[0] + pos / 1000) for pos in range(len(tokens) + 1)]
+
+
+class _FlatLogprobRuntime(FakeRuntime):
+    """Answers each forward op as the service does: one flat ``logprobs`` entry.
+
+    The entry joins every datum's log-probs in the order the request listed them.
+    Answered by operation id, so the result matches the request it belongs to.
+    """
+
+    def get_training_operation_result(self, **kwargs):
+        self.get_calls.append(kwargs)
+        index = int(kwargs["operationId"].split("-")[1]) - 1
+        datums = self.execute_calls[index]["operationConfig"]["forward"]["datumList"]
+        flat = [v for d in datums for v in _marked_logprobs(d)]
+        return {
+            "status": "Completed",
+            "operationResult": {
+                "forward": {
+                    "metrics": {"dpo/num_pairs": float(len(datums))},
+                    "lossFnOutputs": [
+                        {"logprobs": {"data": flat, "dtype": "float32", "shape": [len(flat)]}}
+                    ],
+                }
+            },
+        }
+
+
+def test_a_split_reference_forward_returns_log_probs_in_datum_order(monkeypatch):
+    """The reference pass the README shows splits back per datum after chunking.
+
+    Five pairs of different lengths go out as three requests (2 + 2 + 1). Each
+    request answers with one flat entry, so the combined result holds three
+    entries, in request order. Joining them and giving each datum the first
+    len(model_input) of its len(model_input) + 1 values must return every
+    datum's own log-probs, which each fake value names by the datum's first token.
+    """
+    from sagemaker.train.training_session import training_client as tc_mod
+
+    original = tc_mod.chunk_datum_list
+    monkeypatch.setattr(
+        tc_mod, "chunk_datum_list", lambda dl, **kw: original(dl, max_len=2, max_bytes=10**9)
+    )
+    rt = _FlatLogprobRuntime()
+    tc = TrainingClient("sess-1", rt)
+    batch = [_reference_pair([100 + k, 7], [11] * (1 + k % 2), [21] * (1 + k)) for k in range(5)]
+
+    result = tc.forward(
+        batch, loss_fn="dpo_sigmoid", loss_fn_config={"beta": 0.1, "reference_free": True}
+    ).result()
+
+    sizes = [len(c["operationConfig"]["forward"]["datumList"]) for c in rt.execute_calls]
+    assert sizes == [2, 2, 1]
+    assert len(result.loss_fn_outputs) == 3  # one entry per request, not one in all
+    flat = [v for entry in result.loss_fn_outputs for v in entry["logprobs"]["data"]]
+    split, start = [], 0
+    for datum in batch:
+        n = datum.model_input.length
+        split.append(flat[start : start + n])
+        start += n + 1
+    assert start == len(flat)
+    for k, (datum, ref) in enumerate(zip(batch, split)):
+        n = datum.model_input.length
+        assert ref == [-(100 + k + pos / 1000) for pos in range(n)], f"datum {k}"
+
+
+#: The runtime model comes from the installed botocore, as in test_clients.py.
+requires_runtime_model = pytest.mark.skipif(
+    "sagemakertrainingsessionruntime"
+    not in boto3.Session(region_name="us-west-2").get_available_services(),
+    reason="the installed botocore does not model sagemakertrainingsessionruntime",
+)
+
+
+class _Body:
+    """The streaming interface botocore reads a response body through."""
+
+    def __init__(self, payload: dict):
+        self._data = json.dumps(payload).encode()
+
+    def stream(self, **kwargs):
+        yield self._data
+
+
+@requires_runtime_model
+def test_a_dpo_request_serializes_through_the_runtime_api_model(monkeypatch):
+    """The whole path to the wire, on a real runtime client with HTTP stubbed out.
+
+    The SDK's own fake accepts anything. The real client validates the request
+    against the API model and serializes it, so this is what shows a bool
+    ``reference_free`` and a one-value int64 boundary leave as built.
+    """
+    from botocore.awsrequest import AWSResponse
+
+    from sagemaker.train.training_session._clients import _runtime_client
+    from sagemaker.train.training_session.types import LossFunction
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    sent = []
+
+    def _answer(request, **kwargs):
+        if request.method == "POST":
+            sent.append(json.loads(request.body))
+            payload = {"operationId": "op-1"}
+        else:
+            payload = {
+                "status": "Completed",
+                "operationResult": {
+                    "forwardBackward": {"metrics": {"dpo/loss": 0.69, "dpo/num_pairs": 1.0}}
+                },
+            }
+        return AWSResponse(request.url, 200, {}, _Body(payload))
+
+    client = _runtime_client(region="us-west-2")
+    client.meta.events.register("before-send.*.*", _answer)
+    tc = TrainingClient("sess-1", client)
+
+    result = tc.forward_backward(
+        [_dpo_pair()], loss_fn=LossFunction.DPO_SIGMOID, loss_fn_config=_DPO_CONFIG
+    ).result()
+
+    (body,) = sent
+    fb = body["operationConfig"]["forwardBackward"]
+    assert fb["lossFnName"] == "dpo_sigmoid"
+    assert fb["lossFnConfig"] == _DPO_CONFIG
+    (datum,) = fb["datumList"]
+    assert datum["modelInput"]["chunks"][0]["tokens"] == _DPO_TOKENS
+    assert datum["lossFnInputs"]["dpo_boundary_offset"] == {
+        "data": [4],
+        "dtype": "int64",
+        "shape": [1],
+    }
+    assert datum["lossFnInputs"]["target_tokens"]["dtype"] == "int64"
+    assert datum["lossFnInputs"]["ref_log_prob"]["dtype"] == "float32"
+    assert result.metrics == {"dpo/loss": 0.69, "dpo/num_pairs": 1.0}
 
 
 def test_forward_backward_tokenizes_a_model_input_built_from_text():

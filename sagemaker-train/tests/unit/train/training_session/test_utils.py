@@ -1584,6 +1584,124 @@ class TestMissingLossFnInputsAreRefused:
         assert datums[0]["lossFnInputs"]
 
 
+#: One packed preference pair: prompt 1 2 3, chosen 11 12, rejected 21 22 23,
+#: each side shifted on its own and the rejected side appended to the chosen.
+_DPO_MODEL_INPUT = [1, 2, 3, 11, 1, 2, 3, 21, 22]
+_DPO_INPUTS = {
+    "target_tokens": [2, 3, 11, 12, 2, 3, 21, 22, 23],
+    "weights": [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    "dpo_boundary_offset": [4],
+    "ref_log_prob": [-0.5] * 9,
+}
+
+
+def _dpo_pair(**overrides) -> Datum:
+    """The packed pair above, with entries replaced, or dropped when given ``None``."""
+    inputs = {**_DPO_INPUTS, **overrides}
+    return Datum(
+        model_input=ModelInput.from_ints(_DPO_MODEL_INPUT),
+        loss_fn_inputs={k: v for k, v in inputs.items() if v is not None},
+    )
+
+
+def _dpo(batch, loss_fn_config=None):
+    return batch_to_datum_list(batch, loss_fn_name="dpo_sigmoid", loss_fn_config=loss_fn_config)
+
+
+class TestDpoSigmoidInputs:
+    """A ``dpo_sigmoid`` datum packs one pair, and its inputs are checked locally.
+
+    The service refuses a malformed pair only once the operation runs. Checking
+    here names the datum and what is wrong with it before anything is sent.
+    """
+
+    def test_a_packed_pair_passes_and_keeps_its_shapes(self):
+        (datum,) = _dpo([_dpo_pair()])
+
+        inputs = datum["lossFnInputs"]
+        assert inputs["dpo_boundary_offset"] == {"data": [4], "dtype": "int64", "shape": [1]}
+        assert inputs["ref_log_prob"]["dtype"] == "float32"
+        assert inputs["ref_log_prob"]["shape"] == [9]
+
+    def test_a_missing_boundary_is_named_with_how_to_supply_it(self):
+        with pytest.raises(ValueError) as err:
+            _dpo([_dpo_pair(dpo_boundary_offset=None)])
+
+        message = str(err.value)
+        assert re.search(r"datum\[0\].*'dpo_sigmoid'.*dpo_boundary_offset is missing", message)
+        assert "index in modelInput where the rejected sequence starts" in message
+        # Not the per-token advice the other losses get: the boundary is one value.
+        assert "for the whole batch" not in message
+
+    def test_the_boundary_holds_exactly_one_value(self):
+        with pytest.raises(ValueError, match=r"datum\[0\].*'dpo_boundary_offset'.*has 2 values"):
+            _dpo([_dpo_pair(dpo_boundary_offset=[4, 5])])
+
+    @pytest.mark.parametrize("offset", [0, -1, 9, 12])
+    def test_the_boundary_lies_strictly_inside_the_datum(self, offset):
+        with pytest.raises(
+            ValueError, match=r"datum\[0\].*greater than 0 and less than modelInput's 9 tokens"
+        ):
+            _dpo([_dpo_pair(dpo_boundary_offset=[offset])])
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            [4.5],
+            [True],
+            [float("nan")],
+            TensorData(data=[4.0], dtype="float32"),
+            TensorData(data=[4], dtype="int32"),
+        ],
+        ids=["fraction", "bool", "nan", "float32-tensor", "int32-tensor"],
+    )
+    def test_the_boundary_is_a_whole_number_sent_as_int64(self, value):
+        with pytest.raises(ValueError, match=r"datum\[0\].*whole number sent as int64"):
+            _dpo([_dpo_pair(dpo_boundary_offset=value)])
+
+    def test_a_whole_float_boundary_passes(self):
+        """``[4.0]`` names the same index, and the service accepts it as one."""
+        (datum,) = _dpo([_dpo_pair(dpo_boundary_offset=[4.0])])
+
+        assert datum["lossFnInputs"]["dpo_boundary_offset"]["dtype"] == "int64"
+
+    def test_numpy_boundaries_follow_their_dtype(self):
+        np = pytest.importorskip("numpy")
+        assert _dpo([_dpo_pair(dpo_boundary_offset=np.array([4]))])
+        with pytest.raises(ValueError, match="int32"):
+            _dpo([_dpo_pair(dpo_boundary_offset=np.array([4], dtype=np.int32))])
+
+    def test_a_prebuilt_wire_dict_is_checked(self):
+        inputs = {**_DPO_INPUTS, "dpo_boundary_offset": [0]}
+        with pytest.raises(ValueError, match=r"datum\[0\].*greater than 0"):
+            _dpo([_wire_datum(_DPO_MODEL_INPUT, inputs)])
+
+    @pytest.mark.parametrize("config", [None, {}, {"reference_free": False}, {"reference_free": 0}])
+    def test_reference_log_probs_are_required_by_default(self, config):
+        with pytest.raises(ValueError, match=r"datum\[0\].*requires ref_log_prob.*reference_free"):
+            _dpo([_dpo_pair(ref_log_prob=None)], loss_fn_config=config)
+
+    @pytest.mark.parametrize("flag", [True, 1])
+    def test_reference_free_needs_no_reference_log_probs(self, flag):
+        (datum,) = _dpo([_dpo_pair(ref_log_prob=None)], loss_fn_config={"reference_free": flag})
+
+        assert "ref_log_prob" not in datum["lossFnInputs"]
+
+    @pytest.mark.parametrize("config", [None, {"reference_free": True}])
+    def test_reference_log_probs_cover_every_token(self, config):
+        """Checked whenever present: the service reads their length either way."""
+        with pytest.raises(ValueError, match=r"datum\[0\].*'ref_log_prob'.*5 values.*9 tokens"):
+            _dpo([_dpo_pair(ref_log_prob=[-0.5] * 5)], loss_fn_config=config)
+
+    def test_the_offending_datum_is_named(self):
+        with pytest.raises(ValueError, match=r"datum\[1\]"):
+            _dpo([_dpo_pair(), _dpo_pair(dpo_boundary_offset=[9])])
+
+    def test_config_values_are_left_to_the_service(self):
+        """Only the inputs are checked; the config's keys and ranges are not."""
+        assert _dpo([_dpo_pair()], loss_fn_config={"beta": -1.0, "unknown": 3})
+
+
 class TestHomogeneousDatumDictBatches:
     """A batch of datum dicts is read in every spelling ``from_any`` accepts.
 

@@ -45,9 +45,11 @@ class TestLossFunction:
         assert LossFunction.PPO.value == "ppo"
         assert LossFunction.IMPORTANCE_SAMPLING.value == "importance_sampling"
         assert LossFunction.CISPO.value == "cispo"
+        assert LossFunction.DPO_SIGMOID.value == "dpo_sigmoid"
 
     def test_from_string(self):
         assert LossFunction("ppo") == LossFunction.PPO
+        assert LossFunction("dpo_sigmoid") is LossFunction.DPO_SIGMOID
 
     def test_invalid_raises(self):
         with pytest.raises(ValueError):
@@ -462,6 +464,18 @@ class TestSerializeLossFnInputs:
         out = _serialize_loss_fn_inputs({"custom": [1, 2], "custom_f": [1.5]})
         assert out["custom"]["dtype"] == "int64"
         assert out["custom_f"]["dtype"] == "float32"
+
+    def test_dpo_inputs_take_their_dtype_from_the_name(self):
+        """The DPO boundary is an index and the reference log-probs are floats,
+        whatever the list's values look like: ``[4.0]`` is still an index, and a
+        reference value that happens to be whole is still a log-prob."""
+        out = _serialize_loss_fn_inputs({"dpo_boundary_offset": [4.0], "ref_log_prob": [0, -1, -2]})
+        assert out["dpo_boundary_offset"] == {"data": [4.0], "dtype": "int64", "shape": [1]}
+        assert out["ref_log_prob"] == {"data": [0, -1, -2], "dtype": "float32", "shape": [3]}
+
+    def test_dpo_boundary_from_an_int_list_is_one_int64_value(self):
+        out = _serialize_loss_fn_inputs({"dpo_boundary_offset": [4]})
+        assert out["dpo_boundary_offset"] == {"data": [4], "dtype": "int64", "shape": [1]}
 
     def test_nested_list_is_flattened_with_shape(self):
         out = _serialize_loss_fn_inputs({"weights": [[1.0, 0.0], [0.5, 1.0]]})
