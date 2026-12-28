@@ -896,6 +896,19 @@ class AIRecommendationDeploymentS3Channel(Base):
     uri: Optional[StrPipeVar] = Unassigned()
 
 
+class AIRecommendationRoutingConfig(Base):
+    """
+    AIRecommendationRoutingConfig
+      Request routing for a deployment, as in ProductionVariantRoutingConfig.
+
+    Attributes
+    ----------------------
+    routing_strategy: The routing strategy. The service recommends LEAST_OUTSTANDING_REQUESTS.
+    """
+
+    routing_strategy: StrPipeVar
+
+
 class AIRecommendationDeploymentConfiguration(Base):
     """
     AIRecommendationDeploymentConfiguration
@@ -910,6 +923,7 @@ class AIRecommendationDeploymentConfiguration(Base):
     copy_count_per_instance: The number of model copies per instance.
     environment_variables: The environment variables for the deployment.
     min_cpu_memory_required_in_mb: The minimum host (CPU) memory, in MiB, to reserve for each model copy when deploying the recommendation as an Inference Component. This value maps to the Inference Component's ComputeResourceRequirements$MinMemoryRequiredInMb field.
+    routing_config: How to route requests across the deployment's model copies. On a SageMaker AI endpoint, set it as the production variant's RoutingConfig when you create the endpoint configuration. The service recommends LEAST_OUTSTANDING_REQUESTS. ExpectedPerformance is measured on one model copy, and least-outstanding-requests routing keeps the load on each copy even, so each copy runs at about the load measured. With random routing, SageMaker AI's default, some copies get more requests than others, and a deployment of several copies can have a tail latency many times the measured one. Absent on recommendations from jobs that finished before the service returned it.
     """
 
     s3: Optional[List[AIRecommendationDeploymentS3Channel]] = Unassigned()
@@ -919,6 +933,7 @@ class AIRecommendationDeploymentConfiguration(Base):
     copy_count_per_instance: Optional[int] = Unassigned()
     environment_variables: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
     min_cpu_memory_required_in_mb: Optional[int] = Unassigned()
+    routing_config: Optional[AIRecommendationRoutingConfig] = Unassigned()
 
 
 class AIRecommendationPerformanceMetric(Base):
@@ -955,6 +970,76 @@ class AIRecommendationAdapterDetails(Base):
     s3_uris: List[AIAdapterS3Entry]
 
 
+class AIRecommendationTargetEvaluation(Base):
+    """
+    AIRecommendationTargetEvaluation
+      One target's result at a recommendation. Latency targets are judged on one model copy; requests-per-second, cost-per-million-tokens and the concurrency entry on the whole deployment. A deployment of several copies meets a latency target judged on one copy when it routes requests as DeploymentConfiguration.RoutingConfig says.
+
+    Attributes
+    ----------------------
+    metric: The metric this result is for: a numeric target's, or concurrency.
+    stat: Absent for metrics that take no statistic.
+    target: The threshold, as requested; for the concurrency entry, the concurrency the workload requires.
+    value: The measured value, rounded; for the concurrency entry, the concurrency the deployment carries. With a stated concurrency, rates and cost are those at that load, or at the deployment's full capacity when it carries less. Result is judged on the unrounded value.
+    result:  MET when the measured value is within Target: at or below it for a ceiling, and at or above it for a floor. Otherwise, NOT_MET. The result is judged on the unrounded value, so a Value that equals Target after rounding can be NOT_MET. For the concurrency entry, Target is the larger of the AIWorkloadConfig's concurrency and its concurrency_min floor, of those that apply, Value is the concurrency the deployment carries (InstanceCount times CopyCountPerInstance times the ClientSideConcurrency of each copy), and the result is MET when Value is at least Target. A recommendation meets the targets only when every result is MET.
+    """
+
+    metric: StrPipeVar
+    target: float
+    value: float
+    result: StrPipeVar
+    stat: Optional[StrPipeVar] = Unassigned()
+
+
+class AIRecommendationPriceFilter(Base):
+    """
+    AIRecommendationPriceFilter
+      One Price List filter: products whose attribute Field equals Value (the GetProducts filter type TERM_MATCH).
+
+    Attributes
+    ----------------------
+    field: The product attribute, for example regionCode or instanceName.
+    value: The attribute's value, for example us-west-2 or ml.g6e.12xlarge.
+    """
+
+    field: StrPipeVar
+    value: StrPipeVar
+
+
+class AIRecommendationPriceSource(Base):
+    """
+    AIRecommendationPriceSource
+      Where a price comes from: an Amazon Web Services Price List query, as the ServiceCode and Filters of a Price List GetProducts request. Run that request and it returns one product, whose on-demand price is the instance price used. For a SageMaker AI real-time hosting instance the query is ServiceCode AmazonSageMaker with the filters regionCode (the job's Region), productFamily (ML Instance), component (Hosting) and instanceName (for example ml.g6e.12xlarge). A price from another service or component arrives as other filter values in the same shape.
+
+    Attributes
+    ----------------------
+    service_code: The Price List service code, for example AmazonSageMaker.
+    filters: The query's filters. Every filter must match for a product to be returned.
+    """
+
+    service_code: StrPipeVar
+    filters: List[AIRecommendationPriceFilter]
+
+
+class AIRecommendationEstimatedCost(Base):
+    """
+    AIRecommendationEstimatedCost
+      What a recommended deployment costs, and where its price comes from. Prices are the Amazon Web Services Price List's public on-demand prices when the job ran; PriceSource is the Price List query that returns the price. Only a Price List price is reported: when the Price List doesn't return the instance's price, the recommendation has no EstimatedCost. An estimate, not a bill.
+
+    Attributes
+    ----------------------
+    hourly_price: The price of the whole deployment per hour: the instance price times InstanceCount.
+    cost_per_million_tokens: The cost of one million output tokens at the deployment's measured output token rate, at the load the recommendation was judged at.
+    currency:  HourlyPrice and CostPerMillionTokens are in this currency.
+    price_source: The Amazon Web Services Price List query that returns the price used.
+    """
+
+    hourly_price: float
+    cost_per_million_tokens: float
+    currency: StrPipeVar
+    price_source: AIRecommendationPriceSource
+
+
 class AIRecommendation(Base):
     """
     AIRecommendation
@@ -962,13 +1047,15 @@ class AIRecommendation(Base):
 
     Attributes
     ----------------------
-    recommendation_description: A description of the recommendation.
+    recommendation_description: A description of the recommendation. When an AcceleratorLimits cap keeps the deployment from carrying the workload's concurrency, it names the accelerator devices the instance type needs and the cap. Such a deployment carries less than the workload needs. On a job with a numeric performance target, its concurrency target evaluation is NOT_MET and the service doesn't publish it. On a job without one, the service returns and publishes it like the other recommendations. On a job with a numeric performance target that names its instance types, the first recommendation's description also says, for each named instance type with no recommendation, what happened to it. For example, the instance type was benchmarked and its best values were further from the target, no capacity was available, or the model doesn't fit on it.
     optimization_details: The optimization techniques applied in this recommendation.
     model_details: Details about the model package associated with this recommendation.
     deployment_configuration: The deployment configuration for this recommendation, including the container image, instance type, instance count, and environment variables.
     ai_benchmark_job_arn: The Amazon Resource Name (ARN) of the benchmark job associated with this recommendation.
-    expected_performance: The expected performance metrics for this recommendation.
+    expected_performance: The expected performance metrics for this recommendation, measured on one model copy at the load for each copy in its ClientSideConcurrency entry. Rates are for each copy. The deployment's rates at full capacity are these values times InstanceCount times CopyCountPerInstance, a projection. A deployment of several copies holds the measured latency when it routes requests as DeploymentConfiguration RoutingConfig says.
     adapter_details: The LoRA adapter details for this recommendation. This field contains both the model package ARNs and Amazon S3 URIs for each adapter, regardless of which form was originally supplied. This field is absent when the job was created without LoRA adapters.
+    target_evaluations: How this recommendation did against each numeric target, one entry per constraint, plus, when the AIWorkloadConfig states a concurrency, or a concurrency_min above 1 without a search_recipe, a last concurrency entry for the concurrency the deployment must carry. It meets the targets when the list is non-empty and every Result is MET. Recommendations that meet every target are listed first, so the job met its targets exactly when the first item does. Present only for jobs with numeric performance targets. A job whose recommendations all fall short of the targets still completes, with no FailureReason. When an AcceleratorLimits cap is why a deployment can't carry the workload's concurrency, its RecommendationDescription names the accelerator devices it needs and the cap.
+    estimated_cost: What the whole deployment costs at the public on-demand price when the job ran. Present only for jobs with numeric performance targets, and only when the Amazon Web Services Price List returned the instance's price: a price from any other source is never reported, so an instance the Price List doesn't price in the job's Region has no EstimatedCost.
     """
 
     recommendation_description: Optional[StrPipeVar] = Unassigned()
@@ -978,6 +1065,98 @@ class AIRecommendation(Base):
     ai_benchmark_job_arn: Optional[StrPipeVar] = Unassigned()
     expected_performance: Optional[List[AIRecommendationPerformanceMetric]] = Unassigned()
     adapter_details: Optional[AIRecommendationAdapterDetails] = Unassigned()
+    target_evaluations: Optional[List[AIRecommendationTargetEvaluation]] = Unassigned()
+    estimated_cost: Optional[AIRecommendationEstimatedCost] = Unassigned()
+
+
+class AIRecommendationNodeSelector(Base):
+    """
+    AIRecommendationNodeSelector
+      Selects instances by instance type.
+
+    Attributes
+    ----------------------
+    instance_type: The instance type the selection applies to.
+    """
+
+    instance_type: StrPipeVar
+
+
+class AIRecommendationAcceleratorLimit(Base):
+    """
+    AIRecommendationAcceleratorLimit
+      A limit on the accelerator devices (GPUs) a recommended deployment may use on one instance type.
+
+    Attributes
+    ----------------------
+    selector: Which instances the limit applies to.
+    max_accelerator_devices: The most accelerator devices (GPUs) a recommended deployment on the selected instance type may use in total, across all its instances and model copies. The service chooses how many devices each copy uses within it. At most 8000, the most devices any recommended deployment can use (1000 instances of an 8-device instance type).
+    """
+
+    selector: AIRecommendationNodeSelector
+    max_accelerator_devices: int
+
+
+class AIRecommendationNodeLimit(Base):
+    """
+    AIRecommendationNodeLimit
+      A limit on the number of cluster nodes of one instance type that a job can use.
+
+    Attributes
+    ----------------------
+    selector: The cluster nodes that the limit applies to.
+    max_nodes: The maximum number of nodes that the job can use at one time.
+    """
+
+    selector: AIRecommendationNodeSelector
+    max_nodes: int
+
+
+class AIRecommendationComputeAllowance(Base):
+    """
+    AIRecommendationComputeAllowance
+      The cluster capacity that an AI recommendation job can use while it runs.
+
+    Attributes
+    ----------------------
+    node_limits: The instance type of the nodes that the job adds to the cluster for its benchmarks, and the maximum number of them it can use at one time. Specify one entry. The limit is a maximum, not a reservation.
+    """
+
+    node_limits: List[AIRecommendationNodeLimit]
+
+
+class AIRecommendationClusterConfig(Base):
+    """
+    AIRecommendationClusterConfig
+      The SageMaker HyperPod cluster that an AI recommendation job benchmarks candidate deployments on.
+
+    Attributes
+    ----------------------
+    cluster_arn: The Amazon Resource Name (ARN) of the HyperPod cluster. The cluster must be in the same Amazon Web Services Region as the job.
+    namespace: The Kubernetes namespace that candidate deployments are created in. If the cluster uses HyperPod task governance, specify the team's namespace. System namespaces, such as default and any namespace that starts with kube-, aren't allowed.
+    queue_name: The name of the Kueue local queue that candidate deployments are admitted through under HyperPod task governance. If you omit it and the namespace is a team's namespace, SageMaker AI uses that team's local queue. If you omit it and the namespace isn't a team's namespace, the job runs without task governance.
+    priority_class_name: The name of the Kueue workload priority class that candidate deployments are admitted at under HyperPod task governance. If the job runs without task governance, SageMaker AI refuses a job that specifies it. The class must exist on the cluster and have a value of 0 or less. Otherwise, SageMaker AI refuses the job. If you omit it, candidates are admitted at priority 0. Kueue can preempt other workloads to admit a candidate, as the team's queue allows.
+    compute_allowance: The cluster capacity that the job can use for its benchmarks while it runs. It limits the job within the team's HyperPod compute quota without changing the quota.
+    """
+
+    cluster_arn: StrPipeVar
+    namespace: StrPipeVar
+    compute_allowance: AIRecommendationComputeAllowance
+    queue_name: Optional[StrPipeVar] = Unassigned()
+    priority_class_name: Optional[StrPipeVar] = Unassigned()
+
+
+class AIRecommendationResourceLimits(Base):
+    """
+    AIRecommendationResourceLimits
+      Limits on the resources a recommended deployment may use. Each is a ceiling, not a reservation.
+
+    Attributes
+    ----------------------
+    accelerator_limits: The most accelerator devices a recommended deployment may use, per instance type. Each instance type may appear at most once and, when InstanceTypes is set, must be one of them. On a cluster job it must be the instance type ClusterConfig.ComputeAllowance.NodeLimits selects. An instance type with no entry has no limit. Absent means no limit.
+    """
+
+    accelerator_limits: Optional[List[AIRecommendationAcceleratorLimit]] = Unassigned()
 
 
 class AIRecommendationComputeSpec(Base):
@@ -987,25 +1166,33 @@ class AIRecommendationComputeSpec(Base):
 
     Attributes
     ----------------------
-    instance_types: The list of instance types to consider for recommendations. You can specify up to 3 instance types.
+    instance_types: The list of instance types to consider for recommendations. You can specify up to 3 instance types, each at most once.
     capacity_reservation_config: The capacity reservation configuration.
+    cluster_config: The SageMaker HyperPod cluster to benchmark candidate deployments on. While the job runs, SageMaker AI creates an instance group in the cluster, adds nodes of the instance type in ComputeAllowance to it, up to MaxNodes, and removes them when the job ends. These nodes are billed as part of your cluster. If OptimizeModel is true, model optimization runs as SageMaker AI optimization jobs in your account, not on the cluster. You can't specify ClusterConfig together with InstanceTypes or CapacityReservationConfig.
+    resource_limits: Limits on the resources a recommended deployment may use. The service chooses each candidate's layout within them. Available where numeric performance targets are enabled. Absent means no limit. These limits cap the recommended deployment; on a job with ComputeSpec.ClusterConfig, ClusterConfig.ComputeAllowance caps the job's own use of the cluster.
     """
 
     instance_types: Optional[List[StrPipeVar]] = Unassigned()
     capacity_reservation_config: Optional[AICapacityReservationConfig] = Unassigned()
+    cluster_config: Optional[AIRecommendationClusterConfig] = Unassigned()
+    resource_limits: Optional[AIRecommendationResourceLimits] = Unassigned()
 
 
 class AIRecommendationConstraint(Base):
     """
     AIRecommendationConstraint
-      A performance constraint for an AI recommendation job.
+      A performance constraint for an AI recommendation job. It sets the metric that the service ranks recommendations by or, for a numeric performance target, the Target that recommendations must meet (at its Stat, for a latency metric). Without a Target, the service ranks recommendations by Metric. With a numeric performance target, the service lists the recommendations that meet it first, cheapest first: by the deployment's price per hour when the AIWorkloadConfig states a concurrency, or a concurrency_min above 1 without a search_recipe, and otherwise by the cost per million output tokens. At an equal price, deployments with fewer accelerator devices per model copy, and then fewer instances, are listed first. When the AIWorkloadConfig states a concurrency, or a concurrency_min above 1 without a search_recipe, each recommended deployment is sized to carry the larger of those stated.
 
     Attributes
     ----------------------
-    metric: The performance metric. Valid values are ttft-ms (time to first token in milliseconds), throughput, and cost.
+    metric: The performance metric. Valid values are ttft-ms (time to first token in milliseconds), throughput, cost, request-latency-ms (end-to-end request latency in milliseconds), requests-per-second, and cost-per-million-tokens. You can use the last three where numeric performance targets are enabled, and you must set a Target on them. There, you can't set a Target on throughput or cost.
+    stat: The statistic Target applies to. In a numeric performance target, it may be omitted for ttft-ms and request-latency-ms, where it defaults to p50, and is omitted for every other metric; the valid values are listed on AIRecommendationStat. Elsewhere, including on a job with ComputeSpec.ClusterConfig (a HyperPod cluster) and on a job with AdapterSource, it is required whenever Target is set.
+    target: A threshold for Metric at Stat, in the metric's unit. Where numeric performance targets are enabled, on compute that supports them, and there is no AdapterSource, Target must be positive and makes the constraint a numeric performance target: a ceiling or a floor, as each metric's documentation states. A Target on throughput or cost is rejected there; use requests-per-second or cost-per-million-tokens. One numeric target is supported for now. A job with ComputeSpec.ClusterConfig (a HyperPod cluster) doesn't support numeric performance targets yet: there a single constraint on ttft-ms, throughput, or cost keeps its Target unapplied, as before, and any other numeric performance target is rejected. With a concurrency value in the workload config, each configuration is judged at that load, on a deployment sized to carry it: latency per copy at each measured level, rates and cost at the stated load, or at the deployment's full capacity when it carries less. The measured levels are the stated value and the highest levels a copy holds, which are normally above it, so on a deployment with several copies latency can be judged at a higher per-copy load than each copy carries. To have a lower per-copy load measured, also set concurrency_min to it: it is always one of the measured levels. An instance type the service can tell up front can't carry the load within its AcceleratorLimits cap or 1000 instances is left out. A configuration whose measured deployment can't carry the load is never listed as meeting the targets; the closest such configurations are returned as near misses. See AIRecommendation.TargetEvaluations. Without a concurrency value, the service sweeps the concurrency levels and judges each configuration at each level; a concurrency_min above 1 without a search_recipe is then the load each deployment is sized to carry, rates and cost are judged at the deployment's full capacity, and a configuration that can't carry it is a near miss in the same way. Numeric targets can't be combined with AdapterSource (LoRA adapters) yet: such a request with a constraint on another metric is rejected, and a single constraint on ttft-ms, throughput, or cost keeps its Target unapplied, as before. A job with a numeric target can use up to 3 instance types; one whose capacity reservations resolve to more instance types is rejected. Where numeric performance targets aren't enabled, Target is not applied, and only Metric is used, as the direction recommendations are ranked in. A rejection is a 400 at create, except where the service can only decide it when the job starts: when it couldn't confirm at create that numeric performance targets are enabled for the account, when it couldn't read the AIWorkloadConfig at create, when the capacity reservations resolve to more than 3 instance types, and when no instance type is left that can carry the workload's concurrency within its AcceleratorLimits cap or 1000 instances. Then the job fails when it starts, before it uses any capacity; in the last case its FailureReason says why: when 1000 instances fall short, the highest concurrency the candidates can carry, with the advice to lower concurrency and concurrency_min to it; and, for each instance type an AcceleratorLimits cap holds back, the accelerator devices it needs and its MaxAcceleratorDevices.
     """
 
     metric: StrPipeVar
+    stat: Optional[StrPipeVar] = Unassigned()
+    target: Optional[float] = Unassigned()
 
 
 class AIRecommendationInferenceSpecification(Base):
@@ -1083,7 +1270,7 @@ class AIRecommendationPerformanceTarget(Base):
 
     Attributes
     ----------------------
-    constraints: An array of performance constraints that define the optimization objectives.
+    constraints: An array with one performance constraint: the metric recommendations are ranked by or, where numeric performance targets are enabled, a Target they must meet. A job with a numeric performance target can use up to 3 instance types, including the instance types from your capacity reservations. With AdapterSource, a Target on ttft-ms, throughput, or cost isn't applied, and a Target on any other metric is rejected.
     """
 
     constraints: List[AIRecommendationConstraint]
@@ -1160,6 +1347,21 @@ class AcceleratorPartitionLayout(Base):
     accelerator_partition_types: Optional[List[StrPipeVar]] = Unassigned()
 
 
+class AccessControlConfiguration(Base):
+    """
+    AccessControlConfiguration
+      The fine-grained access control (FGAC) configuration for an MLflow App. FGAC is an optional authorization layer that uses workspaces, roles, and permissions to control what an IAM principal can do with MLflow resources in the app. FGAC supplements IAM: a principal must still have sagemaker:CallMlflowAppApi permission to reach the app. For more information, see Manage fine-grained access control for MLflow Apps.
+
+    Attributes
+    ----------------------
+    status: Specifies whether the MLflow App uses fine-grained access control (FGAC). If you don't specify this parameter, the app doesn't use FGAC. Valid values:    ENABLED – You must register each principal other than the Platform Admin and grant it access before it has permissions in the app.    DISABLED – The app uses IAM-only access.
+    admin_principal_arn: The ARN of the IAM role that you designate as the Platform Admin for the MLflow App. When you use this role while FGAC is enabled, you have unrestricted access inside the app. You can set the Platform Admin only with CreateMlflowApp or UpdateMlflowApp, not from the MLflow UI or MLflow APIs.
+    """
+
+    status: Optional[StrPipeVar] = Unassigned()
+    admin_principal_arn: Optional[StrPipeVar] = Unassigned()
+
+
 class ActionSource(Base):
     """
     ActionSource
@@ -1220,14 +1422,15 @@ class LeaderboardCandidateDimension(Base):
 class LeaderboardCustomerModelConfig(Base):
     """
     LeaderboardCustomerModelConfig
+      The configuration of a candidate that is one of your models. The values of ModelRef, DatasetArn, EvalCriteriaArn, PromptTemplateArn, and Dimensions together identify the candidate. If any of these values differ, the configurations are different candidates.  Dimensions supports the following keys. If you specify another key, AddCandidate returns a ValidationException error.    RAG_KNOWLEDGE_BASE_ARN - The ARN of the Amazon Bedrock knowledge base used for retrieval, in the format arn:partition:bedrock:region:account-id:knowledge-base/knowledge-base-id. The partition is aws, aws-cn, or aws-us-gov, the account ID is 12 digits, and the knowledge base ID is 10 letters or digits. You can add a revision suffix, a colon followed by 12 lowercase hexadecimal characters.    RAG_NUMBER_OF_RESULTS - The number of passages retrieved from the knowledge base, from 1 to 100, with no leading zeros. Required when you specify RAG_KNOWLEDGE_BASE_ARN. Specify the value even if it's the default.    RAG_PROMPT_TEMPLATE_ARN - The versioned ARN of the Amazon Bedrock prompt used as the retrieval-augmented generation (RAG) prompt template, in the format arn:partition:bedrock:region:account-id:prompt/prompt-id:version. The prompt ID is 10 letters or digits, and the version number (1 to 5 digits) is required. This key is optional. If you don't specify it, the default RAG prompt template is used. Requires RAG_KNOWLEDGE_BASE_ARN.    RAG_KNOWLEDGE_BASE_LAST_MODIFIED_TIME - When the knowledge base's settings or synced content last changed, as an RFC 3339 timestamp in UTC that ends in Z, such as 2026-11-20T18:30:00Z. A fractional second can have 1 to 9 digits, without trailing zeros. Optional. Requires RAG_KNOWLEDGE_BASE_ARN.    PROMPT_TEMPLATE_ARN - The ARN of the candidate's prompt template, from 20 to 2048 characters. This is the same as PromptTemplateArn. If you specify both, they must have the same value.   You must specify RAG_KNOWLEDGE_BASE_ARN and RAG_NUMBER_OF_RESULTS together. Each key can appear only once. Dimension values can't contain whitespace, control characters, format characters, or the \| character.
 
     Attributes
     ----------------------
-    model_ref
-    dataset_arn: The dataset the candidate was evaluated on: the ARN of a SageMaker hub content DataSet, or the S3 URI of the dataset. Optional.
-    eval_criteria_arn
-    prompt_template_arn
-    dimensions: Additional key-value pairs that define the candidate, such as the retrieval-augmented generation (RAG) Knowledge Base, RAG prompt template, and RAG number of results. Dimensions are part of the candidate's identity: two candidates that differ only in their dimensions are distinct candidates. Each key can appear at most once.
+    model_ref: A reference to the model that was evaluated, such as the ARN of a SageMaker model package or a model identifier.
+    dataset_arn: The dataset that the candidate was evaluated on. Optional. Specify the ARN of a SageMaker hub content DataSet, or the Amazon S3 URI of the dataset.
+    eval_criteria_arn: The ARN of the evaluation criteria that the candidate was evaluated with. Specify the ARN of a SageMaker hub content document of type JsonDoc, optionally with its version, for example arn:aws:sagemaker:aa-example-3:111122223333:hub-content/my-hub/JsonDoc/my-criteria/1.0.0. For content in a public hub, the account is aws.
+    prompt_template_arn: The Amazon Resource Name (ARN) of the prompt template that you use with the model. Optional. Specify the ARN of a SageMaker hub content document or of an Amazon Bedrock prompt, such as a prompt version ARN.
+    dimensions: Additional key-value pairs that define the candidate, such as the retrieval-augmented generation (RAG) knowledge base, RAG prompt template, and RAG number of results. Dimensions are part of the candidate's identity: two candidates that differ only in their dimensions are distinct candidates. Each key can appear at most once.
     """
 
     model_ref: StrPipeVar
@@ -1240,10 +1443,11 @@ class LeaderboardCustomerModelConfig(Base):
 class LeaderboardCandidateConfig(Base):
     """
     LeaderboardCandidateConfig
+      The configuration that identifies a leaderboard candidate.
 
     Attributes
     ----------------------
-    customer_model_config
+    customer_model_config: The configuration of a candidate that is one of your models.
     """
 
     customer_model_config: Optional[LeaderboardCustomerModelConfig] = Unassigned()
@@ -1252,17 +1456,18 @@ class LeaderboardCandidateConfig(Base):
 class LeaderboardEvaluationResult(Base):
     """
     LeaderboardEvaluationResult
+      The result of evaluating a candidate against one evaluation criterion.
 
     Attributes
     ----------------------
-    criterion_name
-    metrics
-    producer
-    source_id
-    source_url
-    references
-    recorded_at
-    ingested_at
+    criterion_name: The name of the evaluation criterion.
+    metrics: The metric values for the criterion, as a map of metric name to value.
+    producer: The source that produced the evaluation result.
+    source_id: The ID that the producer's system, such as MLflow, assigns to the evaluation run that produced the result. The ID must begin with a letter or number and can contain only letters, numbers, hyphens (-), and underscores (_).
+    source_url: A URL where you can view the evaluation run that produced the result. The URL must begin with https://.
+    references: Key-value pairs that link the result to related resources. Keys can contain only Unicode letters, numbers, spaces, and the following characters: _ . : / = + - @. Values can't contain control characters or format characters.
+    recorded_at: When the evaluation result was produced. ListCandidates uses this value to find the candidate's most recent evaluation run.
+    ingested_at: When SageMaker added the result to the leaderboard. SageMaker sets this value. If you specify it in AddCandidate, SageMaker ignores it.
     """
 
     criterion_name: StrPipeVar
@@ -1292,6 +1497,23 @@ class AddClusterNodeSpecification(Base):
     increment_target_count_by: int
     availability_zones: Optional[List[StrPipeVar]] = Unassigned()
     instance_types: Optional[List[StrPipeVar]] = Unassigned()
+
+
+class GlobalInferenceGatewayMember(Base):
+    """
+    GlobalInferenceGatewayMember
+      An in-cluster inference gateway, identified by the SageMaker HyperPod cluster that runs it (ClusterArn), its Kubernetes namespace (Namespace), and the name of the InferenceGatewayConfig resource that defines it (Name).
+
+    Attributes
+    ----------------------
+    name: The name of the InferenceGatewayConfig resource that defines the in-cluster inference gateway.
+    namespace: The Kubernetes namespace of the in-cluster inference gateway.
+    cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster that runs the in-cluster inference gateway. The cluster must be in the same account and partition as the global inference gateway. It can be in a different Region, but not in an opt-in Region.
+    """
+
+    name: StrPipeVar
+    namespace: StrPipeVar
+    cluster_arn: StrPipeVar
 
 
 class Tag(Base):
@@ -2039,7 +2261,7 @@ class TransformResources(Base):
     instance_type: The ML compute instance type for the transform job. If you are using built-in algorithms to transform moderately sized datasets, we recommend using ml.m4.xlarge or ml.m5.largeinstance types.
     instance_count: The number of ML compute instances to use in the transform job. The default value is 1, and the maximum is 100. For distributed transform jobs, specify a value greater than 1.
     volume_kms_key_id: The Amazon Web Services Key Management Service (Amazon Web Services KMS) key that Amazon SageMaker uses to encrypt model data on the storage volume attached to the ML compute instance(s) that run the batch transform job.  Certain Nitro-based instances include local storage, dependent on the instance type. Local storage volumes are encrypted using a hardware module on the instance. You can't request a VolumeKmsKeyId when using an instance type with local storage. For a list of instance types that support local instance storage, see Instance Store Volumes. For more information about local instance storage encryption, see SSD Instance Store Volumes.   The VolumeKmsKeyId can be any of the following formats:   Key ID: 1234abcd-12ab-34cd-56ef-1234567890ab    Key ARN: arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab    Alias name: alias/ExampleAlias    Alias name ARN: arn:aws:kms:us-west-2:111122223333:alias/ExampleAlias
-    transform_ami_version: Specifies an option from a collection of preconfigured Amazon Machine Image (AMI) images. Each image is configured by Amazon Web Services with a set of software and driver versions.  al2-ami-sagemaker-batch-gpu-470    Accelerator: GPU   NVIDIA driver version: 470    al2-ami-sagemaker-batch-gpu-535    Accelerator: GPU   NVIDIA driver version: 535
+    transform_ami_version: Specifies an option from a collection of preconfigured Amazon Machine Image (AMI) images. Each image is configured by Amazon Web Services with a set of software and driver versions.  al2-ami-sagemaker-batch-gpu-470    Accelerator: GPU   NVIDIA driver version: 470    al2-ami-sagemaker-batch-gpu-535    Accelerator: GPU   NVIDIA driver version: 535    al2-ami-sagemaker-batch-gpu-580    Accelerator: GPU   NVIDIA driver version: 580
     """
 
     instance_type: StrPipeVar
@@ -3744,6 +3966,21 @@ class BedrockModelImportMetadata(Base):
     arn: Optional[StrPipeVar] = Unassigned()
 
 
+class BedrockModelSource(Base):
+    """
+    BedrockModelSource
+      An Amazon Bedrock model that a model monitor configuration monitors.
+
+    Attributes
+    ----------------------
+    model_id: The ID of the Amazon Bedrock model.
+    request_metadata: Limits monitoring to the model invocations that carry these Amazon Bedrock request metadata entries. For more information, see request metadata in the Amazon Bedrock User Guide.
+    """
+
+    model_id: StrPipeVar
+    request_metadata: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
+
+
 class BedrockProvisionedModelThroughputMetadata(Base):
     """
     BedrockProvisionedModelThroughputMetadata
@@ -4073,6 +4310,176 @@ class CapacityReservation(Base):
 
     arn: Optional[StrPipeVar] = Unassigned()
     type: Optional[StrPipeVar] = Unassigned()
+
+
+class CapacityReservationDetail(Base):
+    """
+    CapacityReservationDetail
+      Details about a SageMaker Capacity Reservation. A SageMaker Capacity Reservation reserves a number of instances of one instance type in one Availability Zone for a period of time.
+
+    Attributes
+    ----------------------
+    sm_capacity_reservation_arn: The Amazon Resource Name (ARN) of the SageMaker Capacity Reservation.
+    sm_capacity_reservation_id: The ID of the SageMaker Capacity Reservation. The ID is the last part of the ARN and starts with smcr-.
+    owner: The ID of the Amazon Web Services account that owns the SageMaker Capacity Reservation.
+    status: The status of the SageMaker Capacity Reservation. SageMaker AI sets the status from the start and end times of the reservation. Valid values:  Scheduled  The current time is before StartTime.  Active  The current time is between StartTime and EndTime. You can use the reserved instances.  Expired  The current time is at or after EndTime.
+    instance_type: The SageMaker AI instance type of the reserved instances, for example ml.p5.48xlarge.
+    availability_zone: The name of the Availability Zone of the reserved instances, for example us-east-1a. Availability Zone names can map to different physical zones in different accounts. To identify the same zone across accounts, use AvailabilityZoneId.
+    availability_zone_id: The ID of the Availability Zone of the reserved instances, for example use1-az1. An Availability Zone ID identifies the same physical zone in every account.
+    total_instance_count: The number of instances in the SageMaker Capacity Reservation.
+    start_time: The time when the reserved instances become available.
+    end_time: The time when the SageMaker Capacity Reservation ends. This value is not returned if the reservation has no end time.
+    creation_time: The time when the SageMaker Capacity Reservation was created.
+    """
+
+    sm_capacity_reservation_arn: StrPipeVar
+    sm_capacity_reservation_id: StrPipeVar
+    owner: StrPipeVar
+    status: StrPipeVar
+    instance_type: StrPipeVar
+    availability_zone_id: StrPipeVar
+    total_instance_count: int
+    start_time: datetime.datetime
+    creation_time: datetime.datetime
+    availability_zone: Optional[StrPipeVar] = Unassigned()
+    end_time: Optional[datetime.datetime] = Unassigned()
+
+
+class CapacityReservationEndpointsAssociation(Base):
+    """
+    CapacityReservationEndpointsAssociation
+      The association between the SageMaker AI endpoints in your account and a SageMaker Capacity Reservation, through one ML capacity reservation. To use the reserved instances for an endpoint, specify the ML capacity reservation ARN in the MlReservationArn field of ProductionVariantCapacityReservationConfig when you call CreateEndpointConfig.
+
+    Attributes
+    ----------------------
+    ml_reservation_id: The name of the ML capacity reservation. The name is the last part of the ML capacity reservation ARN.
+    status: The status of the association. Valid values:  Pending  SageMaker AI is adding or removing the association.  Active  The resources are associated with the SageMaker Capacity Reservation and can use its instances.  Inactive  The resources are not associated with the SageMaker Capacity Reservation.
+    match_criteria: How endpoints in your account match the ML capacity reservation. Valid values:  Open  Endpoints in your account use the ML capacity reservation automatically when their instance type matches. You don't specify the ML capacity reservation ARN when you create the endpoint.  Targeted  An endpoint uses the ML capacity reservation only when you specify its ARN when you create or update the endpoint.
+    endpoint_sharing: Whether one endpoint or multiple endpoints can use the ML capacity reservation. Valid values:  SingleEndpoint  Only one endpoint can use the ML capacity reservation.  MultipleEndpoints  Multiple endpoints can use the ML capacity reservation.
+    ml_reservation_arn: The Amazon Resource Name (ARN) of the ML capacity reservation. Specify this ARN in CreateEndpointConfig to use the reserved instances for an endpoint. For a new ML capacity reservation, this value is returned when the status is Active.
+    failure_reason: The reason that the most recent attempt to add or remove the association failed. This value is returned only when the most recent attempt failed. After a failure to add the association, the status is Inactive. After a failure to remove the association, the status is Active.
+    associated_time: The time when SageMaker AI started the current association. This time resets when you add the association again after it was removed or after it failed.
+    """
+
+    status: StrPipeVar
+    associated_time: datetime.datetime
+    ml_reservation_id: Optional[StrPipeVar] = Unassigned()
+    match_criteria: Optional[StrPipeVar] = Unassigned()
+    endpoint_sharing: Optional[StrPipeVar] = Unassigned()
+    ml_reservation_arn: Optional[StrPipeVar] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+
+
+class CapacityReservationFilter(Base):
+    """
+    CapacityReservationFilter
+      A filter for the ListCapacityReservations operation. A reservation matches the filter when its value for Name equals any of the values in Values.
+
+    Attributes
+    ----------------------
+    name: The name of the field to filter on. The only supported value is Status.
+    values: The values to match. For the Status filter, valid values are Scheduled, Active, and Expired. Values are case sensitive. You can specify up to 10 values.
+    """
+
+    name: StrPipeVar
+    values: List[StrPipeVar]
+
+
+class CapacityReservationHyperPodClustersAssociation(Base):
+    """
+    CapacityReservationHyperPodClustersAssociation
+      The association between the SageMaker AI HyperPod clusters in your account and a SageMaker Capacity Reservation.
+
+    Attributes
+    ----------------------
+    status: The status of the association. Valid values:  Pending  SageMaker AI is adding or removing the association.  Active  The resources are associated with the SageMaker Capacity Reservation and can use its instances.  Inactive  The resources are not associated with the SageMaker Capacity Reservation.
+    failure_reason: The reason that the most recent attempt to add or remove the association failed. This value is returned only when the most recent attempt failed. After a failure to add the association, the status is Inactive. After a failure to remove the association, the status is Active.
+    associated_time: The time when SageMaker AI started the current association. This time resets when you add the association again after it was removed or after it failed.
+    """
+
+    status: StrPipeVar
+    associated_time: datetime.datetime
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+
+
+class CapacityReservationResourceUsage(Base):
+    """
+    CapacityReservationResourceUsage
+      The instances from a SageMaker Capacity Reservation that one resource type uses in an account.
+
+    Attributes
+    ----------------------
+    resource_type: The type of resource that uses the instances. Valid values:  HyperPodClusters  SageMaker AI HyperPod clusters.  Endpoints  SageMaker AI endpoints.
+    in_use_instance_count: The number of instances from the SageMaker Capacity Reservation that are in use.
+    """
+
+    resource_type: StrPipeVar
+    in_use_instance_count: int
+
+
+class CapacityReservationInstanceUsage(Base):
+    """
+    CapacityReservationInstanceUsage
+      The instances from a SageMaker Capacity Reservation that one account uses.
+
+    Attributes
+    ----------------------
+    account_id: The ID of the Amazon Web Services account that uses the instances.
+    in_use_instance_count: The number of instances that the account uses, across all resource types.
+    resources_usage: The instance usage for each resource type that has instances in use in the account.
+    """
+
+    account_id: StrPipeVar
+    in_use_instance_count: int
+    resources_usage: List[CapacityReservationResourceUsage]
+
+
+class CapacityReservationResourceAssociation(Base):
+    """
+    CapacityReservationResourceAssociation
+      An association between one type of resource in your account and a SageMaker Capacity Reservation. Each item contains exactly one member.
+
+    Attributes
+    ----------------------
+    hyper_pod_clusters: The association between the SageMaker AI HyperPod clusters in your account and the SageMaker Capacity Reservation. The association applies to all HyperPod clusters in your account.
+    endpoints: The association between the SageMaker AI endpoints in your account and the SageMaker Capacity Reservation, through one ML capacity reservation. The response includes one item for each ML capacity reservation.
+    """
+
+    hyper_pod_clusters: Optional[CapacityReservationHyperPodClustersAssociation] = Unassigned()
+    endpoints: Optional[CapacityReservationEndpointsAssociation] = Unassigned()
+
+
+class CapacityReservationSummary(Base):
+    """
+    CapacityReservationSummary
+      Summary information about a SageMaker Capacity Reservation.
+
+    Attributes
+    ----------------------
+    sm_capacity_reservation_arn: The Amazon Resource Name (ARN) of the SageMaker Capacity Reservation.
+    sm_capacity_reservation_id: The ID of the SageMaker Capacity Reservation. The ID is the last part of the ARN and starts with smcr-.
+    owner: The ID of the Amazon Web Services account that owns the SageMaker Capacity Reservation.
+    status: The status of the SageMaker Capacity Reservation. SageMaker AI sets the status from the start and end times of the reservation. Valid values:  Scheduled  The current time is before StartTime.  Active  The current time is between StartTime and EndTime. You can use the reserved instances.  Expired  The current time is at or after EndTime.
+    instance_type: The SageMaker AI instance type of the reserved instances, for example ml.p5.48xlarge.
+    availability_zone: The name of the Availability Zone of the reserved instances, for example us-east-1a. Availability Zone names can map to different physical zones in different accounts. To identify the same zone across accounts, use AvailabilityZoneId.
+    availability_zone_id: The ID of the Availability Zone of the reserved instances, for example use1-az1. An Availability Zone ID identifies the same physical zone in every account.
+    total_instance_count: The number of instances in the SageMaker Capacity Reservation.
+    start_time: The time when the reserved instances become available.
+    end_time: The time when the SageMaker Capacity Reservation ends. This value is not returned if the reservation has no end time.
+    creation_time: The time when the SageMaker Capacity Reservation was created.
+    """
+
+    sm_capacity_reservation_arn: StrPipeVar
+    sm_capacity_reservation_id: StrPipeVar
+    owner: StrPipeVar
+    status: StrPipeVar
+    instance_type: StrPipeVar
+    availability_zone_id: StrPipeVar
+    total_instance_count: int
+    start_time: datetime.datetime
+    creation_time: datetime.datetime
+    availability_zone: Optional[StrPipeVar] = Unassigned()
+    end_time: Optional[datetime.datetime] = Unassigned()
 
 
 class CapacitySizeConfig(Base):
@@ -4546,6 +4953,21 @@ class DeploymentConfiguration(Base):
     auto_rollback_configuration: Optional[List[AlarmDetails]] = Unassigned()
 
 
+class ClusterDrainPolicy(Base):
+    """
+    ClusterDrainPolicy
+      Specifies how pods are evicted from an instance before it is patched with the DrainFirst strategy. By default, evictions respect Kubernetes Pod Disruption Budgets.
+
+    Attributes
+    ----------------------
+    drain_timeout_in_seconds: The maximum time, in seconds, to wait for the pods on an instance to drain. Valid values are from 0 to 5400 (90 minutes). The default is 3600 (1 hour).
+    on_drain_timeout: The action to take if the pods on an instance don't drain within DrainTimeoutInSeconds. The default is Skip.    Skip: Doesn't patch the instance. The instance is uncordoned and remains on the previous AMI version. This can leave the instance group partially patched. You can then use UpdateClusterSoftware with the desired ImageReleaseVersion to manually update the remaining instances.    Force: Deletes the remaining pods without respecting Pod Disruption Budgets, and then patches the instance.
+    """
+
+    drain_timeout_in_seconds: Optional[int] = Unassigned()
+    on_drain_timeout: Optional[StrPipeVar] = Unassigned()
+
+
 class ClusterAutoPatchConfig(Base):
     """
     ClusterAutoPatchConfig
@@ -4553,14 +4975,18 @@ class ClusterAutoPatchConfig(Base):
 
     Attributes
     ----------------------
-    patching_strategy: The strategy for applying patches to instances in the group.    WhenIdle: Cordons all instances and patches each instance as it becomes idle (no running jobs). Each instance is uncordoned immediately after patching and becomes available for new jobs. If instances do not become idle, they remain on the previous AMI version. You can then use UpdateClusterSoftware with the desired ImageReleaseVersion to manually update the remaining instances.    WhenAllIdle: Cordons all instances and waits for all to become idle before patching. All instances are uncordoned after patching completes. If not all instances become idle, no patching occurs and all instances remain on the previous AMI version.
+    patching_strategy: The strategy for applying patches to instances in the group.    WhenIdle: Cordons all instances and patches each instance as it becomes idle (no running jobs). Each instance is uncordoned immediately after patching and becomes available for new jobs. If instances do not become idle, they remain on the previous AMI version. You can then use UpdateClusterSoftware with the desired ImageReleaseVersion to manually update the remaining instances.    WhenAllIdle: Cordons all instances and waits for all to become idle before patching. All instances are uncordoned after patching completes. If not all instances become idle, no patching occurs and all instances remain on the previous AMI version.    DrainFirst: Designed for workloads that never become idle, such as inference. Cordons instances, evicts the running pods, and then patches each instance in batches. Each instance is uncordoned after patching. Use DrainPolicy to control how long to wait for pods to drain and what happens if the drain times out. Requires MaximumBatchSize in DeploymentConfig. Available only for clusters that use Amazon EKS as the orchestrator.
     patch_schedule: The schedule for automatic patching, including the next patch date.
     deployment_config: The deployment configuration for rolling patch updates, including rollback settings and batch sizes. Only applicable when using a rolling patching strategy.
+    idle_wait_window_in_seconds: The maximum time, in seconds, that automatic patching waits for instances to become idle after a scheduled patch starts. Automatic patching uncordons instances that don't become idle within this window, and they remain on the previous AMI version. Valid values are from 3600 (1 hour) to 2160000 (25 days). The default is 86400 (24 hours). This setting applies only to the WhenIdle and WhenAllIdle strategies.
+    drain_policy: The policy that controls how pods are evicted from an instance before it is patched. Valid only when PatchingStrategy is DrainFirst.
     """
 
     patching_strategy: StrPipeVar
     patch_schedule: Optional[ClusterPatchSchedule] = Unassigned()
     deployment_config: Optional[DeploymentConfiguration] = Unassigned()
+    idle_wait_window_in_seconds: Optional[int] = Unassigned()
+    drain_policy: Optional[ClusterDrainPolicy] = Unassigned()
 
 
 class ClusterPatchScheduleDetails(Base):
@@ -4583,16 +5009,20 @@ class ClusterAutoPatchConfigDetails(Base):
 
     Attributes
     ----------------------
-    patching_strategy: The strategy used for applying patches to instances in the group.    WhenIdle: Cordons all instances and patches each instance as it becomes idle (no running jobs). Each instance is uncordoned immediately after patching and becomes available for new jobs. If instances do not become idle, they remain on the previous AMI version. You can then use UpdateClusterSoftware with the desired ImageReleaseVersion to manually update the remaining instances.    WhenAllIdle: Cordons all instances and waits for all to become idle before patching. All instances are uncordoned after patching completes. If not all instances become idle, no patching occurs and all instances remain on the previous AMI version.
+    patching_strategy: The strategy used for applying patches to instances in the group.    WhenIdle: Cordons all instances and patches each instance as it becomes idle (no running jobs). Each instance is uncordoned immediately after patching and becomes available for new jobs. If instances do not become idle, they remain on the previous AMI version. You can then use UpdateClusterSoftware with the desired ImageReleaseVersion to manually update the remaining instances.    WhenAllIdle: Cordons all instances and waits for all to become idle before patching. All instances are uncordoned after patching completes. If not all instances become idle, no patching occurs and all instances remain on the previous AMI version.    DrainFirst: Designed for workloads that never become idle, such as inference. Cordons instances, evicts the running pods, and then patches each instance in batches. Each instance is uncordoned after patching. Use DrainPolicy to control how long to wait for pods to drain and what happens if the drain times out. Requires MaximumBatchSize in DeploymentConfig. Available only for clusters that use Amazon EKS as the orchestrator.
     current_patch_schedule: The currently active patch schedule that the system will execute.
     desired_patch_schedule: The requested patch schedule. Differs from CurrentPatchSchedule when a reschedule request is pending.
     deployment_config: The deployment configuration for rolling patch updates.
+    idle_wait_window_in_seconds: The maximum time, in seconds, that automatic patching waits for instances to become idle after a scheduled patch starts. Automatic patching uncordons instances that don't become idle within this window, and they remain on the previous AMI version. The default is 86400 (24 hours).
+    drain_policy: The policy that controls how pods are evicted from an instance before it is patched. Applies only when PatchingStrategy is DrainFirst.
     """
 
     patching_strategy: Optional[StrPipeVar] = Unassigned()
     current_patch_schedule: Optional[ClusterPatchScheduleDetails] = Unassigned()
     desired_patch_schedule: Optional[ClusterPatchScheduleDetails] = Unassigned()
     deployment_config: Optional[DeploymentConfiguration] = Unassigned()
+    idle_wait_window_in_seconds: Optional[int] = Unassigned()
+    drain_policy: Optional[ClusterDrainPolicy] = Unassigned()
 
 
 class ClusterAutoScalingConfig(Base):
@@ -4869,6 +5299,7 @@ class ClusterEventDetail(Base):
     event_details: Additional details about the event, including event-specific metadata.
     description: A human-readable description of the event.
     event_level: The severity level of the event. Valid values are Info, Warn, and Error.
+    operation_id: The unique identifier (UUID) of the cluster operation that the event is associated with, such as a scaling operation. This field is not returned when the event is not associated with an operation.
     """
 
     event_id: StrPipeVar
@@ -4881,6 +5312,7 @@ class ClusterEventDetail(Base):
     event_details: Optional[EventDetails] = Unassigned()
     description: Optional[StrPipeVar] = Unassigned()
     event_level: Optional[StrPipeVar] = Unassigned()
+    operation_id: Optional[StrPipeVar] = Unassigned()
 
 
 class ClusterEventSummary(Base):
@@ -4899,6 +5331,7 @@ class ClusterEventSummary(Base):
     event_time: The timestamp when the event occurred.
     description: A brief, human-readable description of the event.
     event_level: The severity level of the event. Valid values are Info, Warn, and Error.
+    operation_id: The unique identifier (UUID) of the cluster operation that the event is associated with, such as a scaling operation. This field is not returned when the event is not associated with an operation.
     """
 
     event_id: StrPipeVar
@@ -4910,6 +5343,7 @@ class ClusterEventSummary(Base):
     instance_id: Optional[StrPipeVar] = Unassigned()
     description: Optional[StrPipeVar] = Unassigned()
     event_level: Optional[StrPipeVar] = Unassigned()
+    operation_id: Optional[StrPipeVar] = Unassigned()
 
 
 class ClusterFsxLustreConfig(Base):
@@ -5425,6 +5859,63 @@ class ClusterNodeSummary(Base):
     image_version_status: Optional[StrPipeVar] = Unassigned()
 
 
+class ClusterOperationScalingConfiguration(Base):
+    """
+    ClusterOperationScalingConfiguration
+      A point-in-time snapshot of an instance group's scaling configuration. This structure represents both the original configuration before the operation and the desired configuration requested by the operation.
+
+    Attributes
+    ----------------------
+    current_count: The number of instances that were in the instance group at the time of the operation.
+    target_count: The target number of instances for the instance group.
+    min_count: The minimum number of instances that must be available in the instance group of a HyperPod cluster before it transitions to InService status.
+    """
+
+    current_count: Optional[int] = Unassigned()
+    target_count: Optional[int] = Unassigned()
+    min_count: Optional[int] = Unassigned()
+
+
+class ClusterOperationScalingDetails(Base):
+    """
+    ClusterOperationScalingDetails
+      The scaling details for a single instance group that is affected by a cluster operation.
+
+    Attributes
+    ----------------------
+    instance_group_name: The name of the instance group being scaled.
+    status: The status of the scaling operation for this instance group. Valid values are InProgress, Superseded, or Done.
+    original: The scaling configuration of the instance group before the scaling operation was applied, including its current, target, and minimum instance counts.
+    desired: The desired scaling configuration of the instance group for the scaling operation, including its target and minimum instance counts.
+    """
+
+    instance_group_name: Optional[StrPipeVar] = Unassigned()
+    status: Optional[StrPipeVar] = Unassigned()
+    original: Optional[ClusterOperationScalingConfiguration] = Unassigned()
+    desired: Optional[ClusterOperationScalingConfiguration] = Unassigned()
+
+
+class ClusterOperationSummary(Base):
+    """
+    ClusterOperationSummary
+      A summary of an operation performed on a HyperPod cluster.
+
+    Attributes
+    ----------------------
+    operation_id: The unique identifier (UUID) of the operation.
+    cluster_arn: The Amazon Resource Name (ARN) of the HyperPod cluster associated with the operation.
+    type: The type of the operation. Valid values are Scaling or DeepHealthCheck.
+    status: The current status of the operation. Valid values are InProgress, Superseded, or Done.
+    creation_time: The timestamp when the operation was created.
+    """
+
+    operation_id: Optional[StrPipeVar] = Unassigned()
+    cluster_arn: Optional[StrPipeVar] = Unassigned()
+    type: Optional[StrPipeVar] = Unassigned()
+    status: Optional[StrPipeVar] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+
+
 class ClusterOrchestratorEksConfig(Base):
     """
     ClusterOrchestratorEksConfig
@@ -5706,6 +6197,19 @@ class ClusterTieredStorageConfig(Base):
 
     mode: StrPipeVar
     instance_memory_allocation_percentage: Optional[int] = Unassigned()
+
+
+class CodeCommitConfig(Base):
+    """
+    CodeCommitConfig
+      Contains the name of an existing Amazon Web Services CodeCommit repository to use for a STANDARD project.
+
+    Attributes
+    ----------------------
+    repository_name: The name of an existing CodeCommit repository in your account.
+    """
+
+    repository_name: StrPipeVar
 
 
 class CustomImage(Base):
@@ -6965,6 +7469,7 @@ class StudioWebPortalSettings(Base):
     hidden_instance_types:  The instance types you are hiding from the Studio user interface.
     hidden_sage_maker_image_version_aliases:  The version aliases you are hiding from the Studio user interface.
     execution_role_session_name_mode: The execution role session name mode. If this value is set to USER_IDENTITY, the session name of the execution role corresponds to the user's identity. For IAM domains, the session name is the IAM session name used to generate the presigned URL. For IAM Identity Center domains, the session name is the username of the associated IAM Identity Center user. If this value is set to STATIC or is not set, the session name defaults to SageMaker.
+    hidden_space_features: The space features that are hidden from the Studio user interface. Valid values:    RemoteAccess - Hides the remote access option for a space.    QuickStartTemplates - Hides the space templates.    SharedSpaceCreation - Hides the option to create shared spaces.   Hiding a feature changes only what Studio displays. It does not restrict the corresponding API operations.
     """
 
     hidden_ml_tools: Optional[List[StrPipeVar]] = Unassigned()
@@ -6972,6 +7477,7 @@ class StudioWebPortalSettings(Base):
     hidden_instance_types: Optional[List[StrPipeVar]] = Unassigned()
     hidden_sage_maker_image_version_aliases: Optional[List[HiddenSageMakerImage]] = Unassigned()
     execution_role_session_name_mode: Optional[StrPipeVar] = Unassigned()
+    hidden_space_features: Optional[List[StrPipeVar]] = Unassigned()
 
 
 class UserSettings(Base):
@@ -7324,7 +7830,7 @@ class ProductionVariantRoutingConfig(Base):
 
     Attributes
     ----------------------
-    routing_strategy: Sets how the endpoint routes incoming traffic:    LEAST_OUTSTANDING_REQUESTS: The endpoint routes requests to the specific instances that have more capacity to process them.    RANDOM: The endpoint routes each request to a randomly chosen instance.    PREFIX_AWARE: The endpoint routes requests that share the same prompt prefix to the same instance and, when that instance hosts more than one copy of the invoked inference component, to the same copy. When the number of in-flight requests on the selected instance or copy reaches the ConcurrencyThreshold value, the endpoint routes the request to another copy on that instance or to another instance. The endpoint applies prefix-aware routing only when two or more instances can serve the request.
+    routing_strategy: Sets how the endpoint routes incoming traffic:    LEAST_OUTSTANDING_REQUESTS: The endpoint routes requests to the specific instances that have more capacity to process them.    RANDOM: The endpoint routes each request to a randomly chosen instance.    PREFIX_AWARE: The endpoint routes requests that share the same prompt prefix to the same instance and, when that instance hosts more than one copy of the invoked inference component, to the same copy. When the number of in-flight requests on the selected instance or copy reaches the ConcurrencyThreshold value, the endpoint routes the request to another copy on that instance or to another instance. The endpoint applies prefix-aware routing only when two or more instances can serve the request.    KV_AWARE: The endpoint routes each request to an instance that already holds the start of the request's prompt in its key-value (KV) cache, and weighs the length of that match against how busy each instance is. On an endpoint with inference components, the endpoint chooses among the copies of the invoked inference component in the same way. When the endpoint can't find an instance or copy that holds the start of the prompt and isn't too busy, it chooses an instance as it does with LEAST_OUTSTANDING_REQUESTS. KV_AWARE works only with supported containers, such as the SageMaker AI vLLM Deep Learning Container.
     prefix_aware_routing_config: The configuration for prefix-aware routing. Specify this parameter only when you set RoutingStrategy to PREFIX_AWARE.
     """
 
@@ -7452,20 +7958,35 @@ class MetricsConfig(Base):
 class TracingConfig(Base):
     """
     TracingConfig
-      The configuration for trace capture on the endpoint.
+      The tracing configuration of a SageMaker endpoint. Traces include the request and response payloads, and SageMaker sends them to the Amazon CloudWatch Logs log group /aws/sagemaker/Endpoints/&lt;endpoint-name&gt;/traces. You can't enable tracing together with data capture (EnableCapture set to True in DataCaptureConfig), with serverless variants, or with multi-model endpoints.
 
     Attributes
     ----------------------
-    enable_tracing: Whether to enable tracing. When enabled, traces capture both request and response payloads.
-    initial_sampling_percentage: The percentage of requests to trace, from 0 to 100.
-    large_payload_delivery_s3_uri: The Amazon S3 destination for large trace payloads.
-    kms_key_id: The AWS KMS key used to encrypt large payloads delivered to Amazon S3. Specify a large payload delivery destination when supplying a key.
+    enable_tracing: Specifies whether tracing is enabled. Set to true to send traces to the log group. If you don't specify TracingConfig, tracing is disabled.
+    initial_sampling_percentage: The percentage of inference requests to trace. Valid values: 0 to 100. With 0, SageMaker traces no requests.
+    large_payload_delivery_s3_uri: The Amazon S3 URI that SageMaker delivers large request and response payloads of traced requests to. SageMaker truncates payloads larger than 512 KiB in the trace and delivers the full payload to the specified S3 URI. If you don't specify one, only the truncated payload is available.
+    kms_key_id: The ID or ARN of the Key Management Service key that SageMaker uses to encrypt the payloads that it delivers to LargePayloadDeliveryS3Uri. If you specify a key, you also need to specify LargePayloadDeliveryS3Uri. The KmsKeyId can be any of the following formats, in the endpoint's Region:   Key ID – the unique identifier of the key   Key ARN – the Amazon Resource Name (ARN) of the key   Alias name – an alias for the key, starting with alias/    Alias ARN – the ARN of the alias
     """
 
     enable_tracing: bool
     initial_sampling_percentage: int
     large_payload_delivery_s3_uri: Optional[StrPipeVar] = Unassigned()
     kms_key_id: Optional[StrPipeVar] = Unassigned()
+
+
+class CrossRegionTrafficConfig(Base):
+    """
+    CrossRegionTrafficConfig
+      The cross-Region traffic cap for an endpoint. The cap limits the requests per second that the endpoint accepts from inference routers in other Amazon Web Services Regions. The cap is MaxCrossRegionPercentPerEndpoint percent of MaxInvocationsPerSecondPerInstance multiplied by the number of InService instances, rounded up. All production variants and inference components of the endpoint share it. Requests that you send to the endpoint directly aren't counted. A request over the cap fails with a ThrottlingException.
+
+    Attributes
+    ----------------------
+    max_invocations_per_second_per_instance: The number of invocations per second that you expect one InService instance to serve. One value applies to every production variant, whatever its instance type.
+    max_cross_region_percent_per_endpoint: The percentage of the endpoint's capacity that requests from inference routers in other Amazon Web Services Regions can use.
+    """
+
+    max_invocations_per_second_per_instance: int
+    max_cross_region_percent_per_endpoint: int
 
 
 class RollingUpdatePolicy(Base):
@@ -7736,6 +8257,38 @@ class FlowDefinitionOutputConfig(Base):
 
     s3_output_path: StrPipeVar
     kms_key_id: Optional[StrPipeVar] = Unassigned()
+
+
+class GlobalInferenceGatewayRoutingWeights(Base):
+    """
+    GlobalInferenceGatewayRoutingWeights
+      The relative weights of the four routing signals, each from 0 to 1. Specify all four weights or none. If you specify them, they must sum to 1.0, within 0.001. If you specify none, the global inference gateway uses default weights.
+
+    Attributes
+    ----------------------
+    kv_headroom: The weight of the free key-value (KV) cache capacity on the cluster.
+    queue_depth: The weight of the number of requests that are waiting on the cluster.
+    region_proximity: The weight of how close the cluster is to the caller.
+    error_rate: The weight of the recent error rate of the cluster.
+    """
+
+    kv_headroom: Optional[float] = Unassigned()
+    queue_depth: Optional[float] = Unassigned()
+    region_proximity: Optional[float] = Unassigned()
+    error_rate: Optional[float] = Unassigned()
+
+
+class GlobalInferenceGatewayRouting(Base):
+    """
+    GlobalInferenceGatewayRouting
+      The routing configuration of a global inference gateway. To add or remove in-cluster inference gateways, use AddInferenceGateway and RemoveInferenceGateway.
+
+    Attributes
+    ----------------------
+    weights: The weights that the global inference gateway applies to each routing signal when it scores the in-cluster inference gateways for a request.
+    """
+
+    weights: GlobalInferenceGatewayRoutingWeights
 
 
 class PresignedUrlAccessConfig(Base):
@@ -8567,6 +9120,102 @@ class RecommendationJobOutputConfig(Base):
     compiled_output_config: Optional[RecommendationJobCompiledOutputConfig] = Unassigned()
 
 
+class Destination(Base):
+    """
+    Destination
+      An endpoint or inference component that serves a routing target.
+
+    Attributes
+    ----------------------
+    resource_arn: The Amazon Resource Name (ARN) of the endpoint or inference component. The destination can be in any account, and in any Amazon Web Services Region in the same partition as the inference router. To use a destination in another account, its owner must allow your account to invoke it through your router, in an endpoint policy.
+    routing_status: Whether the inference router can send requests to the destination, as checked when you called DescribeInferenceRouter. This value isn't the destination's own status. SageMaker AI ignores this field in CreateInferenceRouter and UpdateInferenceRouter requests.  Routable  The destination is serving and the router can send it requests. A routable destination can still be overloaded.  Unroutable  The destination can't serve requests. For example, it's being created or has failed, or it has no capacity and no way to get any. A destination in your account that doesn't exist is also Unroutable.  Unknown  SageMaker AI couldn't check the destination, for example because you aren't allowed to describe it or the check timed out. The destination might still be serving.
+    """
+
+    resource_arn: StrPipeVar
+    routing_status: Optional[StrPipeVar] = Unassigned()
+
+
+class RoutingTargetAsyncInferenceNotificationConfig(Base):
+    """
+    RoutingTargetAsyncInferenceNotificationConfig
+      The Amazon SNS topics that the inference router publishes to. The router publishes one notification for each request. The notification contains the location of the result, not the result itself. The destination endpoints also send their own notifications, if they're configured to.
+
+    Attributes
+    ----------------------
+    success_topic: The ARN of the Amazon SNS topic to publish to when a request completes. The topic must be a standard topic, and can be in any Amazon Web Services Region.
+    error_topic: The ARN of the Amazon SNS topic to publish to when a request fails, or when the router can't place it on any destination. The topic must be a standard topic, and can be in any Amazon Web Services Region.
+    """
+
+    success_topic: Optional[StrPipeVar] = Unassigned()
+    error_topic: Optional[StrPipeVar] = Unassigned()
+
+
+class RoutingTargetAsyncInferenceOutputConfig(Base):
+    """
+    RoutingTargetAsyncInferenceOutputConfig
+      The output settings for the asynchronous requests of a routing target. Every destination writes to the same locations. CreateInferenceRouter and UpdateInferenceRouter don't check who owns the buckets. If another account owns the output bucket, requests fail.
+
+    Attributes
+    ----------------------
+    s3_output_path: The Amazon S3 location for the results of successful requests. The bucket must be in the inference router's Amazon Web Services Region and owned by the router's account.
+    s3_failure_path: The Amazon S3 location for the failure details of failed requests. The bucket must be in the inference router's Amazon Web Services Region and owned by the router's account.
+    kms_key_id: The KMS key that encrypts the results in Amazon S3. You can specify a key ID, key ARN, alias name, or alias ARN. If any destination is in a different account or Amazon Web Services Region from the inference router, specify a key ARN or an alias ARN.
+    notification_config: The Amazon SNS topics that the inference router publishes to when a request completes or fails.
+    """
+
+    s3_output_path: StrPipeVar
+    s3_failure_path: StrPipeVar
+    kms_key_id: Optional[StrPipeVar] = Unassigned()
+    notification_config: Optional[RoutingTargetAsyncInferenceNotificationConfig] = Unassigned()
+
+
+class RoutingTargetAsyncInferenceClientConfig(Base):
+    """
+    RoutingTargetAsyncInferenceClientConfig
+      How the inference router submits asynchronous requests to the destinations of a routing target.
+
+    Attributes
+    ----------------------
+    max_time_in_backlog_seconds: The maximum time, in seconds, that a request can wait at a destination before the inference router moves it to another destination. The default is 900 seconds.
+    """
+
+    max_time_in_backlog_seconds: Optional[int] = Unassigned()
+
+
+class RoutingTargetAsyncInferenceConfig(Base):
+    """
+    RoutingTargetAsyncInferenceConfig
+      The asynchronous inference settings of a routing target.
+
+    Attributes
+    ----------------------
+    output_config: The Amazon S3 locations for the results of asynchronous requests, and the notification settings.
+    client_config: How the inference router submits requests to destinations.
+    """
+
+    output_config: RoutingTargetAsyncInferenceOutputConfig
+    client_config: Optional[RoutingTargetAsyncInferenceClientConfig] = Unassigned()
+
+
+class RoutingTarget(Base):
+    """
+    RoutingTarget
+      A model that an inference router serves, and the destinations that can serve it. When you invoke the router, you name the routing target, and the router sends the request to one of its destinations. Every destination in a routing target must serve the same model, with the same request and response format.
+
+    Attributes
+    ----------------------
+    name: The name of the routing target. Callers specify this name in the RoutingTargetName parameter when they invoke the inference router. The name must be unique within the router.
+    destinations: The endpoints and inference components that serve the routing target. Each destination can appear only once in a routing target. In an asynchronous routing target, every destination must be an asynchronous inference endpoint. In a real-time routing target, no destination can be one. SageMaker AI checks an endpoint in another account with your credentials, so both your IAM policy and the endpoint policy must allow sagemaker:DescribeEndpoint. If an endpoint can't be checked, for example because it isn't found or can't be read in time, it's accepted, and requests to it fail if it's the wrong mode.
+    async_inference_config: The asynchronous inference settings of the routing target. Specify this setting to make the routing target asynchronous. If you omit it, the routing target serves real-time requests. Asynchronous routing targets aren't available in all Amazon Web Services Regions. For information about asynchronous routing targets and Region availability, see Send asynchronous requests through an inference router. Because UpdateInferenceRouter replaces all routing targets, include this setting in every update of an asynchronous routing target. For information about asynchronous routing targets, see Send asynchronous requests through an inference router.
+    routing_preference: How the inference router chooses among the routing target's destinations. The default is LocalRegionFirst.  LocalRegionFirst  The router uses destinations in its own Region first. When the request leaves the Region, the router spreads it across healthy destinations in other Regions.  InstancePoolOrder  The router prefers destinations by instance type first and by Region second. Every destination must be an endpoint that lists the same two or more instance types, each with a different priority, in the same priority order. This value is supported only for asynchronous routing targets.   With either value, the router uses destinations whose health or capacity is reduced after the others, but doesn't exclude them.
+    """
+
+    name: StrPipeVar
+    destinations: List[Destination]
+    async_inference_config: Optional[RoutingTargetAsyncInferenceConfig] = Unassigned()
+    routing_preference: Optional[StrPipeVar] = Unassigned()
+
+
 class LabelingJobS3DataSource(Base):
     """
     LabelingJobS3DataSource
@@ -8753,11 +9402,12 @@ class HumanTaskConfig(Base):
 class LeaderboardRequiredMetric(Base):
     """
     LeaderboardRequiredMetric
+      The metrics that candidates are expected to report for one evaluation criterion.
 
     Attributes
     ----------------------
-    criterion_name
-    metric_names
+    criterion_name: The name of the evaluation criterion.
+    metric_names: The names of the metrics for the criterion.
     """
 
     criterion_name: StrPipeVar
@@ -8910,6 +9560,96 @@ class InferenceExecutionConfig(Base):
     """
 
     mode: StrPipeVar
+
+
+class SageMakerEndpointSource(Base):
+    """
+    SageMakerEndpointSource
+      A SageMaker AI endpoint that a model monitor configuration monitors.
+
+    Attributes
+    ----------------------
+    endpoint_name: The name of the endpoint.
+    variant_name: The name of the production variant on the endpoint.
+    """
+
+    endpoint_name: Union[StrPipeVar, object]
+    variant_name: Optional[StrPipeVar] = Unassigned()
+
+
+class MonitoringSource(Base):
+    """
+    MonitoringSource
+      The source that a model monitor configuration monitors. Specify exactly one member.
+
+    Attributes
+    ----------------------
+    sage_maker_endpoint: A SageMaker AI endpoint to monitor.
+    bedrock_model: An Amazon Bedrock model to monitor.
+    """
+
+    sage_maker_endpoint: Optional[SageMakerEndpointSource] = Unassigned()
+    bedrock_model: Optional[BedrockModelSource] = Unassigned()
+
+
+class ModelMonitorSampling(Base):
+    """
+    ModelMonitorSampling
+      The settings that determine how many traces a model monitor configuration samples.
+
+    Attributes
+    ----------------------
+    sampling_percentage: The percentage of traces to sample. Valid values are from 0.01 to 100.
+    max_records: The maximum number of records to sample. Valid values are from 1 to 5000.
+    """
+
+    sampling_percentage: float
+    max_records: Optional[int] = Unassigned()
+
+
+class EvalCriteriaConfig(Base):
+    """
+    EvalCriteriaConfig
+      One Eval Criteria and the sampling settings that every evaluator under it shares.
+
+    Attributes
+    ----------------------
+    eval_criteria_arn: The Amazon Resource Name (ARN) of the Eval Criteria, a SageMaker AI hub content resource. The ARN can end with a version in the form major.minor.patch.
+    eval_criteria_version: The version of the Eval Criteria, in the form major.minor.patch. Each part is 1 to 4 digits.
+    sampling: The sampling settings that every evaluator under the Eval Criteria shares.
+    """
+
+    eval_criteria_arn: StrPipeVar
+    sampling: ModelMonitorSampling
+    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
+
+
+class EvaluationConfig(Base):
+    """
+    EvaluationConfig
+      The evaluation monitoring settings. Specify exactly one member: EvalCriteria for one Eval Criteria, or EvalCriteriaList for a list of Eval Criteria, each with its own sampling.
+
+    Attributes
+    ----------------------
+    eval_criteria: One Eval Criteria and its sampling settings.
+    eval_criteria_list: A list of Eval Criteria, each with its own sampling settings.
+    """
+
+    eval_criteria: Optional[EvalCriteriaConfig] = Unassigned()
+    eval_criteria_list: Optional[List[EvalCriteriaConfig]] = Unassigned()
+
+
+class ModelMonitorScheduleConfig(Base):
+    """
+    ModelMonitorScheduleConfig
+      The schedule on which a model monitor configuration runs.
+
+    Attributes
+    ----------------------
+    schedule_expression: The schedule expression for the model monitor configuration.
+    """
+
+    schedule_expression: StrPipeVar
 
 
 class ManagedConfiguration(Base):
@@ -9620,6 +10360,19 @@ class RoleGroupAssignment(Base):
     group_patterns: List[StrPipeVar]
 
 
+class PartnerAppEventBridgeConfiguration(Base):
+    """
+    PartnerAppEventBridgeConfiguration
+      Specifies the Amazon EventBridge event bus that a SageMaker Partner AI App publishes alert events to.
+
+    Attributes
+    ----------------------
+    event_bus_name: The name of an event bus in the same Amazon Web Services account and Region as the SageMaker Partner AI App. Specify the name, not the ARN. SageMaker doesn't check that the event bus exists, so create the event bus and allow the app's execution role to call events:PutEvents on it before you specify it.
+    """
+
+    event_bus_name: StrPipeVar
+
+
 class PartnerAppConfig(Base):
     """
     PartnerAppConfig
@@ -9631,12 +10384,14 @@ class PartnerAppConfig(Base):
     arguments: This is a map of required inputs for a SageMaker Partner AI App. Based on the application type, the map is populated with a key and value pair that is specific to the user and application.
     assigned_group_patterns: A list of Amazon Web Services IAM Identity Center group patterns that can access the SageMaker Partner AI App. Group names support wildcard matching using \*. An empty list indicates the app will not use Identity Center group features. All groups specified in RoleGroupAssignments must match patterns in this list.
     role_group_assignments: A map of in-app roles to Amazon Web Services IAM Identity Center group patterns. Groups assigned to specific roles receive those permissions, while groups in AssignedGroupPatterns but not in this map receive default in-app role depending on app type. Group patterns support wildcard matching using \*. Currently supported by Fiddler version 1.3 and later with roles: ORG_MEMBER (default) and ORG_ADMIN.
+    event_bridge_configuration: The Amazon EventBridge event bus that the SageMaker Partner AI App publishes alert events to. Supported only for Comet apps. If you don't specify this parameter, the app publishes to the default event bus in your account.
     """
 
     admin_users: Optional[List[StrPipeVar]] = Unassigned()
     arguments: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
     assigned_group_patterns: Optional[List[StrPipeVar]] = Unassigned()
     role_group_assignments: Optional[List[RoleGroupAssignment]] = Unassigned()
+    event_bridge_configuration: Optional[PartnerAppEventBridgeConfiguration] = Unassigned()
 
 
 class IdcConfigInput(Base):
@@ -9968,6 +10723,34 @@ class CreateTemplateProvider(Base):
     """
 
     cfn_template_provider: Optional[CfnCreateTemplateProvider] = Unassigned()
+
+
+class RepositoryConfig(Base):
+    """
+    RepositoryConfig
+      The source code repository configuration for a project. Specify exactly one repository type.
+
+    Attributes
+    ----------------------
+    code_commit_config: An existing Amazon Web Services CodeCommit repository to use for the project.
+    """
+
+    code_commit_config: Optional[CodeCommitConfig] = Unassigned()
+
+
+class ProjectConfig(Base):
+    """
+    ProjectConfig
+      The configuration for a STANDARD project.  STANDARD projects are available only in the US East (N. Virginia) and US West (Oregon) Regions.
+
+    Attributes
+    ----------------------
+    repository_config: The source code repository for the project. If you don't specify a repository, SageMaker creates an Amazon Web Services CodeCommit repository named sagemaker- followed by the project ID.
+    leaderboard_arn: The Amazon Resource Name (ARN) of an existing leaderboard to use for the project. If you don't specify a leaderboard, SageMaker creates one.
+    """
+
+    repository_config: Optional[RepositoryConfig] = Unassigned()
+    leaderboard_arn: Optional[StrPipeVar] = Unassigned()
 
 
 class SpaceIdleSettings(Base):
@@ -10369,11 +11152,11 @@ class ModelPackageConfig(Base):
 class DcgmMetrics(Base):
     """
     DcgmMetrics
-      The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.
+      The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM).
 
     Attributes
     ----------------------
-    metric_level: The level of NVIDIA GPU metrics to collect.
+    metric_level: The level of NVIDIA GPU metrics to collect. Valid values:    DISABLED: Don't collect NVIDIA GPU metrics.    BASIC: Collect the basic set of NVIDIA GPU metrics.    ADVANCED: Collect the basic set and additional NVIDIA GPU metrics.
     """
 
     metric_level: StrPipeVar
@@ -10386,7 +11169,7 @@ class HostMetrics(Base):
 
     Attributes
     ----------------------
-    metric_level: The level of host metrics to collect.
+    metric_level: The level of host metrics to collect. Valid values:    DISABLED: Don't collect host metrics.    BASIC: Collect CPU, memory, and disk I/O metrics.    ADVANCED: Collect the basic set and additional host metrics.
     """
 
     metric_level: StrPipeVar
@@ -10395,11 +11178,11 @@ class HostMetrics(Base):
 class NcclMetrics(Base):
     """
     NcclMetrics
-      The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.
+      The configuration for NVIDIA Collective Communications Library (NCCL) metrics, such as the duration and bus bandwidth of NCCL operations. For NCCL metrics, the training container must have NCCL 2.28 or later and glibc 2.34 or later. The training code must not set NCCL_PROFILER_PLUGIN. SageMaker can't check these requirements before the training job starts. If the container doesn't meet them, the training job runs without NCCL metrics. SageMaker rejects the configuration if the job's Environment sets any of the following variables, because only one NCCL profiler plugin can be active per process:    NCCL_PROFILER_PLUGIN     NCCL_INSPECTOR_ENABLE     NCCL_INSPECTOR_PROM_DUMP     NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS     NCCL_INSPECTOR_DUMP_DIR
 
     Attributes
     ----------------------
-    metric_level: Whether to collect NCCL metrics.
+    metric_level: Whether to collect NCCL metrics. Valid values:    DISABLED: Don't collect NCCL metrics.    ENABLED: Collect NCCL metrics.
     """
 
     metric_level: StrPipeVar
@@ -10408,11 +11191,11 @@ class NcclMetrics(Base):
 class NetworkMetrics(Base):
     """
     NetworkMetrics
-      The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.
+      The configuration for Elastic Fabric Adapter (EFA) network metrics.
 
     Attributes
     ----------------------
-    metric_level: Whether to collect EFA network metrics.
+    metric_level: Whether to collect EFA network metrics. Valid values:    DISABLED: Don't collect EFA network metrics.    ENABLED: Collect EFA network metrics.
     """
 
     metric_level: StrPipeVar
@@ -10421,14 +11204,14 @@ class NetworkMetrics(Base):
 class DetailedObservabilityConfig(Base):
     """
     DetailedObservabilityConfig
-      The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
+      The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch in your account. Use these metrics to find slow or failing GPUs, communication bottlenecks, and network problems in distributed training. Each metric group is optional, and SageMaker collects only the metric groups that you specify. Higher metric levels publish more metrics. These are OpenTelemetry metrics, not classic CloudWatch metrics. They have no namespace or dimensions, and you query them with PromQL. To publish the metrics, the training job's execution role must have the cloudwatch:PutMetricData permission, the same permission that the training job's standard metrics use. If CloudWatch rejects the metrics, for example because the role lacks this permission, SageMaker drops the metrics, and the training job continues. For the Regions where detailed metrics are available, see Supported Amazon Web Services Regions. Detailed metrics aren't supported for serverless training jobs, Amazon Nova training jobs, or training jobs that use a built-in algorithm or an Amazon Web Services Marketplace algorithm. They also aren't supported for training jobs that another job or platform creates, such as hyperparameter tuning jobs. If a training job uses more than one instance type, at least one of them must meet a metric group's instance type requirement. Only the instances that meet it collect that metric group. For more information, see Amazon SageMaker AI detailed observability for training jobs.
 
     Attributes
     ----------------------
-    dcgm_metrics: The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). Requires an instance type with NVIDIA GPUs.
-    host_metrics: The configuration for host metrics, such as CPU, memory, and disk I/O.
-    nccl_metrics: The configuration for NVIDIA Collective Communications Library (NCCL) metrics. Requires an instance type with NVIDIA GPUs.
-    network_metrics: The configuration for Elastic Fabric Adapter (EFA) network metrics. Requires an instance type that supports EFA.
+    dcgm_metrics: The configuration for NVIDIA GPU metrics, which SageMaker collects with NVIDIA Data Center GPU Manager (DCGM). The training job must use an instance type with NVIDIA GPUs.
+    host_metrics: The configuration for host metrics, such as CPU, memory, and disk I/O. Available on any instance type.
+    nccl_metrics: The configuration for NVIDIA Collective Communications Library (NCCL) metrics. The training job must use an instance type with NVIDIA GPUs.
+    network_metrics: The configuration for Elastic Fabric Adapter (EFA) network metrics. The training job must use an instance type that supports EFA.
     """
 
     dcgm_metrics: Optional[DcgmMetrics] = Unassigned()
@@ -10958,11 +11741,58 @@ class ExtensionNodeSummary(Base):
     Attributes
     ----------------------
     total_count: The number of nodes in your cluster that the extension targets. SageMaker HyperPod targets every running node in your cluster, including nodes that you add after you create the extension.
-    active_count: The number of nodes that are running the extension's current version and configuration. While SageMaker HyperPod creates or updates the extension, ActiveCount is lower than TotalCount.
+    active_count: The number of nodes that are running the extension's current version and configuration. Nodes that report the extension as unhealthy aren't counted. While SageMaker HyperPod creates or updates the extension, ActiveCount is lower than TotalCount. To see why nodes aren't counted, see Health in DescribeClusterExtension.
     """
 
     total_count: int
     active_count: int
+
+
+class ExtensionHealthIssue(Base):
+    """
+    ExtensionHealthIssue
+      Information about a problem that affects an extension on one or more nodes of a SageMaker HyperPod cluster, including the number of nodes that it affects.
+
+    Attributes
+    ----------------------
+    code: A code that describes the type of issue.
+    message: A description of the problem, for example the setting or component to check. Every node with the same problem has the same message.
+    node_count: The number of nodes that have this problem.
+    """
+
+    code: StrPipeVar
+    message: StrPipeVar
+    node_count: int
+
+
+class ExtensionHealth(Base):
+    """
+    ExtensionHealth
+      Contains information about the problems that affect an extension on the nodes of a SageMaker HyperPod cluster, including how many nodes each problem affects. DescribeClusterExtension returns ExtensionHealth only when at least one node has a problem.
+
+    Attributes
+    ----------------------
+    issues: The problems that affect the extension, grouped by cause, from the problem that affects the most nodes to the one that affects the fewest. SageMaker HyperPod counts each node in at most one issue. The list contains at most 20 issues. If more than 20 different problems exist, the list shows the 19 that affect the most nodes, and the 20th issue has the code Other and counts the nodes that the remaining problems affect.
+    """
+
+    issues: List[ExtensionHealthIssue]
+
+
+class InstanceGroupHealthCheckConfiguration(Base):
+    """
+    InstanceGroupHealthCheckConfiguration
+      The configuration of deep health checks for an instance group.  Overlapping deep health check configurations will be merged into a single operation.
+
+    Attributes
+    ----------------------
+    instance_group_name: The name of the instance group.
+    instance_ids: A list of Amazon Elastic Compute Cloud (EC2) instance IDs on which to perform deep health checks.  Leave this field blank to perform deep health checks on the entire instance group.
+    deep_health_checks: A list of deep health checks to be performed.
+    """
+
+    instance_group_name: StrPipeVar
+    deep_health_checks: List[StrPipeVar]
+    instance_ids: Optional[List[StrPipeVar]] = Unassigned()
 
 
 class ModelArtifacts(Base):
@@ -12018,6 +12848,25 @@ class TemplateProviderDetail(Base):
     cfn_template_provider_detail: Optional[CfnTemplateProviderDetail] = Unassigned()
 
 
+class ProjectConfigDetails(Base):
+    """
+    ProjectConfigDetails
+      The configuration of a STANDARD project.
+
+    Attributes
+    ----------------------
+    repository_config: The source code repository for the project.
+    repository_url: The HTTPS clone URL of the project's source code repository.
+    leaderboard_arn: The Amazon Resource Name (ARN) of the project's leaderboard.
+    status_message: The reason that the project failed to be created. SageMaker returns this only when project creation fails.
+    """
+
+    repository_config: Optional[RepositoryConfig] = Unassigned()
+    repository_url: Optional[StrPipeVar] = Unassigned()
+    leaderboard_arn: Optional[StrPipeVar] = Unassigned()
+    status_message: Optional[StrPipeVar] = Unassigned()
+
+
 class UltraServerSummary(Base):
     """
     UltraServerSummary
@@ -12199,6 +13048,21 @@ class TrainingPlanExtension(Base):
     duration_hours: Optional[int] = Unassigned()
     upfront_fee: Optional[StrPipeVar] = Unassigned()
     currency_code: Optional[StrPipeVar] = Unassigned()
+
+
+class ResourceAssociation(Base):
+    """
+    ResourceAssociation
+      The association of a training plan with a target resource.
+
+    Attributes
+    ----------------------
+    target_resource: The target resource that the training plan is associated with.
+    status: The status of the association:    Pending: SageMaker is associating the plan with the target resource. This can take several minutes.    Active: The target resource can use the plan's capacity.    Failed: The association didn't complete. You can try again.    Deleting: SageMaker is removing the target resource from the plan.
+    """
+
+    target_resource: StrPipeVar
+    status: StrPipeVar
 
 
 class ReservedCapacitySummary(Base):
@@ -13109,6 +13973,19 @@ class ExtensionSummary(Base):
     creation_time: Optional[datetime.datetime] = Unassigned()
 
 
+class ExtensionVersionSummary(Base):
+    """
+    ExtensionVersionSummary
+      A version of an extension that you can install on a SageMaker HyperPod cluster.
+
+    Attributes
+    ----------------------
+    extension_version: The version of the extension, in MAJOR.MINOR.PATCH format, for example 1.0.0.
+    """
+
+    extension_version: StrPipeVar
+
+
 class FailStepMetadata(Base):
     """
     FailStepMetadata
@@ -13331,6 +14208,71 @@ class GetLineageGroupPolicyResponse(Base):
     resource_policy: Optional[StrPipeVar] = Unassigned()
 
 
+class ModelMonitorScorerStat(Base):
+    """
+    ModelMonitorScorerStat
+      The invocation counts for one scorer in an execution.
+
+    Attributes
+    ----------------------
+    evaluator_arn: The Amazon Resource Name (ARN) of the evaluator.
+    scorer_invocations_run: The number of scorer invocations that ran.
+    scorer_invocations_succeeded: The number of scorer invocations that succeeded.
+    scorer_invocations_failed: The number of scorer invocations that failed.
+    failure_kind: The kind of failure, if the scorer's invocations failed.
+    """
+
+    evaluator_arn: Optional[StrPipeVar] = Unassigned()
+    scorer_invocations_run: Optional[int] = Unassigned()
+    scorer_invocations_succeeded: Optional[int] = Unassigned()
+    scorer_invocations_failed: Optional[int] = Unassigned()
+    failure_kind: Optional[StrPipeVar] = Unassigned()
+
+
+class GetModelMonitorExecutionResponse(Base):
+    """
+    GetModelMonitorExecutionResponse
+
+    Attributes
+    ----------------------
+    model_monitor_config_arn: The Amazon Resource Name (ARN) of the model monitor configuration.
+    model_monitor_config_name: The name of the model monitor configuration.
+    config_version: The version of the model monitor configuration that the execution used.
+    scheduled_at: The date and time that the execution was scheduled to run.
+    started_at: The date and time that the execution started.
+    ended_at: The date and time that the execution ended.
+    status: The status of the execution.
+    failure_reason: The reason that the execution failed, if it failed.
+    reason_code: The reason that the execution produced no scored result. This field is absent when the execution produced a scored result.
+    traces_read: The number of traces that the execution read.
+    traces_sampled: The number of traces that the execution sampled.
+    scorer_count: The number of scorers that the execution used.
+    scorer_invocations_run: The number of scorer invocations that ran.
+    scorer_invocations_succeeded: The number of scorer invocations that succeeded.
+    scorer_invocations_failed: The number of scorer invocations that failed.
+    per_scorer: The invocation counts for each scorer in the execution.
+    eval_criteria_version: The version of the Eval Criteria that the execution used.
+    """
+
+    model_monitor_config_arn: StrPipeVar
+    model_monitor_config_name: Union[StrPipeVar, object]
+    scheduled_at: datetime.datetime
+    status: StrPipeVar
+    config_version: Optional[int] = Unassigned()
+    started_at: Optional[datetime.datetime] = Unassigned()
+    ended_at: Optional[datetime.datetime] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+    reason_code: Optional[StrPipeVar] = Unassigned()
+    traces_read: Optional[int] = Unassigned()
+    traces_sampled: Optional[int] = Unassigned()
+    scorer_count: Optional[int] = Unassigned()
+    scorer_invocations_run: Optional[int] = Unassigned()
+    scorer_invocations_succeeded: Optional[int] = Unassigned()
+    scorer_invocations_failed: Optional[int] = Unassigned()
+    per_scorer: Optional[List[ModelMonitorScorerStat]] = Unassigned()
+    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
+
+
 class ScalingPolicyObjective(Base):
     """
     ScalingPolicyObjective
@@ -13411,6 +14353,78 @@ class GitConfigForUpdate(Base):
     """
 
     secret_arn: Optional[StrPipeVar] = Unassigned()
+
+
+class GlobalInferenceGatewayFilter(Base):
+    """
+    GlobalInferenceGatewayFilter
+      A filter for ListGlobalInferenceGateways. The filter matches the global inference gateways whose attribute named by Name equals Value.
+
+    Attributes
+    ----------------------
+    name: The attribute to filter global inference gateways on. The only supported value is Status.
+    value: The value to match. For the Status filter, specify a global inference gateway status.
+    """
+
+    name: StrPipeVar
+    value: StrPipeVar
+
+
+class GlobalInferenceGatewayMemberFilter(Base):
+    """
+    GlobalInferenceGatewayMemberFilter
+      A filter for ListInferenceGateways. The filter matches the in-cluster inference gateways whose attribute named by Name equals Value.
+
+    Attributes
+    ----------------------
+    name: The attribute to filter in-cluster inference gateways on. Supported values are Status and ClusterArn.
+    value: The value to match. For the Status filter, specify a status of an in-cluster inference gateway. For the ClusterArn filter, specify the Amazon Resource Name (ARN) of a SageMaker HyperPod cluster.
+    """
+
+    name: StrPipeVar
+    value: StrPipeVar
+
+
+class GlobalInferenceGatewayMemberSummary(Base):
+    """
+    GlobalInferenceGatewayMemberSummary
+      Summary information about an in-cluster inference gateway in a global inference gateway, including its status.
+
+    Attributes
+    ----------------------
+    name: The name of the InferenceGatewayConfig resource that defines the in-cluster inference gateway.
+    namespace: The Kubernetes namespace of the in-cluster inference gateway.
+    cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster that runs the in-cluster inference gateway.
+    status: The status of the in-cluster inference gateway in the global inference gateway. This status describes the membership in the global inference gateway, not the health of the in-cluster inference gateway.
+    failure_reason: The reason that adding or removing the in-cluster inference gateway failed. This value is set only when the status is FAILED.
+    """
+
+    name: StrPipeVar
+    namespace: StrPipeVar
+    cluster_arn: StrPipeVar
+    status: Optional[StrPipeVar] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+
+
+class GlobalInferenceGatewaySummary(Base):
+    """
+    GlobalInferenceGatewaySummary
+      Summary information about a global inference gateway.
+
+    Attributes
+    ----------------------
+    arn: The Amazon Resource Name (ARN) of the global inference gateway.
+    id: The ID of the global inference gateway.
+    name: The name of the global inference gateway.
+    status: The status of the global inference gateway.
+    creation_time: The time when the global inference gateway was created.
+    """
+
+    arn: StrPipeVar
+    id: StrPipeVar
+    name: StrPipeVar
+    status: StrPipeVar
+    creation_time: Optional[datetime.datetime] = Unassigned()
 
 
 class HubContent(Base):
@@ -13848,21 +14862,23 @@ class InferenceRecommendationsJobStep(Base):
     inference_benchmark: Optional[RecommendationJobInferenceBenchmark] = Unassigned()
 
 
-class InstanceGroupHealthCheckConfiguration(Base):
+class InferenceRouterSummary(Base):
     """
-    InstanceGroupHealthCheckConfiguration
-      The configuration of deep health checks for an instance group.  Overlapping deep health check configurations will be merged into a single operation.
+    InferenceRouterSummary
+      A summary of an inference router.
 
     Attributes
     ----------------------
-    instance_group_name: The name of the instance group.
-    instance_ids: A list of Amazon Elastic Compute Cloud (EC2) instance IDs on which to perform deep health checks.  Leave this field blank to perform deep health checks on the entire instance group.
-    deep_health_checks: A list of deep health checks to be performed.
+    inference_router_name: The name of the inference router.
+    inference_router_arn: The Amazon Resource Name (ARN) of the inference router.
+    creation_time: The date and time that the inference router was created.
+    last_modified_time: The date and time that the inference router was last updated.
     """
 
-    instance_group_name: StrPipeVar
-    deep_health_checks: List[StrPipeVar]
-    instance_ids: Optional[List[StrPipeVar]] = Unassigned()
+    inference_router_name: Union[StrPipeVar, object]
+    inference_router_arn: StrPipeVar
+    creation_time: datetime.datetime
+    last_modified_time: datetime.datetime
 
 
 class IterationContext(Base):
@@ -14067,13 +15083,14 @@ class LambdaStepMetadata(Base):
 class LeaderboardCandidateEvaluationResult(Base):
     """
     LeaderboardCandidateEvaluationResult
+      The metrics for one evaluation criterion from a candidate's most recent evaluation run, as returned by ListCandidates.
 
     Attributes
     ----------------------
-    criterion_name
-    metrics
-    source_id
-    recorded_at
+    criterion_name: The name of the evaluation criterion.
+    metrics: The metric values for the criterion, as a map of metric name to value.
+    source_id: The identifier of the source run that produced the result, such as an MLflow run ID.
+    recorded_at: When the evaluation result was produced.
     """
 
     criterion_name: Optional[StrPipeVar] = Unassigned()
@@ -14085,11 +15102,12 @@ class LeaderboardCandidateEvaluationResult(Base):
 class LeaderboardCandidateFilters(Base):
     """
     LeaderboardCandidateFilters
+      Filters for ListCandidates. If you specify more than one filter, a candidate must match all of them.
 
     Attributes
     ----------------------
-    dataset_arn
-    eval_criteria_arn
+    dataset_arn: Returns only the candidates with this dataset. You can specify:   The ARN of a SageMaker hub content document of type DataSet.   The S3 URI of the dataset.
+    eval_criteria_arn: Returns only the candidates with this evaluation criteria ARN, the ARN of a SageMaker hub content document of type JsonDoc.
     """
 
     dataset_arn: Optional[StrPipeVar] = Unassigned()
@@ -14099,14 +15117,15 @@ class LeaderboardCandidateFilters(Base):
 class LeaderboardCandidateSummary(Base):
     """
     LeaderboardCandidateSummary
+      A candidate in a ListCandidates response.
 
     Attributes
     ----------------------
-    candidate_id
-    display_name
-    labels
-    candidate_config
-    evaluation_results
+    candidate_id: The ID of the candidate.
+    display_name: The display name of the candidate.
+    labels: The labels of the candidate.
+    candidate_config: The configuration that identifies the candidate.
+    evaluation_results: For each evaluation criterion, the metrics from the candidate's most recent evaluation run.
     """
 
     candidate_id: Optional[StrPipeVar] = Unassigned()
@@ -14119,11 +15138,12 @@ class LeaderboardCandidateSummary(Base):
 class LeaderboardSortMetric(Base):
     """
     LeaderboardSortMetric
+      The metric to sort candidates by in ListCandidates.
 
     Attributes
     ----------------------
-    criterion_name
-    metric_name
+    criterion_name: The name of the evaluation criterion that reports the metric.
+    metric_name: The name of the metric.
     """
 
     criterion_name: StrPipeVar
@@ -14137,10 +15157,10 @@ class LeaderboardSummary(Base):
 
     Attributes
     ----------------------
-    arn: The ARN of the leaderboard.
+    arn: The Amazon Resource Name (ARN) of the leaderboard.
     name: The name of the leaderboard.
-    creation_time: When the leaderboard was created.
-    last_modified_time: When the leaderboard was last modified.
+    creation_time: The time when the leaderboard was created.
+    last_modified_time: The time when the leaderboard was last modified.
     """
 
     arn: Optional[StrPipeVar] = Unassigned()
@@ -14372,6 +15392,65 @@ class ModelMetadataSummary(Base):
     task: StrPipeVar
     model: StrPipeVar
     framework_version: StrPipeVar
+
+
+class ModelMonitorTarget(Base):
+    """
+    ModelMonitorTarget
+      A monitored target: one SageMaker AI endpoint or Amazon Bedrock model.
+
+    Attributes
+    ----------------------
+    target_type: The type of the target.
+    target_name: The name of the target: the endpoint name or the Amazon Bedrock model ID, depending on TargetType.
+    """
+
+    target_type: StrPipeVar
+    target_name: StrPipeVar
+
+
+class ModelMonitorConfigSummary(Base):
+    """
+    ModelMonitorConfigSummary
+      Summary information about a model monitor configuration.
+
+    Attributes
+    ----------------------
+    model_monitor_config_arn: The Amazon Resource Name (ARN) of the model monitor configuration.
+    model_monitor_config_name: The name of the model monitor configuration.
+    status: The status of the model monitor configuration.
+    target: The target that the model monitor configuration is attached to.
+    created_at: The date and time that the model monitor configuration was created.
+    """
+
+    model_monitor_config_arn: StrPipeVar
+    model_monitor_config_name: Union[StrPipeVar, object]
+    status: StrPipeVar
+    target: ModelMonitorTarget
+    created_at: datetime.datetime
+
+
+class ModelMonitorExecutionSummary(Base):
+    """
+    ModelMonitorExecutionSummary
+      Summary information about an execution of a model monitor configuration.
+
+    Attributes
+    ----------------------
+    scheduled_at: The date and time that the execution was scheduled to run.
+    status: The status of the execution.
+    started_at: The date and time that the execution started.
+    ended_at: The date and time that the execution ended.
+    traces_sampled: The number of traces that the execution sampled.
+    reason_code: The reason that the execution produced no scored result. This field is absent when the execution produced a scored result.
+    """
+
+    scheduled_at: datetime.datetime
+    status: StrPipeVar
+    started_at: Optional[datetime.datetime] = Unassigned()
+    ended_at: Optional[datetime.datetime] = Unassigned()
+    traces_sampled: Optional[int] = Unassigned()
+    reason_code: Optional[StrPipeVar] = Unassigned()
 
 
 class ModelPackageGroupSummary(Base):
@@ -15002,6 +16081,7 @@ class ProjectSummary(Base):
     project_id: The ID of the project.
     creation_time: The time that the project was created.
     project_status: The status of the project.
+    project_type: The type of the project.
     """
 
     project_name: Union[StrPipeVar, object]
@@ -15010,6 +16090,7 @@ class ProjectSummary(Base):
     creation_time: datetime.datetime
     project_status: StrPipeVar
     project_description: Optional[StrPipeVar] = Unassigned()
+    project_type: Optional[StrPipeVar] = Unassigned()
 
 
 class ResourceCatalog(Base):
@@ -15189,7 +16270,7 @@ class TrainingPlanSummary(Base):
     available_instance_count: The number of instances currently available for use in this training plan.
     in_use_instance_count: The number of instances currently in use from this training plan.
     total_ultra_server_count: The total number of UltraServers allocated to this training plan.
-    target_resources: The target resources (e.g., training jobs, HyperPod clusters, Endpoints, Studio apps) that can use this training plan. Training plans are specific to their target resource.   A training plan designed for SageMaker training jobs can only be used to schedule and run training jobs.   A training plan for HyperPod clusters can be used exclusively to provide compute resources to a cluster's instance group.   A training plan for SageMaker endpoints can be used exclusively to provide compute resources to SageMaker endpoints for model deployment.   A training plan for Studio apps can be used to launch JupyterLab and Code Editor apps on reserved training plan capacity.
+    target_resources: The target resources (e.g., training jobs, HyperPod clusters, Endpoints, Studio apps) that can use this training plan. You buy a training plan for one target resource. After you buy it, you can associate the plan with other target resources by using UpdateTrainingPlan.   SageMaker training jobs use the capacity to schedule and run training jobs.   HyperPod clusters use the capacity to provide compute resources to a cluster's instance group.   SageMaker endpoints use the capacity to provide compute resources for model deployment.   Studio apps use the capacity to launch JupyterLab and Code Editor apps.   The first value is the target resource that the plan was bought for. The other values are the other target resources that can use the plan's capacity.
     reserved_capacity_summaries: A list of reserved capacities associated with this training plan, including details such as instance types, counts, and availability zones.
     """
 
@@ -15706,6 +16787,40 @@ class ModelPackageGroup(Base):
     tags: Optional[List[Tag]] = Unassigned()
 
 
+class MoveClusterNodeLogicalIdsError(Base):
+    """
+    MoveClusterNodeLogicalIdsError
+      Describes why a node, identified by its NodeLogicalId, could not be moved in a MoveClusterNodes request. Contains the NodeLogicalId, an error code, and an error message.
+
+    Attributes
+    ----------------------
+    code: The error code associated with the error encountered when moving the node. The error code is one of the following values:    NodeIdNotFound: The node does not exist in the source instance group.    InvalidNodeStatus: The node is not in a state that allows the move. For example, the node is not Running, is not in a subnet of the target instance group, or has an attached Amazon EBS volume that you must detach first.    NodeIdInUse: Another operation is already in progress for this node. Wait for the operation to complete before retrying.    NodeInstanceTypeMismatch: The target instance group does not support the node's instance type.
+    message: A human-readable message describing the error encountered when moving the node.
+    node_logical_id: The NodeLogicalId of the node that could not be moved.
+    """
+
+    code: StrPipeVar
+    message: StrPipeVar
+    node_logical_id: StrPipeVar
+
+
+class MoveClusterNodesError(Base):
+    """
+    MoveClusterNodesError
+      Describes why a node, identified by its instance ID, could not be moved in a MoveClusterNodes request. Contains the instance ID, an error code, and an error message.
+
+    Attributes
+    ----------------------
+    code: The error code associated with the error encountered when moving the node. The error code is one of the following values:    NodeIdNotFound: The node does not exist in the source instance group.    InvalidNodeStatus: The node is not in a state that allows the move. For example, the node is not Running, is not in a subnet of the target instance group, or has an attached Amazon EBS volume that you must detach first.    NodeIdInUse: Another operation is already in progress for this node. Wait for the operation to complete before retrying.    NodeInstanceTypeMismatch: The target instance group does not support the node's instance type.
+    message: A human-readable message describing the error encountered when moving the node.
+    node_id: The instance ID of the node that could not be moved.
+    """
+
+    code: StrPipeVar
+    message: StrPipeVar
+    node_id: StrPipeVar
+
+
 class NestedFilters(Base):
     """
     NestedFilters
@@ -15960,6 +17075,8 @@ class Project(Base):
     tags: An array of key-value pairs. You can use tags to categorize your Amazon Web Services resources in different ways, for example, by purpose, owner, or environment. For more information, see Tagging Amazon Web Services Resources.
     last_modified_time: A timestamp container for when the project was last modified.
     last_modified_by
+    project_type: The type of the project. If this value is not returned, the project is a CLASSIC project.
+    project_config_details: The configuration of a STANDARD project. Returned only for STANDARD projects.
     """
 
     project_arn: Optional[StrPipeVar] = Unassigned()
@@ -15977,6 +17094,8 @@ class Project(Base):
     tags: Optional[List[Tag]] = Unassigned()
     last_modified_time: Optional[datetime.datetime] = Unassigned()
     last_modified_by: Optional[UserContext] = Unassigned()
+    project_type: Optional[StrPipeVar] = Unassigned()
+    project_config_details: Optional[ProjectConfigDetails] = Unassigned()
 
 
 class QueryFilters(Base):
@@ -16004,6 +17123,19 @@ class QueryFilters(Base):
     properties: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
 
 
+class VertexSource(Base):
+    """
+    VertexSource
+      Information about the source of a lineage entity, such as its URI.
+
+    Attributes
+    ----------------------
+    source_uri: The URI of the source of the lineage entity. For a trial component, this is the ARN of the job that created it.
+    """
+
+    source_uri: Optional[StrPipeVar] = Unassigned()
+
+
 class Vertex(Base):
     """
     Vertex
@@ -16014,11 +17146,13 @@ class Vertex(Base):
     arn: The Amazon Resource Name (ARN) of the lineage entity resource.
     type: The type of the lineage entity resource. For example: DataSet, Model, Endpoint, etc...
     lineage_type: The type of resource of the lineage entity.
+    source: The source of the lineage entity. QueryLineage returns this only when you set IncludeSource to True. QueryLineage doesn't return the source for a deleted entity or for an entity in another account.
     """
 
     arn: Optional[StrPipeVar] = Unassigned()
     type: Optional[StrPipeVar] = Unassigned()
     lineage_type: Optional[StrPipeVar] = Unassigned()
+    source: Optional[VertexSource] = Unassigned()
 
 
 class RemoteDebugConfigForUpdate(Base):
@@ -16075,6 +17209,7 @@ class ReservedCapacityOffering(Base):
     instance_type: The instance type for the reserved capacity offering.
     instance_count: The number of instances in the reserved capacity offering.
     availability_zone: The availability zone for the reserved capacity offering.
+    availability_zone_id: The ID of the Availability Zone for the reserved capacity offering, for example usw2-az1.
     duration_hours: The number of whole hours in the total duration for this reserved capacity offering.
     duration_minutes: The additional minutes beyond whole hours in the total duration for this reserved capacity offering.
     start_time: The start time of the reserved capacity offering.
@@ -16089,6 +17224,7 @@ class ReservedCapacityOffering(Base):
     ultra_server_type: Optional[StrPipeVar] = Unassigned()
     ultra_server_count: Optional[int] = Unassigned()
     availability_zone: Optional[StrPipeVar] = Unassigned()
+    availability_zone_id: Optional[StrPipeVar] = Unassigned()
     duration_hours: Optional[int] = Unassigned()
     duration_minutes: Optional[int] = Unassigned()
     start_time: Optional[datetime.datetime] = Unassigned()
@@ -16474,7 +17610,8 @@ class TrainingPlanOffering(Base):
     Attributes
     ----------------------
     training_plan_offering_id: The unique identifier for this training plan offering.
-    target_resources: The target resources (e.g., SageMaker Training Jobs, SageMaker HyperPod, SageMaker Endpoints, Studio apps) for this training plan offering. Training plans are specific to their target resource.   A training plan designed for SageMaker training jobs can only be used to schedule and run training jobs.   A training plan for HyperPod clusters can be used exclusively to provide compute resources to a cluster's instance group.   A training plan for SageMaker endpoints can be used exclusively to provide compute resources to SageMaker endpoints for model deployment.   A training plan for Studio apps can be used to launch JupyterLab and Code Editor apps on reserved training plan capacity.
+    target_resources: The target resources (e.g., SageMaker Training Jobs, SageMaker HyperPod, SageMaker Endpoints, Studio apps) for this training plan offering. You buy a training plan for one target resource. After you buy it, you can associate the plan with other target resources by using UpdateTrainingPlan.   SageMaker training jobs use the capacity to schedule and run training jobs.   HyperPod clusters use the capacity to provide compute resources to a cluster's instance group.   SageMaker endpoints use the capacity to provide compute resources for model deployment.   Studio apps use the capacity to launch JupyterLab and Code Editor apps.
+    eligible_resources: The target resources that a training plan bought from this offering can be associated with by using UpdateTrainingPlan, in addition to the offering's target resource.
     requested_start_time_after: The requested start time that the user specified when searching for the training plan offering.
     requested_end_time_before: The requested end time that the user specified when searching for the training plan offering.
     duration_hours: The number of whole hours in the total duration for this training plan offering.
@@ -16486,6 +17623,7 @@ class TrainingPlanOffering(Base):
 
     training_plan_offering_id: StrPipeVar
     target_resources: List[StrPipeVar]
+    eligible_resources: Optional[List[StrPipeVar]] = Unassigned()
     requested_start_time_after: Optional[datetime.datetime] = Unassigned()
     requested_end_time_before: Optional[datetime.datetime] = Unassigned()
     duration_hours: Optional[int] = Unassigned()
@@ -16591,219 +17729,3 @@ class UpdateTemplateProvider(Base):
     """
 
     cfn_template_provider: Optional[CfnUpdateTemplateProvider] = Unassigned()
-
-
-class BedrockModelSource(Base):
-    """
-    BedrockModelSource
-
-    Attributes
-    ----------------------
-    model_id
-    request_metadata: Narrows the monitoring run to invocations carrying these Bedrock request-metadata entries. See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
-    """
-
-    model_id: StrPipeVar
-    request_metadata: Optional[Dict[StrPipeVar, StrPipeVar]] = Unassigned()
-
-
-class SageMakerEndpointSource(Base):
-    """
-    SageMakerEndpointSource
-
-    Attributes
-    ----------------------
-    endpoint_name
-    variant_name
-    """
-
-    endpoint_name: Union[StrPipeVar, object]
-    variant_name: Optional[StrPipeVar] = Unassigned()
-
-
-class MonitoringSource(Base):
-    """
-    MonitoringSource
-      The source of the monitored requests. Exactly one member is set.
-
-    Attributes
-    ----------------------
-    sage_maker_endpoint
-    bedrock_model
-    """
-
-    sage_maker_endpoint: Optional[SageMakerEndpointSource] = Unassigned()
-    bedrock_model: Optional[BedrockModelSource] = Unassigned()
-
-
-class ModelMonitorSampling(Base):
-    """
-    ModelMonitorSampling
-
-    Attributes
-    ----------------------
-    sampling_percentage
-    max_records
-    """
-
-    sampling_percentage: float
-    max_records: Optional[int] = Unassigned()
-
-
-class EvalCriteriaConfig(Base):
-    """
-    EvalCriteriaConfig
-      An evaluation criteria applied to the sampled requests: the Hub EvaluationCriteria content to score with, and the sampling that applies to every evaluator in it.
-
-    Attributes
-    ----------------------
-    eval_criteria_arn
-    eval_criteria_version
-    sampling
-    """
-
-    eval_criteria_arn: StrPipeVar
-    sampling: ModelMonitorSampling
-    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
-
-
-class EvaluationConfig(Base):
-    """
-    EvaluationConfig
-      The evaluation settings of the configuration. Currently, only EvalCriteria is supported.
-
-    Attributes
-    ----------------------
-    eval_criteria
-    """
-
-    eval_criteria: Optional[EvalCriteriaConfig] = Unassigned()
-
-
-class ModelMonitorScheduleConfig(Base):
-    """
-    ModelMonitorScheduleConfig
-
-    Attributes
-    ----------------------
-    schedule_expression
-    """
-
-    schedule_expression: StrPipeVar
-
-
-class ModelMonitorScorerStat(Base):
-    """
-    ModelMonitorScorerStat
-
-    Attributes
-    ----------------------
-    evaluator_arn
-    scorer_invocations_run
-    scorer_invocations_succeeded
-    scorer_invocations_failed
-    failure_kind
-    """
-
-    evaluator_arn: Optional[StrPipeVar] = Unassigned()
-    scorer_invocations_run: Optional[int] = Unassigned()
-    scorer_invocations_succeeded: Optional[int] = Unassigned()
-    scorer_invocations_failed: Optional[int] = Unassigned()
-    failure_kind: Optional[StrPipeVar] = Unassigned()
-
-
-class GetModelMonitorExecutionResponse(Base):
-    """
-    GetModelMonitorExecutionResponse
-
-    Attributes
-    ----------------------
-    model_monitor_config_arn
-    model_monitor_config_name
-    config_version
-    scheduled_at
-    started_at
-    ended_at
-    status
-    failure_reason
-    traces_read
-    traces_sampled
-    scorer_count
-    scorer_invocations_run
-    scorer_invocations_succeeded
-    scorer_invocations_failed
-    per_scorer
-    eval_criteria_version
-    """
-
-    model_monitor_config_arn: StrPipeVar
-    model_monitor_config_name: Union[StrPipeVar, object]
-    scheduled_at: datetime.datetime
-    status: StrPipeVar
-    config_version: Optional[int] = Unassigned()
-    started_at: Optional[datetime.datetime] = Unassigned()
-    ended_at: Optional[datetime.datetime] = Unassigned()
-    failure_reason: Optional[StrPipeVar] = Unassigned()
-    traces_read: Optional[int] = Unassigned()
-    traces_sampled: Optional[int] = Unassigned()
-    scorer_count: Optional[int] = Unassigned()
-    scorer_invocations_run: Optional[int] = Unassigned()
-    scorer_invocations_succeeded: Optional[int] = Unassigned()
-    scorer_invocations_failed: Optional[int] = Unassigned()
-    per_scorer: Optional[List[ModelMonitorScorerStat]] = Unassigned()
-    eval_criteria_version: Optional[StrPipeVar] = Unassigned()
-
-
-class ModelMonitorTarget(Base):
-    """
-    ModelMonitorTarget
-      A monitored target: one endpoint or Bedrock model.
-
-    Attributes
-    ----------------------
-    target_type
-    target_name
-    """
-
-    target_type: StrPipeVar
-    target_name: StrPipeVar
-
-
-class ModelMonitorConfigSummary(Base):
-    """
-    ModelMonitorConfigSummary
-
-    Attributes
-    ----------------------
-    model_monitor_config_arn
-    model_monitor_config_name
-    status
-    target
-    created_at
-    """
-
-    model_monitor_config_arn: StrPipeVar
-    model_monitor_config_name: Union[StrPipeVar, object]
-    status: StrPipeVar
-    target: ModelMonitorTarget
-    created_at: datetime.datetime
-
-
-class ModelMonitorExecutionSummary(Base):
-    """
-    ModelMonitorExecutionSummary
-
-    Attributes
-    ----------------------
-    scheduled_at
-    status
-    started_at
-    ended_at
-    traces_sampled
-    """
-
-    scheduled_at: datetime.datetime
-    status: StrPipeVar
-    started_at: Optional[datetime.datetime] = Unassigned()
-    ended_at: Optional[datetime.datetime] = Unassigned()
-    traces_sampled: Optional[int] = Unassigned()
