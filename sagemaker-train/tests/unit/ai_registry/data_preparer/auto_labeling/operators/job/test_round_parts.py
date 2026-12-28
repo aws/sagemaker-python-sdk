@@ -589,6 +589,40 @@ def test_manifest_job_card_carries_the_jobs_token_report():
     assert all(p["path"] != uri for p in m["report_s3_paths"])
 
 
+def test_job_summary_keeps_the_image_run_keys():
+    # The container's image-job summary keys (finalizer.py), each written only with its option.
+    image = {
+        "ImageRows": {"Rows": 4},
+        "QualityGate": {"Gate": "fixed"},
+        "ImageEmbedding": {"ModelId": "m"},
+        "ImageRetrieval": {"PerClass": 2},
+        "AgreementFloor": "not applied (TrainedVote)",
+        "TrainedVote": {"Role": "cascade"},
+        "ShiftCheck": {"Mode": "Warn"},
+        "ImageRun": {"GoldRows": 40, "KeptOnGold": {"Rows": 3}},
+    }
+    args = {
+        "task": "classification",
+        "n_rows": 100,
+        "stage": "corpus",
+        "region": "us-west-2",
+        "job": {"job_arn": "arn:j", "output_s3_uri": "s3://b/o/"},
+        "request": {"models": ["m1", "m2"]},
+        "labels_path": "l.jsonl",
+        "spec_uri": "s3://b/s",
+        "input_ref": "s3://b/i",
+        "eval_uri": None,
+        "demos_uri": None,
+        "scratch": False,
+    }
+    text = {"Status": "Certified", "RowsLabeled": 100}
+    m = L.build_job_manifest(results={"summary": {**text, **image}}, **args)
+    assert m["job_summary"] == {**text, **image}
+    assert m["job_summary"]["ImageRun"]["KeptOnGold"] == {"Rows": 3}
+    # A summary without them (a text job) gets no new key.
+    assert L.build_job_manifest(results={"summary": text}, **args)["job_summary"] == text
+
+
 def test_request_sha256(tmp_path):
     f = tmp_path / "corpus.jsonl"
     f.write_text('{"id": 1}\n')

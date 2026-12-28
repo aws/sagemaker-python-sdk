@@ -22,6 +22,7 @@ from __future__ import absolute_import
 
 import json
 import logging
+import re
 
 import pytest
 from botocore.exceptions import ClientError
@@ -101,6 +102,13 @@ class _FakeSm:
         return {}
 
     def create_hub(self, **kw):
+        # The real CreateHub refuses a search keyword with an uppercase letter (pattern [^A-Z]*).
+        bad = [k for k in kw.get("HubSearchKeywords") or [] if re.search("[A-Z]", k)]
+        if bad:
+            raise ClientError(
+                {"Error": {"Code": "ValidationException", "Message": f"hubSearchKeywords {bad}"}},
+                "CreateHub",
+            )
         self.calls.append(("create_hub", kw))
         self.hub_exists = True
         return {}
@@ -602,7 +610,7 @@ def test_canonical_hub_created_when_missing(stub, labels):
             "HubName": name,
             "HubDescription": f"AiRegistry-us-west-2-{ACCT}",
             "HubDisplayName": f"AiRegistry-us-west-2-{ACCT}",
-            "HubSearchKeywords": ["AiRegistry"],
+            "HubSearchKeywords": ["airegistry"],
         }
     ]
     assert register._resolve_or_create_hub(sm, ACCT, "us-west-2", "Mine") == "Mine"

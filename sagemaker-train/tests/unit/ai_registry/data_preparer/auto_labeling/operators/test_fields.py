@@ -62,6 +62,16 @@ class TestReservedFields:
         assert hidden == sorted(hidden) and "answer" in hidden and f.REVIEW_REASON_FIELD in hidden
         assert "answer" not in f.review_hidden_fields()
 
+    def test_trained_vote_row_fields_are_reserved_and_hidden_with_the_option_only(self):
+        tv = ("trained_vote_label", "trained_vote_probability", "decided_by", "fold", "vote_share")
+        assert f.TRAINED_VOTE_ROW_FIELDS == tv  # the container's TRAINED_VOTE_ROW_FIELDS
+        assert all(f.OPTION_RESERVED_FIELDS[n] == "trained_vote" for n in tv)
+        hidden = f.review_hidden_fields("label", trained_vote=True)
+        assert set(tv) <= set(hidden) and hidden == sorted(hidden)
+        # Without the option a corpus column of those names passes through as before.
+        assert not set(tv) & set(f.review_hidden_fields("label"))
+        assert f.reserved_text_field_conflicts(list(tv), "label") == []
+
 
 class TestReviewTags:
     def test_review_reason_accepts_legacy_names(self):
