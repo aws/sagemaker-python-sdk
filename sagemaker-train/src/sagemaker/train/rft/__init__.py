@@ -50,11 +50,22 @@ Custom Integration::
         headers = make_inference_headers(request.metadata)
         client = OpenAI(base_url=endpoint, default_headers=headers)
         result = my_agent.run(request.instance, client)
-        RolloutFeedbackClient(request.metadata).report_complete(reward)
+        RolloutFeedbackClient(request.metadata).report_complete(
+            reward, stop_reason="agent_done", diagnostics={"num_turns": result.num_turns}
+        )
+
+Error reporting: ``sagemaker_rft_handler`` and ``RolloutFeedbackClient.report_error``
+send the error text (e.g. ``str(exception)``) to the RFT Runtime Service as
+``ErrorMessage``. The service models it as sensitive and stores it encrypted
+under the job's KMS key. To keep it on the host, use
+``@sagemaker_rft_handler(send_error_message=False)`` or
+``report_error(..., send_error_message=False)``.
 """
 
+from __future__ import absolute_import
+
 from sagemaker.train.rft.headers import make_inference_headers, get_inference_headers
-from sagemaker.train.rft.feedback import RolloutFeedbackClient
+from sagemaker.train.rft.feedback import RolloutFeedbackClient, RolloutFeedbackHTTPError
 from sagemaker.train.rft.models import RolloutMetadata, RolloutRequest, InferenceParams
 from sagemaker.train.rft.decorators import sagemaker_rft_handler
 from sagemaker.train.rft.proxy import get_inference_proxy
@@ -68,6 +79,7 @@ __all__ = [
     "make_inference_headers",
     "get_inference_headers",
     "RolloutFeedbackClient",
+    "RolloutFeedbackHTTPError",
     "RolloutMetadata",
     "RolloutRequest",
     "InferenceParams",
