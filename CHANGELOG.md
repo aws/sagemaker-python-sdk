@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.257.10 (2026-12-23)
+
+### Bug Fixes
+* Fix remote function bootstrap parsing of pipeline parameter values (#6642)
+* Fix invoke_function parsing of pipeline parameter values (#6669)
+* Honor trailing serialize_output_to_json in invoke_function (#6683)
+
 ## v2.257.9 (2026-12-08)
 
 ### Bug Fixes
