@@ -24,11 +24,21 @@ Source of truth (copied 2026-10-29):
   AmazonBedrockPromptOptimizerContainerLambda  src/.../ape/promptForgeOptimizer.py
   (``_MAX_METRIC_SOURCE_BYTES`` and "Metric code validation failed: ...").
 Keep the sets below byte-identical to that file when it changes.
+
+The SDK adds stricter rules after the service's (see ``_sdk_hardening_errors``).
+The service's rules only inspect names that are called directly, so a dangerous
+builtin that is referenced without being called (``[eval][0]("...")``,
+``{"f": getattr}``) or reached through introspection attributes
+(``().__class__.__base__.__subclasses__()``) passes them. The SDK rejects those
+patterns before deploying a grader, so it can refuse a grader that the service
+itself would accept. A static scan cannot make Python safe to run: the grader
+Lambda still runs with the caller's own role, which is the real boundary.
 """
 
 from __future__ import annotations
 
 import ast
+import builtins
 from typing import List, Set
 
 # --- copied from metric_safety.py ------------------------------------------------ #
@@ -84,6 +94,25 @@ MAX_SOURCE_BYTES = 1 * 1024 * 1024
 
 REQUIRED_FUNCTION = "compute_score"
 
+# --- SDK-only hardening (not in the service's metric_safety.py) -------------------- #
+# Attributes that reach interpreter internals (classes, frames, code objects, module
+# globals) and so let a grader get back to a builtin the scan forbids.
+RESTRICTED_ATTRIBUTES: Set[str] = {
+    "__class__", "__base__", "__bases__", "__mro__", "__subclasses__",
+    "__globals__", "__builtins__", "__code__", "__closure__", "__func__",
+    "__self__", "__dict__", "__getattribute__", "__reduce__", "__reduce_ex__",
+    "__init_subclass__", "__subclasshook__", "__loader__", "__spec__",
+    "f_globals", "f_locals", "f_builtins", "f_back", "f_code",
+    "gi_frame", "gi_code", "cr_frame", "cr_code", "ag_frame", "tb_frame", "tb_next",
+}  # fmt: skip
+
+# Module-level names that expose the builtins or the import machinery.
+RESTRICTED_NAMES: Set[str] = {"__builtins__", "__loader__", "__spec__", "__build_class__"}
+
+# Builtins a grader may not reference by name unless it rebinds the name itself.
+# Dunder module attributes such as ``__name__`` are not builtins a grader calls.
+_PYTHON_BUILTINS: Set[str] = {name for name in dir(builtins) if not name.startswith("__")}
+
 
 class ScanError(Exception):
     """Raised when a grader file would fail APO's strict scan.
@@ -98,7 +127,7 @@ class ScanError(Exception):
 
 
 def scan_errors(source: str) -> List[str]:
-    """Return every error ``scan_metric_source(source, strict=True)`` would report."""
+    """Return every error APO's strict scan would report, then the SDK's stricter ones."""
     errors: List[str] = []
     try:
         tree = ast.parse(source)
@@ -157,6 +186,57 @@ def scan_errors(source: str) -> List[str]:
                     errors.append("Calls builtin not in allowlist: %s()" % name)
                 if name == "open":
                     errors.append("Uses open() for file access")
+    errors.extend(_sdk_hardening_errors(tree))
+    return errors
+
+
+def _bound_names(tree: ast.AST) -> Set[str]:
+    """Every name the grader binds itself: assignments, arguments, defs, imports, handlers."""
+    bound: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name != "*":
+                    bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+    return bound
+
+
+def _sdk_hardening_errors(tree: ast.AST) -> List[str]:
+    """Errors for patterns the service's rules miss: builtins used without a direct call.
+
+    The service's rules check a builtin only where it is called directly
+    (``eval(...)``), so referencing it some other way (``[eval][0](...)``,
+    ``{"f": getattr}``, ``pd.eval`` kept for later) or reaching it through
+    introspection (``x.__class__.__subclasses__()``) passes. A direct call is still
+    reported by the service's rules above, so it is skipped here to avoid a duplicate.
+    """
+    errors: List[str] = []
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    bound = _bound_names(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if node.attr in RESTRICTED_ATTRIBUTES:
+                errors.append("Accesses restricted attribute: %s" % node.attr)
+            elif node.attr in DANGEROUS_BUILTINS and id(node) not in called:
+                errors.append("References potentially dangerous builtin: %s" % node.attr)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            name = node.id
+            if name in RESTRICTED_NAMES:
+                errors.append("References restricted name: %s" % name)
+            elif id(node) in called:
+                continue  # a direct call: the service's rules above already judged it
+            elif name in DANGEROUS_BUILTINS:
+                errors.append("References potentially dangerous builtin: %s" % name)
+            elif name in _PYTHON_BUILTINS and name not in ALLOWED_BUILTINS and name not in bound:
+                errors.append("References builtin not in allowlist: %s" % name)
     return errors
 
 
