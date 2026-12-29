@@ -724,12 +724,12 @@ class AIRecommendationJob(Base):
             model_source: The source of the model to optimize. Specify the Amazon S3 location of the model artifacts.
             output_config: The output configuration for the recommendation job, including the Amazon S3 location for results and an optional model package group where the optimized model is registered.
             ai_workload_config_identifier: The name or Amazon Resource Name (ARN) of the AI workload configuration to use for this recommendation job.
-            performance_target: The performance targets for the recommendation job. Specify constraints on metrics such as time to first token (ttft-ms), throughput, or cost.
-            role_arn: The Amazon Resource Name (ARN) of an IAM role that enables Amazon SageMaker AI to perform tasks on your behalf.
+            performance_target: The performance targets for the recommendation job. Specify a constraint on a metric such as time to first token (ttft-ms), throughput, or cost. Where numeric performance targets are enabled, you can also set a Target on the constraint, such as a p90 ttft-ms of at most 300 milliseconds, and the service lists the recommendations that meet it first.
+            role_arn: The Amazon Resource Name (ARN) of an IAM role that enables Amazon SageMaker AI to perform tasks on your behalf. You must use a role in your account.
             inference_specification: The inference framework configuration. Specify the framework (such as LMI or vLLM) for the recommendation job.
-            optimize_model: Whether to allow model optimization techniques such as quantization, speculative decoding, and kernel tuning. The default is true.
-            compute_spec: The compute resource specification for the recommendation job. You can specify up to 3 instance types to consider, and optionally provide capacity reservation configuration.
-            adapter_source: The LoRA adapter source for the recommendation job. Specify either a list of model package ARNs or Amazon S3 URIs for your LoRA adapters. When this parameter is absent, the recommendation job runs without LoRA adapter support.
+            optimize_model: Whether to allow model optimization techniques such as quantization, speculative decoding, and kernel tuning. The default is true. For a numeric performance target on requests-per-second, model optimization can use your dataset to train a speculative-decoding draft model. Before you set OptimizeModel to true with such a target, create the AIWorkloadConfig with a DatasetConfig. Otherwise, the service rejects the request or the job fails. To run without a dataset, set OptimizeModel to false.
+            compute_spec: The compute resource specification for the recommendation job. You can specify up to 3 instance types to consider, and optionally provide capacity reservation configuration. Use ResourceLimits to cap the accelerator devices that a recommended deployment can use on each instance type. To run the job on a SageMaker HyperPod cluster, use ClusterConfig.
+            adapter_source: The LoRA adapter source for the recommendation job. Specify either a list of model package ARNs or Amazon S3 URIs for your LoRA adapters. When this parameter is absent, the recommendation job runs without LoRA adapter support. With LoRA adapters, a Target on ttft-ms, throughput, or cost isn't applied, and a Target on any other metric is rejected.
             tags: The metadata that you apply to Amazon Web Services resources to help you categorize and organize them.
             session: Boto3 session.
             region: Region name.
@@ -4488,14 +4488,14 @@ class Candidate(Base):
     Class representing resource Candidate
 
     Attributes:
-        candidate_id:
-        leaderboard_arn:
-        display_name:
-        labels:
-        candidate_config:
-        evaluation_results:
-        creation_time:
-        last_modified_time:
+        candidate_id: The ID of the candidate.
+        leaderboard_arn: The Amazon Resource Name (ARN) of the leaderboard that the candidate belongs to.
+        display_name: The display name of the candidate.
+        labels: The labels of the candidate.
+        candidate_config: The configuration that identifies the candidate.
+        evaluation_results: All of the evaluation metrics that were added to the candidate, grouped by evaluation criterion.
+        creation_time: When the candidate was added to the leaderboard.
+        last_modified_time: When the candidate was last modified.
 
     """
 
@@ -4541,12 +4541,12 @@ class Candidate(Base):
         Create a Candidate resource
 
         Parameters:
-            leaderboard_arn:
-            candidate_config:
-            evaluation_results:
-            display_name:
-            labels:
-            client_token:
+            leaderboard_arn: The Amazon Resource Name (ARN) of the leaderboard to add the candidate to.
+            candidate_config: The configuration that identifies the candidate. Candidates with the same configuration have the same CandidateId.
+            evaluation_results: The evaluation metrics to add to the candidate, grouped by evaluation criterion.
+            display_name: A display name for the candidate. SageMaker uses this value only when it creates the candidate. If the candidate already exists, SageMaker keeps its existing display name. The display name can't contain control characters or format characters.
+            labels: Key-value pairs that describe the candidate. Labels aren't part of the candidate's identity. If the candidate already exists, these labels replace its existing labels. To remove all labels, specify an empty map. If you don't specify labels, the existing labels are kept. Label keys and values can contain only Unicode letters, numbers, spaces, and the following characters: _ . : / = + - @.
+            client_token: A unique, case-sensitive identifier for the request. If you don't specify a client token, the Amazon Web Services SDKs and the Amazon Web Services CLI generate one for you.
             session: Boto3 session.
             region: Region name.
 
@@ -4618,8 +4618,8 @@ class Candidate(Base):
         Get a Candidate resource
 
         Parameters:
-            leaderboard_arn:
-            candidate_id:
+            leaderboard_arn: The Amazon Resource Name (ARN) of the leaderboard that the candidate belongs to.
+            candidate_id: The ID of the candidate.
             session: Boto3 session.
             region: Region name.
 
@@ -4748,11 +4748,11 @@ class Candidate(Base):
         Get all Candidate resources
 
         Parameters:
-            leaderboard_arn:
-            filters:
-            sort_by:
-            sort_metric:
-            sort_order:
+            leaderboard_arn: The Amazon Resource Name (ARN) of the leaderboard.
+            filters: Filters that return only the candidates that match all of the filter values that you specify.
+            sort_by: The field to sort the candidates by. If you specify METRIC, you must also specify SortMetric. If you don't specify SortBy, the candidates are sorted by CandidateId.
+            sort_metric: The metric to sort the candidates by. Required when SortBy is METRIC. The response includes only the candidates whose most recent evaluation run reports this metric.
+            sort_order: The sort order. The default is DESCENDING.
             session: Boto3 session.
             region: Region name.
 
@@ -5587,11 +5587,13 @@ class ClusterExtension(Base):
     Attributes:
         extension_details: The details of the extension.
         node_summary: A summary of how many nodes in your cluster the extension targets, and how many of them run the extension's current version and configuration.
+        health: The problems that affect the extension on the cluster's nodes, grouped by cause, with the number of nodes that each problem affects. Use it to find out why ActiveCount is lower than TotalCount, or why the status is Degraded, CreateFailed, or UpdateFailed. SageMaker HyperPod omits Health when no node has a problem. Nodes where SageMaker HyperPod hasn't finished installing or updating the extension aren't counted in any issue, unless an earlier attempt failed on them.
 
     """
 
     extension_details: Optional[ExtensionDetails] = Unassigned()
     node_summary: Optional[ExtensionNodeSummary] = Unassigned()
+    health: Optional[ExtensionHealth] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -10839,7 +10841,8 @@ class Endpoint(EndpointMixin, Base):
         explainer_config: The configuration parameters for an explainer.
         shadow_production_variants: An array of ProductionVariantSummary objects, one for each model that you want to host at this endpoint in shadow mode with production traffic replicated from the model specified on ProductionVariants.
         metrics_config: The configuration parameters for utilization metrics.
-        tracing_config: The trace capture configuration.
+        tracing_config: The tracing configuration of the endpoint, if its endpoint configuration sets one.
+        cross_region_traffic_config: The cross-Region traffic cap, if the endpoint configuration sets one.
 
     """
 
@@ -10859,6 +10862,7 @@ class Endpoint(EndpointMixin, Base):
     shadow_production_variants: Optional[List[ProductionVariantSummary]] = Unassigned()
     metrics_config: Optional[MetricsConfig] = Unassigned()
     tracing_config: Optional[TracingConfig] = Unassigned()
+    cross_region_traffic_config: Optional[CrossRegionTrafficConfig] = Unassigned()
     serializer: Optional[BaseSerializer] = None
     deserializer: Optional[BaseDeserializer] = None
 
@@ -11676,7 +11680,8 @@ class EndpointConfig(Base):
         vpc_config:
         enable_network_isolation: Indicates whether all model containers deployed to the endpoint are isolated. If they are, no inbound or outbound network calls can be made to or from the model containers.
         metrics_config: The configuration parameters for utilization metrics.
-        tracing_config: The trace capture configuration.
+        tracing_config: The tracing configuration, if the endpoint configuration sets one.
+        cross_region_traffic_config: The cross-Region traffic cap, if the endpoint configuration sets one.
 
     """
 
@@ -11694,6 +11699,7 @@ class EndpointConfig(Base):
     enable_network_isolation: Optional[bool] = Unassigned()
     metrics_config: Optional[MetricsConfig] = Unassigned()
     tracing_config: Optional[TracingConfig] = Unassigned()
+    cross_region_traffic_config: Optional[CrossRegionTrafficConfig] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -11764,6 +11770,7 @@ class EndpointConfig(Base):
         enable_network_isolation: Optional[bool] = Unassigned(),
         metrics_config: Optional[MetricsConfig] = Unassigned(),
         tracing_config: Optional[TracingConfig] = Unassigned(),
+        cross_region_traffic_config: Optional[CrossRegionTrafficConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["EndpointConfig"]:
@@ -11783,7 +11790,8 @@ class EndpointConfig(Base):
             vpc_config:
             enable_network_isolation: Sets whether all model containers deployed to the endpoint are isolated. If they are, no inbound or outbound network calls can be made to or from the model containers.
             metrics_config: The configuration parameters for utilization metrics.
-            tracing_config: The trace capture configuration.
+            tracing_config: The configuration for tracing the inference requests that the endpoint receives.
+            cross_region_traffic_config: The cross-Region traffic cap for the endpoint. The cap limits the requests per second that the endpoint accepts from inference routers in other Amazon Web Services Regions. If you don't specify it, these requests aren't limited. You can't specify it with serverless variants or with AsyncInferenceConfig. For information about the cross-Region traffic cap, see Limit requests from other Regions.
             session: Boto3 session.
             region: Region name.
 
@@ -11825,6 +11833,7 @@ class EndpointConfig(Base):
             "EnableNetworkIsolation": enable_network_isolation,
             "MetricsConfig": metrics_config,
             "TracingConfig": tracing_config,
+            "CrossRegionTrafficConfig": cross_region_traffic_config,
         }
 
         operation_input_args = Base.populate_chained_attributes(
@@ -13956,6 +13965,424 @@ class FlowDefinition(Base):
             resource_cls=FlowDefinition,
             list_method_kwargs=operation_input_args,
         )
+
+
+class GlobalInferenceGateway(Base):
+    """
+    Class representing resource GlobalInferenceGateway
+
+    Attributes:
+        arn: The Amazon Resource Name (ARN) of the global inference gateway.
+        id: The ID of the global inference gateway.
+        name: The name of the global inference gateway.
+        execution_role_arn: The Amazon Resource Name (ARN) of the IAM role that the global inference gateway assumes to access your SageMaker HyperPod clusters. You can't change the role after you create the global inference gateway.
+        status: The status of the global inference gateway.
+        endpoint_url: The URL that you use to invoke the global inference gateway. This value is set after the global inference gateway becomes ACTIVE.
+        vpc_endpoint_service_name: The name of the VPC endpoint service to create an interface VPC endpoint (AWS PrivateLink) from, so that you can call EndpointUrl without going over the internet. This value is set after the global inference gateway becomes ACTIVE.
+        routing: The routing configuration of the global inference gateway.
+        creation_time: The time when the global inference gateway was created.
+        failure_reason: The reason that the global inference gateway failed. SageMaker returns this value only when the status is FAILED.
+
+    """
+
+    arn: Optional[StrPipeVar] = Unassigned()
+    id: Optional[StrPipeVar] = Unassigned()
+    name: Optional[StrPipeVar] = Unassigned()
+    execution_role_arn: Optional[StrPipeVar] = Unassigned()
+    status: Optional[StrPipeVar] = Unassigned()
+    endpoint_url: Optional[StrPipeVar] = Unassigned()
+    vpc_endpoint_service_name: Optional[StrPipeVar] = Unassigned()
+    routing: Optional[GlobalInferenceGatewayRouting] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "global_inference_gateway_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object global_inference_gateway")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def create(
+        cls,
+        name: StrPipeVar,
+        execution_role_arn: StrPipeVar,
+        gateways: List[GlobalInferenceGatewayMember],
+        routing: Optional[GlobalInferenceGatewayRouting] = Unassigned(),
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["GlobalInferenceGateway"]:
+        """
+        Create a GlobalInferenceGateway resource
+
+        Parameters:
+            name: The name of the global inference gateway. The name must be unique in your account in the current Region, and is case-sensitive. The name can't be exactly 12 lowercase letters or digits, because the global inference gateway ID uses that format.
+            execution_role_arn: The Amazon Resource Name (ARN) of the IAM role that the global inference gateway assumes to access your SageMaker HyperPod clusters. The role must be in your account and partition, and you must have iam:PassRole permission for it. You can't change the role after you create the global inference gateway.
+            gateways: The 1 to 10 in-cluster inference gateways to add to the global inference gateway. A global inference gateway must always have at least one in-cluster inference gateway, so RemoveInferenceGateway can't remove the last one.
+            routing: The routing configuration of the global inference gateway. If you omit it, the global inference gateway uses default routing weights.
+            client_token: A unique, case-sensitive identifier that you provide to ensure the idempotency of the request. An idempotent operation completes no more than one time. If you don't specify a client token, the Amazon Web Services SDKs and the Amazon Web Services CLI generate one for you.
+            tags: Custom tags for managing the global inference gateway as an Amazon Web Services resource. You can add tags to your global inference gateway in the same way you add them in other Amazon Web Services services that support tagging. For more information about tagging Amazon Web Services resources, see Tagging your Amazon Web Services resources in the Tagging Amazon Web Services Resources User Guide. The global inference gateway doesn't return tags in its responses. To read the tags, use ListTags.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The GlobalInferenceGateway resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceInUse: Resource being accessed is in use.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating global_inference_gateway resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "Name": name,
+            "Routing": routing,
+            "ExecutionRoleArn": execution_role_arn,
+            "Gateways": gateways,
+            "ClientToken": client_token,
+            "Tags": tags,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="GlobalInferenceGateway", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.create_global_inference_gateway(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(identifier=response["Identifier"], session=session, region=region)
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        identifier: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["GlobalInferenceGateway"]:
+        """
+        Get a GlobalInferenceGateway resource
+
+        Parameters:
+            identifier: The name, Amazon Resource Name (ARN), or ID of the global inference gateway.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The GlobalInferenceGateway resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "Identifier": identifier,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.describe_global_inference_gateway(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "DescribeGlobalInferenceGatewayResponse")
+        global_inference_gateway = cls(**transformed_response)
+        global_inference_gateway._set_client_context(session=session, region=region)
+        return global_inference_gateway
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+        identifier: StrPipeVar,
+    ) -> Optional["GlobalInferenceGateway"]:
+        """
+        Refresh a GlobalInferenceGateway resource
+
+        Returns:
+            The GlobalInferenceGateway resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "Identifier": identifier,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.describe_global_inference_gateway(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "DescribeGlobalInferenceGatewayResponse", self)
+        return self
+
+    @Base.add_validate_call
+    def update(
+        self,
+        identifier: StrPipeVar,
+        routing: GlobalInferenceGatewayRouting,
+    ) -> Optional["GlobalInferenceGateway"]:
+        """
+        Update a GlobalInferenceGateway resource
+
+        Parameters:
+            identifier: The name, Amazon Resource Name (ARN), or ID of the global inference gateway to update.
+
+        Returns:
+            The GlobalInferenceGateway resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        logger.info("Updating global_inference_gateway resource.")
+        client = self._get_client()
+
+        operation_input_args = {
+            "Identifier": identifier,
+            "Routing": routing,
+        }
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.update_global_inference_gateway(**operation_input_args)
+        logger.debug(f"Response: {response}")
+        self.refresh()
+
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+        identifier: StrPipeVar,
+    ) -> None:
+        """
+        Delete a GlobalInferenceGateway resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "Identifier": identifier,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_global_inference_gateway(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @Base.add_validate_call
+    def wait_for_status(
+        self,
+        target_status: Literal["CREATING", "ACTIVE", "UPDATING", "DELETING", "FAILED"],
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a GlobalInferenceGateway resource to reach certain status.
+
+        Parameters:
+            target_status: The status to wait for.
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            FailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task(
+            f"Waiting for GlobalInferenceGateway to reach [bold]{target_status} status..."
+        )
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            ),
+            transient=True,
+        ):
+            while True:
+                self.refresh()
+                current_status = self.status
+                status.update(f"Current status: [bold]{current_status}")
+
+                if target_status == current_status:
+                    logger.info(f"Final Resource Status: [bold]{current_status}")
+                    return
+
+                if "failed" in current_status.lower():
+                    raise FailedStatusError(
+                        resource_type="GlobalInferenceGateway",
+                        status=current_status,
+                        reason=self.failure_reason,
+                    )
+
+                if timeout is not None and time.time() - start_time >= timeout:
+                    raise TimeoutExceededError(
+                        resource_type="GlobalInferenceGateway", status=current_status
+                    )
+                time.sleep(poll)
+
+    @Base.add_validate_call
+    def wait_for_delete(
+        self,
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a GlobalInferenceGateway resource to be deleted.
+
+        Parameters:
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            DeleteFailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task("Waiting for GlobalInferenceGateway to be deleted...")
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            )
+        ):
+            while True:
+                try:
+                    self.refresh()
+                    current_status = self.status
+                    status.update(f"Current status: [bold]{current_status}")
+
+                    if timeout is not None and time.time() - start_time >= timeout:
+                        raise TimeoutExceededError(
+                            resource_type="GlobalInferenceGateway", status=current_status
+                        )
+                except botocore.exceptions.ClientError as e:
+                    error_code = e.response["Error"]["Code"]
+
+                    if "ResourceNotFound" in error_code or "ValidationException" in error_code:
+                        logger.info("Resource was not found. It may have been deleted.")
+                        return
+                    raise e
+                time.sleep(poll)
 
 
 class Hub(Base):
@@ -18425,6 +18852,100 @@ class InferenceExperiment(Base):
         )
 
 
+class InferenceGateway(Base):
+    """
+    Class representing resource InferenceGateway
+
+    Attributes:
+        name: The name of the InferenceGatewayConfig resource that defines the in-cluster inference gateway.
+        namespace: The Kubernetes namespace of the in-cluster inference gateway.
+        cluster_arn: The Amazon Resource Name (ARN) of the SageMaker HyperPod cluster that runs the in-cluster inference gateway.
+        status: The status of the in-cluster inference gateway in the global inference gateway. This status describes the membership in the global inference gateway, not the health of the in-cluster inference gateway.
+        failure_reason: The reason that adding or removing the in-cluster inference gateway failed. This value is set only when the status is FAILED.
+
+    """
+
+    name: StrPipeVar
+    namespace: StrPipeVar
+    cluster_arn: StrPipeVar
+    status: Optional[StrPipeVar] = Unassigned()
+    failure_reason: Optional[StrPipeVar] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "inference_gateway_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object inference_gateway")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        identifier: StrPipeVar,
+        filters: Optional[List[GlobalInferenceGatewayMemberFilter]] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["InferenceGateway"]:
+        """
+        Get all InferenceGateway resources
+
+        Parameters:
+            identifier: The name, Amazon Resource Name (ARN), or ID of the global inference gateway.
+            filters: The filters to apply to the results. You can filter by Status and ClusterArn. Multiple filters are combined with a logical AND.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed InferenceGateway resources.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "Identifier": identifier,
+            "Filters": filters,
+        }
+
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_inference_gateways",
+            summaries_key="InferenceGatewaySummaries",
+            summary_name="GlobalInferenceGatewayMemberSummary",
+            resource_cls=InferenceGateway,
+            list_method_kwargs=operation_input_args,
+        )
+
+
 class InferenceRecommendationsJob(Base):
     """
     Class representing resource InferenceRecommendationsJob
@@ -18973,6 +19494,439 @@ class InferenceRecommendationsJob(Base):
             summary_name="InferenceRecommendationsJobStep",
             resource_cls=InferenceRecommendationsJobStep,
             list_method_kwargs=operation_input_args,
+        )
+
+
+class InferenceRouter(Base):
+    """
+    Class representing resource InferenceRouter
+
+    Attributes:
+        inference_router_name: The name of the inference router.
+        inference_router_arn: The Amazon Resource Name (ARN) of the inference router.
+        routing_targets: The routing targets of the inference router. Each destination includes its RoutingStatus. You can send these routing targets back in an UpdateInferenceRouter request without changes.
+        status: The status of the inference router.
+        creation_time: The date and time that the inference router was created.
+        last_modified_time: The date and time that the inference router was last updated.
+        status_reason: If the status is Failed, the reason that the inference router failed.
+
+    """
+
+    inference_router_name: StrPipeVar
+    inference_router_arn: Optional[StrPipeVar] = Unassigned()
+    routing_targets: Optional[List[RoutingTarget]] = Unassigned()
+    status: Optional[StrPipeVar] = Unassigned()
+    status_reason: Optional[StrPipeVar] = Unassigned()
+    creation_time: Optional[datetime.datetime] = Unassigned()
+    last_modified_time: Optional[datetime.datetime] = Unassigned()
+
+    def get_name(self) -> str:
+        attributes = vars(self)
+        resource_name = "inference_router_name"
+        resource_name_split = resource_name.split("_")
+        attribute_name_candidates = []
+
+        l = len(resource_name_split)
+        for i in range(0, l):
+            attribute_name_candidates.append("_".join(resource_name_split[i:l]))
+
+        for attribute, value in attributes.items():
+            if attribute == "name" or attribute in attribute_name_candidates:
+                return value
+        logger.error("Name attribute not found for object inference_router")
+        return None
+
+    @classmethod
+    @Base.add_validate_call
+    def create(
+        cls,
+        inference_router_name: StrPipeVar,
+        routing_targets: List[RoutingTarget],
+        client_token: Optional[StrPipeVar] = Unassigned(),
+        tags: Optional[List[shapes.Tag]] = Unassigned(),
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["InferenceRouter"]:
+        """
+        Create a InferenceRouter resource
+
+        Parameters:
+            inference_router_name: The name of the inference router. The name must be unique within your account in the current Amazon Web Services Region. The name is case sensitive.
+            routing_targets: The routing targets of the inference router. Each routing target is a model that callers name when they invoke the router, and the destinations that serve it.
+            client_token: A unique, case-sensitive identifier that you provide to ensure the idempotency of the request. If you reuse a client token, use the same request parameters. Otherwise, the request fails.
+            tags: A list of key-value pairs to apply to the inference router. For information about tagging, see Tagging Amazon Web Services resources in the Amazon Web Services General Reference.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The InferenceRouter resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceAlreadyExists: The resource that you are trying to create already exists. Use a different resource name, or delete the existing resource before retrying.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ConfigSchemaValidationError: Raised when a configuration file does not adhere to the schema
+            LocalConfigNotFoundError: Raised when a configuration file is not found in local file system
+            S3ConfigNotFoundError: Raised when a configuration file is not found in S3
+        """
+
+        logger.info("Creating inference_router resource.")
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        operation_input_args = {
+            "InferenceRouterName": inference_router_name,
+            "RoutingTargets": routing_targets,
+            "ClientToken": client_token,
+            "Tags": tags,
+        }
+
+        operation_input_args = Base.populate_chained_attributes(
+            resource_name="InferenceRouter", operation_input_args=operation_input_args
+        )
+
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.create_inference_router(**operation_input_args)
+        logger.debug(f"Response: {response}")
+
+        return cls.get(inference_router_name=inference_router_name, session=session, region=region)
+
+    @classmethod
+    @Base.add_validate_call
+    def get(
+        cls,
+        inference_router_name: StrPipeVar,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> Optional["InferenceRouter"]:
+        """
+        Get a InferenceRouter resource
+
+        Parameters:
+            inference_router_name: The name of the inference router to describe.
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            The InferenceRouter resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "InferenceRouterName": inference_router_name,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+        response = client.describe_inference_router(**operation_input_args)
+
+        logger.debug(response)
+
+        # deserialize the response
+        transformed_response = transform(response, "DescribeInferenceRouterOutput")
+        inference_router = cls(**transformed_response)
+        inference_router._set_client_context(session=session, region=region)
+        return inference_router
+
+    @Base.add_validate_call
+    def refresh(
+        self,
+    ) -> Optional["InferenceRouter"]:
+        """
+        Refresh a InferenceRouter resource
+
+        Returns:
+            The InferenceRouter resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        operation_input_args = {
+            "InferenceRouterName": self.inference_router_name,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client = self._get_client()
+        response = client.describe_inference_router(**operation_input_args)
+
+        # deserialize response and update self
+        transform(response, "DescribeInferenceRouterOutput", self)
+        return self
+
+    @Base.add_validate_call
+    def update(
+        self,
+        routing_targets: List[RoutingTarget],
+    ) -> Optional["InferenceRouter"]:
+        """
+        Update a InferenceRouter resource
+
+        Returns:
+            The InferenceRouter resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceLimitExceeded: You have exceeded an SageMaker resource limit. For example, you might have too many training jobs created.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        logger.info("Updating inference_router resource.")
+        client = self._get_client()
+
+        operation_input_args = {
+            "InferenceRouterName": self.inference_router_name,
+            "RoutingTargets": routing_targets,
+        }
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.update_inference_router(**operation_input_args)
+        logger.debug(f"Response: {response}")
+        self.refresh()
+
+        return self
+
+    @Base.add_validate_call
+    def delete(
+        self,
+    ) -> None:
+        """
+        Delete a InferenceRouter resource
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        client = self._get_client()
+
+        operation_input_args = {
+            "InferenceRouterName": self.inference_router_name,
+        }
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        client.delete_inference_router(**operation_input_args)
+
+        logger.info(f"Deleting {self.__class__.__name__} - {self.get_name()}")
+
+    @Base.add_validate_call
+    def wait_for_status(
+        self,
+        target_status: Literal["InService", "Creating", "Updating", "Failed", "Deleting"],
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a InferenceRouter resource to reach certain status.
+
+        Parameters:
+            target_status: The status to wait for.
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            FailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task(f"Waiting for InferenceRouter to reach [bold]{target_status} status...")
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            ),
+            transient=True,
+        ):
+            while True:
+                self.refresh()
+                current_status = self.status
+                status.update(f"Current status: [bold]{current_status}")
+
+                if target_status == current_status:
+                    logger.info(f"Final Resource Status: [bold]{current_status}")
+                    return
+
+                if "failed" in current_status.lower():
+                    raise FailedStatusError(
+                        resource_type="InferenceRouter",
+                        status=current_status,
+                        reason=self.status_reason,
+                    )
+
+                if timeout is not None and time.time() - start_time >= timeout:
+                    raise TimeoutExceededError(
+                        resource_type="InferenceRouter", status=current_status
+                    )
+                time.sleep(poll)
+
+    @Base.add_validate_call
+    def wait_for_delete(
+        self,
+        poll: int = 5,
+        timeout: Optional[int] = None,
+    ) -> None:
+        """
+        Wait for a InferenceRouter resource to be deleted.
+
+        Parameters:
+            poll: The number of seconds to wait between each poll.
+            timeout: The maximum number of seconds to wait before timing out.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            TimeoutExceededError:  If the resource does not reach a terminal state before the timeout.
+            DeleteFailedStatusError:   If the resource reaches a failed state.
+            WaiterError: Raised when an error occurs while waiting.
+        """
+        start_time = time.time()
+
+        progress = Progress(
+            SpinnerColumn("bouncingBar"),
+            TextColumn("{task.description}"),
+            TimeElapsedColumn(),
+        )
+        progress.add_task("Waiting for InferenceRouter to be deleted...")
+        status = Status("Current status:")
+
+        with Live(
+            Panel(
+                Group(progress, status),
+                title="Wait Log Panel",
+                border_style=Style(color=Color.BLUE.value),
+            )
+        ):
+            while True:
+                try:
+                    self.refresh()
+                    current_status = self.status
+                    status.update(f"Current status: [bold]{current_status}")
+
+                    if timeout is not None and time.time() - start_time >= timeout:
+                        raise TimeoutExceededError(
+                            resource_type="InferenceRouter", status=current_status
+                        )
+                except botocore.exceptions.ClientError as e:
+                    error_code = e.response["Error"]["Code"]
+
+                    if "ResourceNotFound" in error_code or "ValidationException" in error_code:
+                        logger.info("Resource was not found. It may have been deleted.")
+                        return
+                    raise e
+                time.sleep(poll)
+
+    @classmethod
+    @Base.add_validate_call
+    def get_all(
+        cls,
+        session: Optional[Session] = None,
+        region: Optional[StrPipeVar] = None,
+    ) -> ResourceIterator["InferenceRouter"]:
+        """
+        Get all InferenceRouter resources.
+
+        Parameters:
+            session: Boto3 session.
+            region: Region name.
+
+        Returns:
+            Iterator for listed InferenceRouter resources.
+
+        """
+        client = Base.get_sagemaker_client(
+            session=session, region_name=region, service_name="sagemaker"
+        )
+
+        return ResourceIterator(
+            client=client,
+            session=session,
+            region=region,
+            list_method="list_inference_routers",
+            summaries_key="InferenceRouters",
+            summary_name="InferenceRouterSummary",
+            resource_cls=InferenceRouter,
         )
 
 
@@ -19951,13 +20905,13 @@ class Leaderboard(Base):
     Class representing resource Leaderboard
 
     Attributes:
-        arn:
-        name:
-        type:
-        description:
-        required_metrics:
-        tags:
-        creation_time:
+        arn: The Amazon Resource Name (ARN) of the leaderboard.
+        name: The name of the leaderboard.
+        type: The type of the leaderboard.
+        description: The description of the leaderboard.
+        required_metrics: The metrics that you specified for the leaderboard when you created it, grouped by evaluation criterion.
+        tags:  GetLeaderboard doesn't return this field. To get the tags of a leaderboard, use ListTags.
+        creation_time: When the leaderboard was created.
 
     """
 
@@ -20002,12 +20956,12 @@ class Leaderboard(Base):
         Create a Leaderboard resource
 
         Parameters:
-            name:
-            type:
-            description:
-            required_metrics:
-            client_token:
-            tags:
+            name: The name of the leaderboard. The name must be unique in your account in the current Region.
+            type: The type of the leaderboard. The type determines what kind of candidates the leaderboard ranks.
+            description: A description of the leaderboard.
+            required_metrics: The metrics that you expect each candidate on the leaderboard to report, grouped by evaluation criterion. SageMaker stores this list with the leaderboard and returns it in GetLeaderboard. AddCandidate doesn't check evaluation metrics against this list. You can't change the list after you create the leaderboard.
+            client_token: A unique, case-sensitive identifier for the request. If you don't specify a client token, the Amazon Web Services SDKs and the Amazon Web Services CLI generate one for you.
+            tags: Tags to apply to the leaderboard. You can add tags to your leaderboard in the same way you add them in other Amazon Web Services services that support tagging. For more information about tagging Amazon Web Services resources, see Tagging your Amazon Web Services resources in the Tagging Amazon Web Services Resources User Guide.
             session: Boto3 session.
             region: Region name.
 
@@ -20073,7 +21027,7 @@ class Leaderboard(Base):
         Get a Leaderboard resource
 
         Parameters:
-            arn:
+            arn: The Amazon Resource Name (ARN) of the leaderboard.
             session: Boto3 session.
             region: Region name.
 
@@ -20467,6 +21421,7 @@ class MlflowApp(Base):
         mlflow_version: The MLflow version used.
         role_arn: The Amazon Resource Name (ARN) for an IAM role in your account that the MLflow App uses to access the artifact store in Amazon S3.
         kms_key_id: The ID of the Amazon Web Services KMS key used to encrypt the data at rest associated with the MLflow App. This field is absent if the MLflow App is not encrypted with a customer-managed key.
+        access_control_configuration: Contains the fine-grained access control (FGAC) configuration for the MLflow App, including whether FGAC is enabled and the ARN of the Platform Admin.
         status: The current creation status of the described MLflow App.
         model_registration_mode: Whether automatic registration of new MLflow models to the SageMaker Model Registry is enabled.
         account_default_status: Indicates whether this MLflow app is the default for the entire account.
@@ -20486,6 +21441,7 @@ class MlflowApp(Base):
     mlflow_version: Optional[StrPipeVar] = Unassigned()
     role_arn: Optional[StrPipeVar] = Unassigned()
     kms_key_id: Optional[StrPipeVar] = Unassigned()
+    access_control_configuration: Optional[AccessControlConfiguration] = Unassigned()
     status: Optional[StrPipeVar] = Unassigned()
     model_registration_mode: Optional[StrPipeVar] = Unassigned()
     account_default_status: Optional[StrPipeVar] = Unassigned()
@@ -20538,6 +21494,7 @@ class MlflowApp(Base):
         artifact_store_uri: StrPipeVar,
         role_arn: StrPipeVar,
         kms_key_id: Optional[StrPipeVar] = Unassigned(),
+        access_control_configuration: Optional[AccessControlConfiguration] = Unassigned(),
         model_registration_mode: Optional[StrPipeVar] = Unassigned(),
         weekly_maintenance_window_start: Optional[StrPipeVar] = Unassigned(),
         account_default_status: Optional[StrPipeVar] = Unassigned(),
@@ -20554,6 +21511,7 @@ class MlflowApp(Base):
             artifact_store_uri: The S3 URI for a general purpose bucket to use as the MLflow App artifact store.
             role_arn: The Amazon Resource Name (ARN) for an IAM role in your account that the MLflow App uses to access the artifact store in Amazon S3. The role should have the AmazonS3FullAccess permission.
             kms_key_id: The ID of the Amazon Web Services KMS key used to encrypt the data at rest associated with the MLflow App. If you don't specify a value, the MLflow App is not encrypted with a customer-managed key.
+            access_control_configuration: Specifies the fine-grained access control (FGAC) configuration for the MLflow App, including whether FGAC is enabled and the Platform Admin. To enable FGAC when you create the app, set Status to ENABLED and specify an AdminPrincipalArn. If you don't specify this parameter, the app doesn't use FGAC.
             model_registration_mode: Whether to enable or disable automatic registration of new MLflow models to the SageMaker Model Registry. To enable automatic model registration, set this value to AutoModelRegistrationEnabled. To disable automatic model registration, set this value to AutoModelRegistrationDisabled. If not specified, AutomaticModelRegistration defaults to AutoModelRegistrationDisabled.
             weekly_maintenance_window_start: The day and time of the week in Coordinated Universal Time (UTC) 24-hour standard time that weekly maintenance updates are scheduled. For example: TUE:03:30.
             account_default_status: Indicates whether this MLflow app is the default for the entire account.
@@ -20591,6 +21549,7 @@ class MlflowApp(Base):
             "ArtifactStoreUri": artifact_store_uri,
             "RoleArn": role_arn,
             "KmsKeyId": kms_key_id,
+            "AccessControlConfiguration": access_control_configuration,
             "ModelRegistrationMode": model_registration_mode,
             "WeeklyMaintenanceWindowStart": weekly_maintenance_window_start,
             "AccountDefaultStatus": account_default_status,
@@ -20712,6 +21671,7 @@ class MlflowApp(Base):
         weekly_maintenance_window_start: Optional[StrPipeVar] = Unassigned(),
         default_domain_id_list: Optional[List[StrPipeVar]] = Unassigned(),
         account_default_status: Optional[StrPipeVar] = Unassigned(),
+        access_control_configuration: Optional[AccessControlConfiguration] = Unassigned(),
     ) -> Optional["MlflowApp"]:
         """
         Update a MlflowApp resource
@@ -20744,6 +21704,7 @@ class MlflowApp(Base):
             "WeeklyMaintenanceWindowStart": weekly_maintenance_window_start,
             "DefaultDomainIdList": default_domain_id_list,
             "AccountDefaultStatus": account_default_status,
+            "AccessControlConfiguration": access_control_configuration,
         }
         logger.debug(f"Input request: {operation_input_args}")
         # serialize the input request
@@ -23647,17 +24608,17 @@ class ModelMonitorConfig(Base):
     Class representing resource ModelMonitorConfig
 
     Attributes:
-        model_monitor_config_arn:
-        model_monitor_config_name:
-        monitoring_source:
-        evaluation_config:
-        schedule_config:
-        status:
-        role_arn:
-        created_at:
-        updated_at:
-        status_reason: Why the configuration is in the Failed or DeleteFailed status.
-        version: The version of the configuration, incremented on each update, so evaluation results can be attributed to the version that produced them.
+        model_monitor_config_arn: The Amazon Resource Name (ARN) of the model monitor configuration.
+        model_monitor_config_name: The name of the model monitor configuration.
+        monitoring_source: The source that the model monitor configuration monitors.
+        schedule_config: The schedule on which the model monitor configuration runs.
+        status: The status of the model monitor configuration.
+        role_arn: The Amazon Resource Name (ARN) of the IAM role that the model monitor configuration uses.
+        created_at: The date and time that the model monitor configuration was created.
+        updated_at: The date and time that the model monitor configuration was last updated.
+        evaluation_config: The evaluation monitoring settings. This field is present for an evaluation monitor.
+        status_reason: Details about the failure, if the status of the model monitor configuration is Failed or DeleteFailed.
+        version: The version of the model monitor configuration. The version increments each time you update the configuration, so you can trace results to the configuration that produced them.
 
     """
 
@@ -23709,9 +24670,9 @@ class ModelMonitorConfig(Base):
         cls,
         model_monitor_config_name: StrPipeVar,
         monitoring_source: MonitoringSource,
-        evaluation_config: EvaluationConfig,
         schedule_config: ModelMonitorScheduleConfig,
         role_arn: StrPipeVar,
+        evaluation_config: Optional[EvaluationConfig] = Unassigned(),
         tags: Optional[List[shapes.Tag]] = Unassigned(),
         client_token: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
@@ -23721,13 +24682,13 @@ class ModelMonitorConfig(Base):
         Create a ModelMonitorConfig resource
 
         Parameters:
-            model_monitor_config_name:
-            monitoring_source:
-            evaluation_config:
-            schedule_config:
-            role_arn:
-            tags:
-            client_token:
+            model_monitor_config_name: The name of the model monitor configuration.
+            monitoring_source: The source that the model monitor configuration monitors.
+            schedule_config: The schedule on which the model monitor configuration runs.
+            role_arn: The Amazon Resource Name (ARN) of the IAM role that the model monitor configuration uses.
+            evaluation_config: The evaluation monitoring settings. Specify EvaluationConfig.
+            tags: A list of key-value pairs to apply to the model monitor configuration. For information about tagging, see Tagging Amazon Web Services resources in the Amazon Web Services General Reference.
+            client_token: A unique, case-sensitive identifier that you provide to ensure that the operation completes no more than one time. If you retry a request with the same client token, you get the result of the original request and no error.
             session: Boto3 session.
             region: Region name.
 
@@ -23799,7 +24760,7 @@ class ModelMonitorConfig(Base):
         Get a ModelMonitorConfig resource
 
         Parameters:
-            model_monitor_config_name_or_arn:
+            model_monitor_config_name_or_arn: The name or Amazon Resource Name (ARN) of the model monitor configuration. Specify one of the following:   The name of the model monitor configuration.   The Amazon Resource Name (ARN) of the model monitor configuration.
             session: Boto3 session.
             region: Region name.
 
@@ -23890,8 +24851,8 @@ class ModelMonitorConfig(Base):
         Update a ModelMonitorConfig resource
 
         Parameters:
-            enabled: Pauses or resumes the configuration. true resumes it: the status becomes Active and the schedule fires on its cadence. false pauses it: the status becomes Inactive and the schedule is kept but does not fire. Omit to leave enablement unchanged. Only a configuration in the Active or Inactive status can be toggled; otherwise the call fails with ConflictException.
-            client_token:
+            enabled: Specifies whether the model monitor configuration is enabled. Use this parameter to pause or resume the configuration.    true - Resume the configuration. The status becomes Active, and the configuration runs on its schedule.    false - Pause the configuration. The status becomes Inactive. The configuration keeps its schedule but doesn't run.   If you omit this parameter, the configuration stays enabled or disabled as it is. You can enable or disable a configuration only when its status is Active or Inactive. Otherwise, you get a ConflictException.
+            client_token: A unique, case-sensitive identifier that you provide to ensure that the operation completes no more than one time. If you retry a request with the same client token, you get the result of the original request and no error.
 
         Returns:
             The ModelMonitorConfig resource.
@@ -24115,8 +25076,8 @@ class ModelMonitorConfig(Base):
         Get all ModelMonitorConfig resources
 
         Parameters:
-            target_type:
-            target_name:
+            target_type: The type of the target whose model monitor configurations you want to list.
+            target_name: The name of the target whose model monitor configurations you want to list: the endpoint name or the Amazon Bedrock model ID, depending on TargetType.
             session: Boto3 session.
             region: Region name.
 
@@ -24167,10 +25128,10 @@ class ModelMonitorConfig(Base):
         region: Optional[str] = None,
     ) -> Optional[GetModelMonitorExecutionResponse]:
         """
-        Describe one evaluation run of a model monitor configuration, identified by the configuration name or ARN and the run's scheduled time.
+        Returns information about one execution of a model monitor configuration.
 
         Parameters:
-            scheduled_at:
+            scheduled_at: The date and time that the execution was scheduled to run.
             session: Boto3 session.
             region: Region name.
 
@@ -24217,12 +25178,12 @@ class ModelMonitorConfig(Base):
         region: Optional[str] = None,
     ) -> ResourceIterator[ModelMonitorExecutionSummary]:
         """
-        List the evaluation runs of a model monitor configuration, newest first.
+        Lists the executions of a model monitor configuration, newest first.
 
         Parameters:
-            status_equals:
-            scheduled_after:
-            scheduled_before:
+            status_equals: A filter that returns only executions with the specified status.
+            scheduled_after: A filter that returns only executions that were scheduled to run after the specified time.
+            scheduled_before: A filter that returns only executions that were scheduled to run before the specified time.
             session: Boto3 session.
             region: Region name.
 
@@ -29433,7 +30394,7 @@ class Pipeline(Base):
             created_before: A filter that returns the pipelines that were created before a specified time.
             sort_by: The field by which to sort results. The default is CreatedTime.
             sort_order: The sort order for results.
-            managed_by: Filters the pipelines by who manages them. Specify AWS to return pipelines that Amazon Web Services manages, or CUSTOMER to return pipelines that you created. If you don't specify a value, the response includes both.
+            managed_by: Filters the pipelines by who manages them. Specify AWS to return pipelines that Amazon Web Services manages, or CUSTOMER to return pipelines that you created. If you don't specify a value, the response includes only pipelines that you created.
             session: Boto3 session.
             region: Region name.
 
@@ -31092,6 +32053,8 @@ class Project(Base):
         created_by:
         last_modified_time: The timestamp when project was last modified.
         last_modified_by:
+        project_type: The type of the project. If this value is not returned, the project is a CLASSIC project.
+        project_config_details: The configuration of a STANDARD project. Returned only for STANDARD projects.
 
     """
 
@@ -31109,6 +32072,8 @@ class Project(Base):
     creation_time: Optional[datetime.datetime] = Unassigned()
     last_modified_time: Optional[datetime.datetime] = Unassigned()
     last_modified_by: Optional[UserContext] = Unassigned()
+    project_type: Optional[StrPipeVar] = Unassigned()
+    project_config_details: Optional[ProjectConfigDetails] = Unassigned()
 
     def get_name(self) -> str:
         attributes = vars(self)
@@ -31137,6 +32102,7 @@ class Project(Base):
         ] = Unassigned(),
         tags: Optional[List[shapes.Tag]] = Unassigned(),
         template_providers: Optional[List[CreateTemplateProvider]] = Unassigned(),
+        project_config: Optional[ProjectConfig] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> Optional["Project"]:
@@ -31149,6 +32115,7 @@ class Project(Base):
             service_catalog_provisioning_details: The product ID and provisioning artifact ID to provision a service catalog. The provisioning artifact ID will default to the latest provisioning artifact ID of the product, if you don't provide the provisioning artifact ID. For more information, see What is Amazon Web Services Service Catalog.
             tags: An array of key-value pairs that you want to use to organize and track your Amazon Web Services resource costs. For more information, see Tagging Amazon Web Services resources in the Amazon Web Services General Reference Guide.
             template_providers:  An array of template provider configurations for creating infrastructure resources for the project.
+            project_config: The configuration for a STANDARD project. Specify this to create a STANDARD project. You can't specify ProjectConfig together with ServiceCatalogProvisioningDetails or TemplateProviders.
             session: Boto3 session.
             region: Region name.
 
@@ -31182,6 +32149,7 @@ class Project(Base):
             "ServiceCatalogProvisioningDetails": service_catalog_provisioning_details,
             "Tags": tags,
             "TemplateProviders": template_providers,
+            "ProjectConfig": project_config,
         }
 
         operation_input_args = Base.populate_chained_attributes(
@@ -31451,6 +32419,7 @@ class Project(Base):
         name_contains: Optional[StrPipeVar] = Unassigned(),
         sort_by: Optional[StrPipeVar] = Unassigned(),
         sort_order: Optional[StrPipeVar] = Unassigned(),
+        project_type: Optional[StrPipeVar] = Unassigned(),
         session: Optional[Session] = None,
         region: Optional[StrPipeVar] = None,
     ) -> ResourceIterator["Project"]:
@@ -31463,6 +32432,7 @@ class Project(Base):
             name_contains: A filter that returns the projects whose name contains a specified string.
             sort_by: The field by which to sort results. The default is CreationTime.
             sort_order: The sort order for results. The default is Ascending.
+            project_type: A filter that returns only projects of the specified type. A CLASSIC filter also returns projects that have no project type.
             session: Boto3 session.
             region: Region name.
 
@@ -31491,6 +32461,7 @@ class Project(Base):
             "NameContains": name_contains,
             "SortBy": sort_by,
             "SortOrder": sort_order,
+            "ProjectType": project_type,
         }
 
         # serialize the input request
@@ -32932,7 +33903,7 @@ class TrainingJob(Base):
         mlflow_details:  The MLflow details of this job.
         progress_info:  The Serverless training job progress information.
         output_model_package_arn:  The Amazon Resource Name (ARN) of the output model package containing model weights or checkpoints.
-        detailed_observability_config: The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
+        detailed_observability_config: The detailed metrics configuration of the training job.
 
     """
 
@@ -33102,7 +34073,7 @@ class TrainingJob(Base):
             serverless_job_config:  The configuration for serverless training jobs.
             mlflow_config:  The MLflow configuration using SageMaker managed MLflow.
             model_package_config:  The configuration for the model package.
-            detailed_observability_config: The configuration for detailed metrics that SageMaker collects from the instances of a training job and publishes to Amazon CloudWatch. A metric group that you don't specify is disabled.
+            detailed_observability_config: The configuration for detailed metrics that SageMaker collects from the instances of the training job and publishes to Amazon CloudWatch as OpenTelemetry metrics. SageMaker collects only the metric groups that you specify.
             session: Boto3 session.
             region: Region name.
 
@@ -33675,7 +34646,8 @@ class TrainingPlan(Base):
         unhealthy_instance_count: The number of instances in the training plan that are currently in an unhealthy state.
         available_spare_instance_count: The number of available spare instances in the training plan.
         total_ultra_server_count: The total number of UltraServers reserved to this training plan.
-        target_resources: The target resources (e.g., SageMaker Training Jobs, SageMaker HyperPod, SageMaker Endpoints, Studio apps) that can use this training plan. Training plans are specific to their target resource.   A training plan designed for SageMaker training jobs can only be used to schedule and run training jobs.   A training plan for HyperPod clusters can be used exclusively to provide compute resources to a cluster's instance group.   A training plan for SageMaker endpoints can be used exclusively to provide compute resources to SageMaker endpoints for model deployment.   A training plan for Studio apps can be used to launch JupyterLab and Code Editor apps on reserved training plan capacity.
+        target_resources: The target resources (e.g., SageMaker Training Jobs, SageMaker HyperPod, SageMaker Endpoints, Studio apps) that can use this training plan. You buy a training plan for one target resource. After you buy it, you can associate the plan with other target resources by using UpdateTrainingPlan.   SageMaker training jobs use the capacity to schedule and run training jobs.   HyperPod clusters use the capacity to provide compute resources to a cluster's instance group.   SageMaker endpoints use the capacity to provide compute resources for model deployment.   Studio apps use the capacity to launch JupyterLab and Code Editor apps.   The first value is the target resource that the plan was bought for. The other values are the other target resources that can use the plan's capacity.
+        resource_associations: The target resources that the training plan is associated with by using  UpdateTrainingPlan , and the status of each association. The target resource that the plan was bought for isn't included. A target resource that can use the plan's capacity without an association appears only in TargetResources.
         reserved_capacity_summaries: The list of Reserved Capacity providing the underlying compute resources of the plan.
 
     """
@@ -33697,6 +34669,7 @@ class TrainingPlan(Base):
     available_spare_instance_count: Optional[int] = Unassigned()
     total_ultra_server_count: Optional[int] = Unassigned()
     target_resources: Optional[List[StrPipeVar]] = Unassigned()
+    resource_associations: Optional[List[ResourceAssociation]] = Unassigned()
     reserved_capacity_summaries: Optional[List[ReservedCapacitySummary]] = Unassigned()
 
     def get_name(self) -> str:
@@ -33872,6 +34845,50 @@ class TrainingPlan(Base):
 
         # deserialize response and update self
         transform(response, "DescribeTrainingPlanResponse", self)
+        return self
+
+    @Base.add_validate_call
+    def update(
+        self,
+        target_resources: List[StrPipeVar],
+    ) -> Optional["TrainingPlan"]:
+        """
+        Update a TrainingPlan resource
+
+        Returns:
+            The TrainingPlan resource.
+
+        Raises:
+            botocore.exceptions.ClientError: This exception is raised for AWS service related errors.
+                The error message and error code can be parsed from the exception as follows:
+                ```
+                try:
+                    # AWS service call here
+                except botocore.exceptions.ClientError as e:
+                    error_message = e.response['Error']['Message']
+                    error_code = e.response['Error']['Code']
+                ```
+            ConflictException: There was a conflict when you attempted to modify a SageMaker entity such as an Experiment or Artifact.
+            ResourceNotFound: Resource being access is not found.
+        """
+
+        logger.info("Updating training_plan resource.")
+        client = self._get_client()
+
+        operation_input_args = {
+            "TrainingPlanArn": self.training_plan_arn,
+            "TargetResources": target_resources,
+        }
+        logger.debug(f"Input request: {operation_input_args}")
+        # serialize the input request
+        operation_input_args = serialize(operation_input_args)
+        logger.debug(f"Serialized input request: {operation_input_args}")
+
+        # create the resource
+        response = client.update_training_plan(**operation_input_args)
+        logger.debug(f"Response: {response}")
+        self.refresh()
+
         return self
 
     @Base.add_validate_call
