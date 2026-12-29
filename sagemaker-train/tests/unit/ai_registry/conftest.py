@@ -72,3 +72,23 @@ def _block_aws_access(monkeypatch):
     # Provide a synthetic default region so tests that inspect the region
     # (without making real calls) see a predictable value.
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
+
+
+@pytest.fixture(autouse=True)
+def _reset_airhub_shared_clients():
+    """Reset the lazily-created clients cached on the ``AIRHub`` class.
+
+    ``AIRHub`` caches its boto3 clients and its SageMaker ``Session`` (the single gate
+    for default-bucket ownership) as class attributes. A test that installs a mock there
+    must not leak it into the next test, and no test may inherit a real ``Session`` that
+    another one created.
+    """
+    from sagemaker.ai_registry.air_hub import AIRHub
+
+    AIRHub._sagemaker_client = None
+    AIRHub._s3_client = None
+    AIRHub._sagemaker_session = None
+    yield
+    AIRHub._sagemaker_client = None
+    AIRHub._s3_client = None
+    AIRHub._sagemaker_session = None

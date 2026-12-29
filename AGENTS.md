@@ -112,6 +112,12 @@ remove the decorator (noting it in the PR description) once it is stable. Detail
 - **Tests:** add or update unit tests under `tests/unit/` for any code change; run the relevant
   subset locally (`pytest tests/unit/<area>`). Integration tests under `tests/integ/` hit AWS and
   are generally run in CI — do not require them to pass locally.
+- **Default S3 bucket (security):** never build the `sagemaker-{region}-{account_id}` name
+  yourself. Get it from `sagemaker_session.default_bucket()`, which refuses a bucket another
+  account pre-created under that predictable name. On every S3 call against a bucket you did
+  not receive from the user, spread `**sagemaker_session.s3_owner_kwargs(bucket)` (or pass it
+  as `ExtraArgs`) instead of writing `ExpectedBucketOwner` by hand.
+  `sagemaker-core/tests/unit/test_default_bucket_guardrails.py` fails CI on either mistake.
 - **Public API changes:** update `migration.md` and any affected docstrings/examples so v3
   guidance stays consistent across the repo.
 - **PRs:** keep them focused; follow `CONTRIBUTING.md` and the PR template.

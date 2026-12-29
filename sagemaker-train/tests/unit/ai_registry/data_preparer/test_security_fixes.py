@@ -29,7 +29,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from sagemaker.ai_registry.data_preparer._s3_session import _s3_owner_kwargs
 from sagemaker.ai_registry.data_preparer._job_resource import Job
 from sagemaker.ai_registry.data_preparer.preparer import DataPreparer, _parse_dataset_arn
 
@@ -39,11 +38,11 @@ from sagemaker.ai_registry.data_preparer.preparer import DataPreparer, _parse_da
 
 
 def _session(is_default: bool, account: str = "111122223333"):
-    """Return a session mock whose default-bucket probe returns *account* when
-    *is_default* is True, else None."""
+    """Return a session mock whose ``s3_owner_kwargs`` asserts *account* when
+    *is_default* is True, else returns ``{}`` (the ``Session`` contract)."""
     s = MagicMock()
     s.boto_region_name = "us-west-2"
-    s._get_account_id_if_default_bucket.return_value = account if is_default else None
+    s.s3_owner_kwargs.return_value = {"ExpectedBucketOwner": account} if is_default else {}
     return s
 
 
@@ -53,25 +52,6 @@ def _s3_streaming_body(content: bytes):
     body.read.return_value = content
     body.iter_chunks.return_value = [content] if content else []
     return body
-
-
-# ---------------------------------------------------------------------------
-# W1 — _s3_owner_kwargs helper (unit tests for the helper itself)
-# ---------------------------------------------------------------------------
-
-
-class TestS3OwnerKwargs:
-    """_s3_owner_kwargs returns the correct dict depending on default-bucket status."""
-
-    def test_returns_expected_owner_for_default_bucket(self):
-        session = _session(is_default=True, account="123456789012")
-        result = _s3_owner_kwargs(session, "sagemaker-us-west-2-123456789012")
-        assert result == {"ExpectedBucketOwner": "123456789012"}
-
-    def test_returns_empty_dict_for_non_default_bucket(self):
-        session = _session(is_default=False)
-        result = _s3_owner_kwargs(session, "some-other-bucket")
-        assert result == {}
 
 
 # ---------------------------------------------------------------------------

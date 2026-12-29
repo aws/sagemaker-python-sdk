@@ -26,20 +26,3 @@ from __future__ import absolute_import
 # one partial line, while keeping the iteration count low: botocore's default
 # of 1 KB would run ~1M iterations per GB, each concatenating and splitting.
 _STREAM_CHUNK_BYTES = 1024 * 1024
-
-
-def _s3_owner_kwargs(session, bucket: str) -> dict:
-    """Return the ``ExpectedBucketOwner`` kwarg for a session's default bucket.
-
-    Yields ``{"ExpectedBucketOwner": account}`` when ``bucket`` is the session's
-    SDK-generated default bucket, else ``{}``.
-
-    Matches the settled pattern in session_helper.py:605-611 and common_utils.py:436,641,798.
-    Only asserts ownership on the predictable default-bucket name to guard against
-    bucket-squatting; cross-account dataset buckets are left unasserted so legitimate
-    cross-account reads are not broken.
-    """
-    expected_owner = session._get_account_id_if_default_bucket(bucket)
-    if expected_owner:
-        return {"ExpectedBucketOwner": expected_owner}
-    return {}
