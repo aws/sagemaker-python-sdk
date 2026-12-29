@@ -646,17 +646,8 @@ class LineageQuery(object):
         converted.edges = [self._get_edge(edge) for edge in response["Edges"]]
         converted.vertices = [self._get_vertex(vertex) for vertex in response["Vertices"]]
 
-        edge_set = set()
-        for edge in converted.edges:
-            if edge in edge_set:
-                converted.edges.remove(edge)
-            edge_set.add(edge)
-
-        vertex_set = set()
-        for vertex in converted.vertices:
-            if vertex in vertex_set:
-                converted.vertices.remove(vertex)
-            vertex_set.add(vertex)
+        converted.edges = list(dict.fromkeys(converted.edges))
+        converted.vertices = list(dict.fromkeys(converted.vertices))
 
         return converted
 
