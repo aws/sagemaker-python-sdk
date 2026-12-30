@@ -131,28 +131,25 @@ class ModelBasedDeployTest(unittest.TestCase):
                 ModelBuilder, "_shadow_ineligibility_reason", return_value=ineligibility
             )
         )
-        with eligibility as eligibility_check, patch.object(
-            self.builder, "_fetch_model_package", return_value=model_package
-        ), patch.object(self.builder, "_fetch_peft", return_value=peft), patch.object(
-            self.builder, "_is_nova_model", return_value=nova
-        ), patch.object(
-            self.builder, "_deploy_nova_model"
-        ) as nova_deploy, patch(
-            "sagemaker.serve.utils.model_package_utils.is_restricted_model_package",
-            return_value=restricted,
-        ), patch.object(
-            Model, "create", side_effect=lambda **create: Mock(model_name=create["model_name"])
-        ) as model_create, patch.object(
-            EndpointConfig, "create"
-        ) as config_create, patch.object(
-            EndpointConfig, "get", return_value=current_config
-        ), patch.object(
-            Endpoint, "get", **get
-        ), patch.object(
-            Endpoint, "create", return_value=endpoint
-        ) as endpoint_create, patch.object(
-            InferenceComponent, "create"
-        ) as ic_create:
+        with (
+            eligibility as eligibility_check,
+            patch.object(self.builder, "_fetch_model_package", return_value=model_package),
+            patch.object(self.builder, "_fetch_peft", return_value=peft),
+            patch.object(self.builder, "_is_nova_model", return_value=nova),
+            patch.object(self.builder, "_deploy_nova_model") as nova_deploy,
+            patch(
+                "sagemaker.serve.utils.model_package_utils.is_restricted_model_package",
+                return_value=restricted,
+            ),
+            patch.object(
+                Model, "create", side_effect=lambda **create: Mock(model_name=create["model_name"])
+            ) as model_create,
+            patch.object(EndpointConfig, "create") as config_create,
+            patch.object(EndpointConfig, "get", return_value=current_config),
+            patch.object(Endpoint, "get", **get),
+            patch.object(Endpoint, "create", return_value=endpoint) as endpoint_create,
+            patch.object(InferenceComponent, "create") as ic_create,
+        ):
             # Recorded before the call so that tests of a refused deployment can inspect them.
             self.calls = dict(
                 model_create=model_create,
@@ -261,6 +258,38 @@ class ModelBasedDeployTest(unittest.TestCase):
         endpoint_create.assert_not_called()
         ic_create.assert_not_called()
         self.assertIs(result, endpoint)
+
+    def test_model_based_variant_gets_the_capacity_reservation(self):
+        plan = "arn:aws:sagemaker:us-west-2:123456789012:training-plan/inference-plan"
+        _, _, config_create, _, _, _ = self._deploy(
+            endpoint_type=EndpointType.MODEL_BASED,
+            capacity_reservation_config={"MlReservationArn": plan},
+        )
+        (variant,) = config_create.call_args[1]["production_variants"]
+        self.assertEqual(variant.capacity_reservation_config.ml_reservation_arn, plan)
+        self.assertEqual(
+            variant.capacity_reservation_config.capacity_reservation_preference,
+            "capacity-reservations-only",
+        )
+
+    def test_shadow_variant_gets_the_capacity_reservation(self):
+        primary = ProductionVariant(
+            variant_name="AllTraffic",
+            model_name="qwen3-v1",
+            instance_type="ml.g5.2xlarge",
+            initial_instance_count=1,
+        )
+        reservation = "arn:aws:sagemaker:us-west-2:123456789012:ml-reservation/odcr-1"
+        _, _, config_create, _, _, _ = self._deploy(
+            existing=True,
+            current_config=self._current_config([primary]),
+            shadow=True,
+            capacity_reservation_config={"MlReservationArn": reservation},
+        )
+        config = config_create.call_args[1]
+        self.assertEqual(config["production_variants"], [primary])
+        (shadow,) = config["shadow_production_variants"]
+        self.assertEqual(shadow.capacity_reservation_config.ml_reservation_arn, reservation)
 
     def test_shadow_uses_a_given_tracing_config(self):
         primary = ProductionVariant(variant_name="AllTraffic", model_name="qwen3-v1")
@@ -640,12 +669,12 @@ class ModelBasedDeployTest(unittest.TestCase):
         self.builder._cached_compute_requirements = InferenceComponentComputeResourceRequirements(
             min_memory_required_in_mb=1024, number_of_cpu_cores_required=1
         )
-        with patch.object(InferenceComponent, "get_all", return_value=[]), patch.object(
-            InferenceComponent, "get"
-        ), patch("sagemaker.core.resources.Action.create"), patch(
-            "sagemaker.core.resources.Artifact.get_all", return_value=[]
-        ), patch(
-            "sagemaker.core.resources.Association.add"
+        with (
+            patch.object(InferenceComponent, "get_all", return_value=[]),
+            patch.object(InferenceComponent, "get"),
+            patch("sagemaker.core.resources.Action.create"),
+            patch("sagemaker.core.resources.Artifact.get_all", return_value=[]),
+            patch("sagemaker.core.resources.Association.add"),
         ):
             _, model_create, _, _, ic_create, _ = self._deploy(peft=None)
         model_create.assert_not_called()
@@ -711,12 +740,13 @@ class MergedWeightsTest(unittest.TestCase):
         built = Mock()
         built.model_name = "qwen3-support"
         hub_document = {"HostingArtifactUri": "s3://jumpstart/qwen3-4b/"}
-        with patch.object(builder, "_get_serve_setting"), patch.object(
-            builder, "_fetch_and_cache_recipe_config"
-        ), patch.object(
-            builder, "_fetch_hub_document_for_custom_model", return_value=hub_document
-        ), patch.object(
-            Model, "create", return_value=built
+        with (
+            patch.object(builder, "_get_serve_setting"),
+            patch.object(builder, "_fetch_and_cache_recipe_config"),
+            patch.object(
+                builder, "_fetch_hub_document_for_custom_model", return_value=hub_document
+            ),
+            patch.object(Model, "create", return_value=built),
         ):
             builder.build()
         return builder
@@ -912,9 +942,12 @@ class ShadowIneligibilityReasonTest(unittest.TestCase):
         )
 
     def test_uses_a_default_session(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
-            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-            return_value=self.session,
+        with (
+            patch("sagemaker.serve.model_builder.Session") as default_session,
+            patch(
+                "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+                return_value=self.session,
+            ),
         ):
             client = default_session.return_value.sagemaker_client
             client.describe_endpoint.return_value = {"EndpointStatus": "Creating"}
@@ -988,9 +1021,12 @@ class ListShadowEligibilityTest(unittest.TestCase):
             self._list([None], sagemaker_session=self.session)
 
     def test_one_default_session_is_used_throughout(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
-            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-            return_value=self.session,
+        with (
+            patch("sagemaker.serve.model_builder.Session") as default_session,
+            patch(
+                "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+                return_value=self.session,
+            ),
         ):
             default_session.return_value.sagemaker_client = self.client
             listed, check = self._list([None, None, None])
@@ -1231,9 +1267,12 @@ class RemoveShadowTest(ShadowEndpointTestCase):
                 )
 
     def test_uses_a_default_session(self):
-        with patch("sagemaker.serve.model_builder.Session") as default_session, patch(
-            "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
-            return_value=self.session,
+        with (
+            patch("sagemaker.serve.model_builder.Session") as default_session,
+            patch(
+                "sagemaker.core.telemetry.telemetry_logging._get_default_sagemaker_session",
+                return_value=self.session,
+            ),
         ):
             client = default_session.return_value.sagemaker_client
             client.describe_endpoint.return_value = self._described()
@@ -1339,10 +1378,10 @@ class NovaTracingTest(unittest.TestCase):
         model_package.inference_specification.containers[0].base_model.hub_content_name = "nova"
         model_package.inference_specification.containers[0].base_model.recipe_name = None
         tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=100)
-        with patch.object(
-            builder, "_fetch_model_package", return_value=model_package
-        ), patch.object(EndpointConfig, "create") as config_create, patch.object(
-            Endpoint, "create", return_value=Mock()
+        with (
+            patch.object(builder, "_fetch_model_package", return_value=model_package),
+            patch.object(EndpointConfig, "create") as config_create,
+            patch.object(Endpoint, "create", return_value=Mock()),
         ):
             builder._deploy_nova_model(endpoint_name="nova-ep", wait=False, tracing_config=tracing)
         self.assertIs(config_create.call_args[1]["tracing_config"], tracing)
@@ -1379,9 +1418,12 @@ class JumpStartTracingTest(unittest.TestCase):
         builder.inference_component_name = None
         if tracing is None:
             tracing = TracingConfig(enable_tracing=True, initial_sampling_percentage=100)
-        with patch("sagemaker.serve.model_builder.Endpoint.get"), patch(
-            "sagemaker.serve.model_builder.session_helper.production_variant",
-            return_value={"VariantName": "AllTraffic"},
+        with (
+            patch("sagemaker.serve.model_builder.Endpoint.get"),
+            patch(
+                "sagemaker.serve.model_builder.session_helper.production_variant",
+                return_value={"VariantName": "AllTraffic"},
+            ),
         ):
             builder.deploy(
                 endpoint_name="llama-ep",
