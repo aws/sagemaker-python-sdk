@@ -1,5 +1,6 @@
 """Additional unit tests for async_inference_response.py to increase coverage."""
 
+import io
 import unittest
 from unittest.mock import Mock, patch
 from botocore.exceptions import ClientError
@@ -80,9 +81,8 @@ class TestAsyncInferenceResponseGetResult(unittest.TestCase):
         error_response = {"Error": {"Code": "NoSuchKey"}}
         mock_predictor.s3_client.get_object.side_effect = [
             ClientError(error_response, "GetObject"),
-            {"Body": Mock()},
+            {"Body": io.BytesIO(b"error message")},
         ]
-        mock_predictor.predictor._handle_response.return_value = "error message"
 
         mock_parse.side_effect = [("bucket", "key"), ("failure-bucket", "failure-key")]
 

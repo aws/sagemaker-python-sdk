@@ -29,6 +29,7 @@ from __future__ import absolute_import
 
 import datetime
 import os
+import time
 
 import boto3
 import botocore.exceptions
@@ -96,6 +97,48 @@ def _evaluation_results(accuracy: float):
     ]
 
 
+# list_candidates trails Candidate.create by a few seconds (about 4s for the first candidate and
+# 7s for three, measured), so listing straight after a create can return nothing.
+LIST_CONSISTENCY_TIMEOUT_SECONDS = 60
+LIST_CONSISTENCY_POLL_SECONDS = 2
+
+
+def _list_candidates(leaderboard, **kwargs):
+    return list(Candidate.get_all(leaderboard_arn=leaderboard.arn, region=REGION, **kwargs))
+
+
+def _wait_for_candidates(leaderboard, count, **kwargs):
+    """List the candidates, retrying until ``count`` are visible or the timeout expires.
+
+    The list also lags behind a delete: it can still return a deleted candidate, and reading
+    that entry then raises ResourceNotFound. That is treated as "not settled yet" and retried.
+    """
+    deadline = time.monotonic() + LIST_CONSISTENCY_TIMEOUT_SECONDS
+    while True:
+        try:
+            listed = _list_candidates(leaderboard, **kwargs)
+        except botocore.exceptions.ClientError as error:
+            if error.response["Error"]["Code"] != "ResourceNotFound":
+                raise
+            listed = None
+        if listed is not None and len(listed) == count:
+            return listed
+        if time.monotonic() >= deadline:
+            seen = "a stale entry" if listed is None else f"{len(listed)}"
+            raise AssertionError(
+                f"expected {count} candidates on {leaderboard.name} within "
+                f"{LIST_CONSISTENCY_TIMEOUT_SECONDS}s, last listing returned {seen}"
+            )
+        time.sleep(LIST_CONSISTENCY_POLL_SECONDS)
+
+
+def _create_candidate(created_candidates, **kwargs):
+    """Create a candidate and record it, so cleanup does not depend on listing."""
+    candidate = Candidate.create(region=REGION, **kwargs)
+    created_candidates.append(candidate)
+    return candidate
+
+
 def _delete_quietly(resource):
     """Delete a resource, ignoring a missing one so cleanup never masks a test failure."""
     try:
@@ -106,8 +149,14 @@ def _delete_quietly(resource):
 
 
 @pytest.fixture
-def leaderboard():
-    """A fresh leaderboard, deleted with any remaining candidates after the test."""
+def created_candidates():
+    """Candidates a test created, so the leaderboard can be cleaned up without listing."""
+    return []
+
+
+@pytest.fixture
+def leaderboard(created_candidates):
+    """A fresh leaderboard, deleted with the candidates the test created."""
     created = Leaderboard.create(
         name=unique_name_from_base("sdk-integ-lb"),
         type="CUSTOMER_MODEL",
@@ -119,7 +168,9 @@ def leaderboard():
     )
     yield created
     try:
-        for candidate in Candidate.get_all(leaderboard_arn=created.arn, region=REGION):
+        # Delete by the recorded ids: listing can lag behind create and would miss them,
+        # which leaves the leaderboard undeletable ("Leaderboard has candidates").
+        for candidate in created_candidates:
             _delete_quietly(candidate)
     finally:
         _delete_quietly(created)
@@ -138,17 +189,17 @@ def test_leaderboard_create_get_refresh(leaderboard):
     assert leaderboard.refresh() is leaderboard
 
 
-def test_candidate_lifecycle(leaderboard):
+def test_candidate_lifecycle(leaderboard, created_candidates):
     """Candidates are created, read, listed in metric order, refreshed and deleted."""
     accuracies = {"cand-low": 0.71, "cand-mid": 0.82, "cand-high": 0.93}
     created = {
-        name: Candidate.create(
+        name: _create_candidate(
+            created_candidates,
             leaderboard_arn=leaderboard.arn,
             candidate_config=_candidate_config(f"sdk-integ-model-{name}"),
             evaluation_results=_evaluation_results(accuracy),
             display_name=name,
             labels={"suite": "sdk-integ"},
-            region=REGION,
         )
         for name, accuracy in accuracies.items()
     }
@@ -164,28 +215,23 @@ def test_candidate_lifecycle(leaderboard):
     assert fetched.candidate_id == high.candidate_id
     assert fetched.candidate_config.customer_model_config.model_ref == "sdk-integ-model-cand-high"
 
-    listed = list(
-        Candidate.get_all(
-            leaderboard_arn=leaderboard.arn,
-            sort_by="METRIC",
-            sort_metric=LeaderboardSortMetric(criterion_name="quality", metric_name="accuracy"),
-            sort_order="DESCENDING",
-            region=REGION,
-        )
+    listed = _wait_for_candidates(
+        leaderboard,
+        3,
+        sort_by="METRIC",
+        sort_metric=LeaderboardSortMetric(criterion_name="quality", metric_name="accuracy"),
+        sort_order="DESCENDING",
     )
     assert [c.display_name for c in listed] == ["cand-high", "cand-mid", "cand-low"]
     assert all(c.leaderboard_arn == leaderboard.arn for c in listed)
     assert listed[0].refresh().last_modified_time is not None
 
     created["cand-low"].delete()
-    remaining = [
-        c.candidate_id for c in Candidate.get_all(leaderboard_arn=leaderboard.arn, region=REGION)
-    ]
+    remaining = [c.candidate_id for c in _wait_for_candidates(leaderboard, 2)]
     assert created["cand-low"].candidate_id not in remaining
-    assert len(remaining) == 2
 
 
-def test_candidate_create_is_idempotent_with_a_client_token(leaderboard):
+def test_candidate_create_is_idempotent_with_a_client_token(leaderboard, created_candidates):
     """A repeated create() with the same client token returns the same candidate."""
     token = unique_name_from_base("tok", max_length=64)
     kwargs = dict(
@@ -193,11 +239,10 @@ def test_candidate_create_is_idempotent_with_a_client_token(leaderboard):
         candidate_config=_candidate_config("sdk-integ-model-idempotent"),
         evaluation_results=_evaluation_results(0.8),
         client_token=token,
-        region=REGION,
     )
 
-    first = Candidate.create(**kwargs)
-    second = Candidate.create(**kwargs)
+    first = _create_candidate(created_candidates, **kwargs)
+    second = _create_candidate(created_candidates, **kwargs)
 
     assert first.candidate_id == second.candidate_id
 

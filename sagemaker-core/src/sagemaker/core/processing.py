@@ -28,8 +28,8 @@ from typing import Dict, List, Optional, Union
 import time
 from copy import copy
 from textwrap import dedent
-from six.moves.urllib.parse import urlparse
-from six.moves.urllib.request import url2pathname
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 from sagemaker.core.network import NetworkConfig
 from sagemaker.core import s3
 from sagemaker.core.apiutils._base_types import ApiObject

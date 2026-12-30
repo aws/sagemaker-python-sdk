@@ -92,9 +92,7 @@ def test_prep_is_idempotent_on_a_second_run(s3):
 
 
 def test_prep_preflights_the_endpoint_the_deploy_steps_made(s3):
-    state = job_runner.group_prep(
-        _ctx(_config(model=HUB)), {"target_endpoint_name": "po-r1"}
-    )
+    state = job_runner.group_prep(_ctx(_config(model=HUB)), {"target_endpoint_name": "po-r1"})
     assert state["target_identifier"].endswith(":endpoint/po-r1")
 
 

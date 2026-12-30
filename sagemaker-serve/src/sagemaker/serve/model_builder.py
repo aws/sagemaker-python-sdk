@@ -3420,9 +3420,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
         self.role_arn = execution_role
 
         if self.mode == Mode.LOCAL_CONTAINER:
-            from sagemaker.core.local.local_session import LocalSession
-
-            local_session = LocalSession()
+            local_session = self._get_local_session()
 
             primary_container = self._prepare_container_def()
             local_session.sagemaker_client.create_model(
@@ -3844,10 +3842,13 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
             os.makedirs(self.model_path, exist_ok=True)
             self.sagemaker_session.settings._local_download_dir = self.model_path
 
-        client = self.sagemaker_session.sagemaker_client
-        client._user_agent_creator.to_string = self._user_agent_decorator(
-            self.sagemaker_session.sagemaker_client._user_agent_creator.to_string
+        # LocalSagemakerClient (used by LocalSession) is not a botocore client and
+        # has no _user_agent_creator, so only decorate clients that provide one.
+        user_agent_creator = getattr(
+            self.sagemaker_session.sagemaker_client, "_user_agent_creator", None
         )
+        if user_agent_creator is not None:
+            user_agent_creator.to_string = self._user_agent_decorator(user_agent_creator.to_string)
 
         self._is_custom_image_uri = self.image_uri is not None
 
@@ -3960,6 +3961,20 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         self._tags.extend(jumpstart_tags)
 
+    def _get_local_session(self):
+        """Return the LocalSession to use for local container operations.
+
+        Reuses ``self.sagemaker_session`` when it is already a ``LocalSession``, so the
+        caller's boto session, region, clients and default bucket are kept. Otherwise
+        builds a ``LocalSession`` on the configured boto session, leaving
+        ``self.sagemaker_session`` unchanged.
+        """
+        from sagemaker.core.local.local_session import LocalSession
+
+        if isinstance(self.sagemaker_session, LocalSession):
+            return self.sagemaker_session
+        return LocalSession(boto_session=getattr(self.sagemaker_session, "boto_session", None))
+
     def _deploy_local_endpoint(self, **kwargs):
         """Deploy the built model to a local endpoint."""
 
@@ -3972,9 +3987,7 @@ class ModelBuilder(_InferenceRecommenderMixin, _ModelBuilderServers, _ModelBuild
 
         endpoint_name = endpoint_name or self.endpoint_name
 
-        from sagemaker.core.local.local_session import LocalSession
-
-        local_session = LocalSession()
+        local_session = self._get_local_session()
         endpoint_exists = False
 
         try:

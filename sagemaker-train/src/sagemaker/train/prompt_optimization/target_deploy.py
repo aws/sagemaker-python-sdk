@@ -146,8 +146,7 @@ def is_model_package_arn(model) -> bool:
 
 
 def needs_deploy(ctx) -> bool:
-    """True when the run must deploy its own target: a hub model or a model package,
-    and no endpoint."""
+    """True when the run must deploy its own target: a hub model or a model package, and no endpoint."""
     model = getattr(ctx, "model", None)
     return bool(parse_hub_model_arn(model) or is_model_package_arn(model)) and not getattr(
         ctx, "endpoint_name", None
@@ -160,9 +159,10 @@ def is_package_deploy(ctx) -> bool:
 
 
 def deploy_name(run_id) -> str:
-    """Endpoint / endpoint-config / Model name for a run: ``po-<run id>``, where a run
-    id that already starts with ``po-`` is not prefixed twice (SageMaker caps names
-    at 63)."""
+    """Endpoint / endpoint-config / Model name for a run: ``po-<run id>``.
+
+    A run id that already starts with ``po-`` is not prefixed twice (SageMaker caps names at 63).
+    """
     rid = str(run_id or "run").lower()
     return (rid if rid.startswith(DEPLOY_PREFIX) else DEPLOY_PREFIX + rid)[:63]
 
@@ -365,8 +365,10 @@ def _describe_model(name: str, region: str, client=None, endpoint_url=None):
 
 
 def _resolve_container(builder, resolve_name, region, sagemaker_client, endpoint_url=None):
-    """Build a throwaway Model with ``builder``, return ``(describe_model, container)``,
-    and delete that Model again (it is only the resolution artifact)."""
+    """Build a throwaway Model with ``builder`` and return ``(describe_model, container)``.
+
+    The Model is deleted again (it is only the resolution artifact).
+    """
     builder.build(model_name=resolve_name)
     desc, client = _describe_model(resolve_name, region, sagemaker_client, endpoint_url)
     try:
@@ -540,7 +542,7 @@ def prepare_deploy(
 
 
 def accelerator_count(instance_type: str) -> Optional[int]:
-    """GPUs of a common GPU instance type, else None (not sent)."""
+    """The GPU count of a common GPU instance type, else None (not sent)."""
     itype = str(instance_type or "").replace("ml.", "", 1)
     if itype in _EIGHT_GPU:
         return 8
@@ -584,9 +586,11 @@ def _hub_document(sm, base_model: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def recipe_hosting_instance_types(doc: Dict[str, Any], recipe_name: Optional[str]) -> List[str]:
-    """Instance types the base model publishes for ``recipe_name`` (its recipe's
-    ``HostingConfigs``, else the top-level ones), ``Default`` profile first. This is
-    what ``ModelBuilder`` reads for a fine-tuned package."""
+    """Instance types the base model publishes for ``recipe_name``, ``Default`` profile first.
+
+    They come from its recipe's ``HostingConfigs``, else the top-level ones. This is what
+    ``ModelBuilder`` reads for a fine-tuned package.
+    """
     configs = []
     for recipe in doc.get("RecipeCollection") or []:
         if recipe.get("Name") == recipe_name:
@@ -649,9 +653,11 @@ def package_deploy_spec(
     container: Dict[str, Any],
     enable_network_isolation: bool = False,
 ) -> Dict[str, Any]:
-    """The deploy spec of a model package: a ``Model`` with the package's resolved
-    ``container`` (image, model data, environment), an endpoint config with no model
-    (inference components), one component of one copy."""
+    """The deploy spec of a model package.
+
+    A ``Model`` with the package's resolved ``container`` (image, model data, environment), an
+    endpoint config with no model (inference components), and one component of one copy.
+    """
     name = deploy_name(ctx.run_id)
     return {
         "kind": PACKAGE_KIND,
@@ -673,15 +679,19 @@ def package_deploy_spec(
 
 
 def _is_lora_adapter(container: Dict[str, Any]) -> bool:
-    """A LoRA package whose artifacts are an adapter (not merged weights), the case
-    ``ModelBuilder`` serves as a base component + an adapter component."""
+    """A LoRA package whose artifacts are an adapter (not merged weights).
+
+    This is the case ``ModelBuilder`` serves as a base component + an adapter component.
+    """
     recipe = str((container.get("BaseModel") or {}).get("RecipeName") or "")
     return "lora" in recipe.lower() and container.get("IsCheckpoint") is not False
 
 
 def describe_deployable_package(sm, package_arn: str) -> Dict[str, Any]:
-    """``DescribeModelPackage``, rejecting at submit a package the run cannot deploy
-    (instead of failing inside the pipeline)."""
+    """``DescribeModelPackage``, rejecting at submit a package the run cannot deploy.
+
+    This fails at submit instead of inside the pipeline.
+    """
     try:
         desc = sm.describe_model_package(ModelPackageName=package_arn)
     except Exception as exc:  # noqa: BLE001
@@ -735,8 +745,11 @@ def _positive_int(value) -> Optional[int]:
 
 
 def required_accelerators(container: Dict[str, Any], builder=None) -> Optional[int]:
-    """GPUs the resolved model needs: its tensor-parallel degree, or ModelBuilder's
-    compute requirements, whichever is larger; None when neither says."""
+    """The GPU count the resolved model needs.
+
+    It is its tensor-parallel degree, or ModelBuilder's compute requirements, whichever is larger;
+    None when neither says.
+    """
     env = (container or {}).get("Environment") or {}
     needs = [n for n in (_positive_int(env.get(key)) for key in _TP_ENV_KEYS) if n]
     requirements = getattr(builder, "_cached_compute_requirements", None)
@@ -749,8 +762,10 @@ def required_accelerators(container: Dict[str, Any], builder=None) -> Optional[i
 
 
 def check_accelerators(model: str, instance_type: str, need: Optional[int]) -> None:
-    """Reject at submit an instance type with fewer GPUs than the model is sharded
-    over: the inference component would only fail when its container starts."""
+    """Reject at submit an instance type with fewer GPUs than the model is sharded over.
+
+    Otherwise the inference component would only fail when its container starts.
+    """
     if not need:
         return
     gpus = accelerator_count(instance_type)
@@ -771,8 +786,11 @@ def check_accelerators(model: str, instance_type: str, need: Optional[int]) -> N
 
 
 def _package_model_builder(ctx, instance_type: str, role: str):
-    """``ModelBuilder(model=ModelPackage)``: resolves a (fine-tuned) package's serving
-    image, model data and environment from its base model's recipe hosting config."""
+    """``ModelBuilder(model=ModelPackage)``, for a (fine-tuned) package.
+
+    It resolves the package's serving image, model data and environment from its base model's recipe
+    hosting config.
+    """
     try:
         from sagemaker.core.resources import ModelPackage
         from sagemaker.serve import ModelBuilder
@@ -797,8 +815,9 @@ def _package_model_builder(ctx, instance_type: str, role: str):
 
 
 def prepare_package_deploy(ctx, sagemaker_client=None, model_builder=None) -> Dict[str, Any]:
-    """Submit side for ``from_model_package``: pick the instance type and the role, and
-    resolve the package's container.
+    """Submit side for ``from_model_package``: pick the instance type and the role.
+
+    Also resolve the package's container.
 
     ``CreateModel(PrimaryContainer={"ModelPackageName": arn})`` only works for an
     Approved package that has an ``Image``; a fine-tuned package has no image (and is
@@ -881,8 +900,10 @@ def spec_model_names(spec: Optional[Dict[str, Any]]) -> List[str]:
 
 
 def owned_tags(ctx) -> List[Dict[str, str]]:
-    """Tags on every resource this module creates: the cleanup ownership marker, then
-    the project and caller tags."""
+    """Tags on every resource this module creates.
+
+    They are the cleanup ownership marker, then the project and caller tags.
+    """
     tags = [{"Key": OWNED_TAG, "Value": "true"}]
     if ctx.run_id:
         tags.append({"Key": RUN_ID_TAG, "Value": str(ctx.run_id)})
@@ -971,8 +992,11 @@ def _spec(ctx):
 
 
 def deploy_model_step_args(ctx, pipeline_session):
-    """``[(spec model name, ModelStep args), ...]``: the primary, then one per backup
-    instance type whose container differs (captured ``create_model`` requests)."""
+    """``[(spec model name, ModelStep args), ...]``.
+
+    The primary, then one per backup instance type whose container differs (captured
+    ``create_model`` requests).
+    """
     spec = _spec(ctx)
     tags = pipeline_owned_tags(ctx)
     models = [(spec["name"], spec["primary_container"])] + [
@@ -1122,6 +1146,7 @@ COMPONENT_DELETE_POLL_S = 10
 
 
 def component_arn(ctx, name: str) -> str:
+    """The inference-component ARN for ``name`` in the run's region and account."""
     return "arn:aws:sagemaker:%s:%s:inference-component/%s" % (
         ctx.region or "us-west-2",
         ctx.account or "000000000000",
@@ -1156,8 +1181,9 @@ def deploy_component(
     timeout_s: int = COMPONENT_TIMEOUT_S,
     extra_tags: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, str]:
-    """``Prepare`` for ``from_model_package``: create the run's ONE inference component
-    on its endpoint (copy count 1, the run's model) and wait for InService.
+    """``Prepare`` for ``from_model_package``: create the run's ONE inference component on its endpoint.
+
+    It uses copy count 1 and the run's model, then waits for InService.
 
     Idempotent: a component already there is reused, one left ``Failed`` is replaced.
     Tagged owned + run id, so ``Release`` / ``release()`` delete it first. Returns
@@ -1216,8 +1242,10 @@ def deploy_component(
 
 
 def _delete_components(sm, endpoint_name, run_id, sleep=None) -> None:
-    """Delete this run's inference components on ``endpoint_name`` (owned + run id),
-    and wait for them to go: an endpoint with components cannot be deleted."""
+    """Delete this run's inference components on ``endpoint_name`` (owned + run id).
+
+    Then wait for them to go: an endpoint with components cannot be deleted.
+    """
     import time
 
     sleep = sleep or time.sleep
@@ -1242,9 +1270,11 @@ def _delete_components(sm, endpoint_name, run_id, sleep=None) -> None:
 
 
 def _delete_by_name(sm, name, extra_models=(), run_id=None) -> bool:
-    """Delete endpoint ``name``, its config, and every Model the config names -- but
-    only resources carrying the owner tag and ``run_id``'s ``apo-run-id`` tag (the
-    same rule as :func:`delete_by_names`). Without a ``run_id`` nothing is deleted."""
+    """Delete endpoint ``name``, its config, and every Model the config names.
+
+    Only resources carrying the owner tag and ``run_id``'s ``apo-run-id`` tag are deleted (the same
+    rule as :func:`delete_by_names`). Without a ``run_id`` nothing is deleted.
+    """
     if run_id is None:
         return False
     _delete_components(sm, name, run_id)  # a model package run's component goes first
@@ -1452,10 +1482,12 @@ SERVICE_EXECUTION_TAG = "sagemaker:pipeline-execution-arn"
 
 
 def _run_is_over(sm, name, tags, is_run_active, endpoint=None, now=None) -> Optional[bool]:
-    """True when the run that made an endpoint is over (terminal) AND ended more
-    than ``SWEEP_FAILED_RUN_TTL_S`` ago, False when it is active or ended recently
-    (a retry may still use it, D7), None when that cannot be told (the sweep keeps
-    the endpoint then, Req 4.7)."""
+    """True when the run that made an endpoint is over and ended long enough ago.
+
+    Over means terminal AND ended more than ``SWEEP_FAILED_RUN_TTL_S`` ago. False when it is active
+    or ended recently (a retry may still use it, D7), None when that cannot be told (the sweep keeps
+    the endpoint then, Req 4.7).
+    """
     import datetime
 
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -1494,9 +1526,11 @@ _IN_USE_PAGES = 4  # x 50 newest executions of the pipeline read for in-use targ
 
 
 def endpoint_pipeline(tags: Dict[str, str]) -> Optional[str]:
-    """The pipeline whose run made an endpoint: from its execution ARN tag (the
-    service's ``sagemaker:pipeline-execution-arn`` or our ``apo-execution-arn``),
-    else our ``apo-pipeline`` tag; None when it names none."""
+    """The pipeline whose run made an endpoint.
+
+    Taken from its execution ARN tag (the service's ``sagemaker:pipeline-execution-arn`` or our
+    ``apo-execution-arn``), else our ``apo-pipeline`` tag; None when it names none.
+    """
     execution = tags.get(SERVICE_EXECUTION_TAG) or tags.get(EXECUTION_TAG) or ""
     match = _EXECUTION_PIPELINE.search(execution)
     if match:
@@ -1505,9 +1539,11 @@ def endpoint_pipeline(tags: Dict[str, str]) -> Optional[str]:
 
 
 def _targets_in_use(sm, pipeline_name: str, now=None) -> Optional[set]:
-    """Endpoint names (lower case) that the pipeline's running or recently ended
-    executions name as ``TargetModel`` (a ``from_endpoint`` run, or one a
-    ``retry()`` may still resume); None when that cannot be read."""
+    """Endpoint names (lower case) that the pipeline's executions name as ``TargetModel``.
+
+    That is its running or recently ended executions (a ``from_endpoint`` run, or one a ``retry()``
+    may still resume). None when that cannot be read.
+    """
     import datetime
 
     from .pipeline_graph import TARGET_MODEL_PARAM
@@ -1554,8 +1590,9 @@ def sweep_stale(
     now=None,
     pipeline_name: Optional[str] = None,
 ) -> List[str]:
-    """Delete run-owned deployments that earlier runs of THIS project's pipeline
-    left behind (submit side).
+    """Delete run-owned deployments that earlier runs of THIS project's pipeline left behind.
+
+    Runs on the submit side.
 
     Scope (S4): an endpoint is a candidate only when it carries the ownership tags,
     its ``sagemaker:project-id`` tag equals this run's ``project_id`` (both absent

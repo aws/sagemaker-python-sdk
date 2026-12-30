@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.34.0 (2026-12-23)
+
+### Bug Fixes
+
+- fix: encrypt the staged repack source with the model KMS key (#6649)
+
+### Tests
+
+- fix(ci): fix the tests and codestyle-test failures (#6664)
+
+
+## v1.33.0 (2026-12-16)
+
+### Changes
+
+- Version bump for dependency alignment with the 3.33.0 release (no functional changes).
+
+
 ## v1.32.0 (2026-12-09)
 
 ### Changes

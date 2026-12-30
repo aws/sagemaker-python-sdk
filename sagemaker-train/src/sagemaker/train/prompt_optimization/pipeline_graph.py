@@ -274,8 +274,9 @@ def endpoint_name_expr(run_id: Part, literal_run_id: Optional[str] = None):
 
 
 def endpoint_steps(ctx, pipeline_session, run_id: Part):
-    """``target-model`` (+ ``target-model-<n>`` per distinct backup container),
-    ``target-config`` and ``target-endpoint`` for a JumpStart target.
+    """``target-model``, ``target-config`` and ``target-endpoint`` for a JumpStart target.
+
+    There is also one ``target-model-<n>`` per distinct backup container.
 
     Returns ``(model_steps, config_step, endpoint_step)``. The config names its
     models by ``ModelStep`` property and the endpoint names its config by
@@ -427,9 +428,11 @@ def processing_step(
 
 
 def eval_candidate(ctx, endpoint_step=None) -> Dict[str, Any]:
-    """The eval candidate: the endpoint the run deployed (from its step), the
-    caller's existing endpoint (with its inference component when it has one), or
-    a Bedrock model id (Req 4.9)."""
+    """The eval candidate.
+
+    It is the endpoint the run deployed (from its step), the caller's existing endpoint (with its
+    inference component when it has one), or a Bedrock model id (Req 4.9).
+    """
     if endpoint_step is not None:
         return {
             "inference_provider": "SAGEMAKER",
@@ -462,7 +465,8 @@ def eval_tags(
     """Provenance tags of one eval job (Req 10.2-10.4); run-time values are expressions.
 
     ``prompt`` (``initial`` / ``optimized``) labels the row's base model, so the
-    run's two rows on the leaderboard differ (see :func:`tags.base_model_label`)."""
+    run's two rows on the leaderboard differ (see :func:`tags.base_model_label`).
+    """
     tags: List[Dict[str, Part]] = []
     for key, value in (
         ("sagemaker:project-id", ctx.project_id),
@@ -488,10 +492,11 @@ def eval_prompt_key(step_name: str) -> Optional[str]:
 
 
 def eval_job_base_name(run_id: Optional[str], step_name: str) -> str:
-    """``apo-eval-<run_id>-<initial|optimized>``: the readable name the leaderboard
-    shows for the row. The service appends "-<execution id>-<10 random>" (24 characters,
-    seen live on beta), so the base is cut to 39 to stay inside the 63-character
-    JobName limit."""
+    """``apo-eval-<run_id>-<initial|optimized>``: the readable name the leaderboard shows for the row.
+
+    The service appends "-<execution id>-<10 random>" (24 characters, seen live on beta), so the
+    base is cut to 39 to stay inside the 63-character JobName limit.
+    """
     import re
 
     key = eval_prompt_key(step_name) or step_name
@@ -515,9 +520,11 @@ def eval_step(
     depends_on,
     plane_url: Optional[str] = None,
 ):
-    """``eval-initial`` / ``eval-optimized``: a ``JobStep`` around one GenAIEvaluation
-    ``CreateJob`` (Req 1.6) with the three provenance tags. No container polls it;
-    the service stops it when the execution is stopped (Req 5.1)."""
+    """``eval-initial`` / ``eval-optimized``: a ``JobStep`` around one GenAIEvaluation ``CreateJob``.
+
+    It carries the three provenance tags (Req 1.6). No container polls it; the service stops it when
+    the execution is stopped (Req 5.1).
+    """
     from sagemaker.core.telemetry.telemetry_logging import _suppress_telemetry
     from sagemaker.mlops.workflow.steps import JobStep
 
@@ -603,17 +610,21 @@ def container_optimize_step(env: StepEnv, prep):
 
 
 def optimize_outputs(optimize) -> Tuple[Part, Part]:
-    """``(apo_job_arn, apo_output_s3)`` for later steps, from the ``optimize`` step's
-    ``optimize.json`` (written the same way by the container and the mock step)."""
+    """``(apo_job_arn, apo_output_s3)`` for later steps.
+
+    They come from the ``optimize`` step's ``optimize.json`` (written the same way by the container
+    and the mock step).
+    """
     pf = property_file(OPTIMIZE)
     return state_value(OPTIMIZE, pf, "apo_job_arn"), state_value(OPTIMIZE, pf, "apo_output_s3")
 
 
 def target_cleanup_args(model_steps, config_step, endpoint_step) -> List[Part]:
-    """``--in-endpoint-name`` / ``--in-endpoint-config-name`` / ``--in-model-name``
-    from the deploy steps' properties: what ``Release`` deletes. No other step
-    gets them: a failed step deletes nothing, so ``retry()`` reuses the endpoint
-    (D7)."""
+    """``--in-endpoint-name`` / ``--in-endpoint-config-name`` / ``--in-model-name``.
+
+    They come from the deploy steps' properties: what ``Release`` deletes. No other step gets them:
+    a failed step deletes nothing, so ``retry()`` reuses the endpoint (D7).
+    """
     args: List[Part] = [
         "--in-endpoint-name",
         endpoint_step.properties.EndpointName,
@@ -636,10 +647,11 @@ MAYBE_EMPTY_STATE = {
 
 
 def run_owns_grader_lambda(ctx) -> bool:
-    """True when ``Prepare`` makes a run-owned grader Lambda (and so writes its ARN):
-    a code grader on the per-run path (no per-hash ``function_name``). A caller's
-    Lambda, a judge, the default grader, a per-hash Lambda and an APO input file
-    own none."""
+    """True when ``Prepare`` makes a run-owned grader Lambda (and so writes its ARN).
+
+    That is a code grader on the per-run path (no per-hash ``function_name``). A caller's Lambda, a
+    judge, the default grader, a per-hash Lambda and an APO input file own none.
+    """
     spec = getattr(ctx, "grader_spec", None)
     if getattr(ctx, "apo_input_file", None) or getattr(ctx, "offline", False):
         return False

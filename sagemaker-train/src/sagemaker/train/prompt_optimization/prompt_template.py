@@ -119,7 +119,7 @@ class PromptTemplate:
 
     @property
     def text(self) -> str:
-        """The full prompt text (contract ``PromptTemplate.text``): system + user."""
+        """The full prompt text for the contract field ``PromptTemplate.text``: system + user."""
         return self.folded_template()
 
     @property
@@ -199,6 +199,7 @@ class PromptTemplate:
         return self.user if apo_version == "v2" else self.folded_template()
 
     def __repr__(self):
+        """A short description: the variables, plus source, version ARN and scores when present."""
         if self.source is None and not self.scores:
             return "PromptTemplate(variables=%s)" % self.variables
         return "PromptTemplate(source=%s, variables=%s, prompt_version_arn=%s, scores=%s)" % (

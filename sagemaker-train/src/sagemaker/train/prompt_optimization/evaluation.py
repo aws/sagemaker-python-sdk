@@ -64,8 +64,9 @@ def normalize_scores(
     criteria_json: Optional[Dict[str, Any]] = None,
     primary_metric: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Map a gen-2 ``_scores.json`` (+ optional criteria verdict) onto the
-    per-prompt score shape the results read (``quality`` and the verdict fields).
+    """Map a gen-2 ``_scores.json`` (+ optional criteria verdict) to the per-prompt score shape.
+
+    This is the shape the results read (``quality`` and the verdict fields).
 
     ``_scores.json`` is keyed by task/metric name, each a dict with a ``mean``::
 
@@ -113,8 +114,9 @@ def normalize_scores(
 
 
 def _run_summary_verdict(attributes: Dict[str, Any]) -> Dict[str, Any]:
-    """Map an EvaluationCriteria v0.1.0 run summary record's attributes onto the
-    verdict fields ``normalize_scores`` reports.
+    """Map an EvaluationCriteria v0.1.0 run summary record's attributes to verdict fields.
+
+    These are the verdict fields ``normalize_scores`` reports.
 
     ``passed`` is True for a ``PASS`` verdict, False for ``FAIL``, and None for
     ``NOT_EVALUABLE`` or ``NONE`` (a criteria without BenchmarkPassConditions has no
@@ -308,6 +310,7 @@ class GenAIEvaluationJob:
         return block
 
     def build_config(self) -> Dict[str, Any]:
+        """Build the job configuration dict for the ``CreateJob`` request."""
         candidate: Dict[str, Any] = {"Models": [self._model_block()]}
         if self.accept_eula is not None:
             candidate["AcceptEula"] = self.accept_eula
@@ -331,6 +334,7 @@ class GenAIEvaluationJob:
         return config
 
     def submit(self, name: Optional[str] = None) -> "GenAIEvaluationJob":
+        """Submit the eval job, named ``name`` or else a generated name, and return it."""
         self.job_name = name or "%s-%d-%s" % (
             self.job_name_base,
             int(time.time()),
@@ -397,6 +401,7 @@ class GenAIEvaluationJob:
         )
 
     def wait(self, poll: int = 30, timeout: int = 1800) -> "GenAIEvaluationJob":
+        """Poll until the job reaches a terminal status and return it; raise if it did not complete."""
         if self._sm is None:
             self._sm = self._client("sagemaker", endpoint_url=self.endpoint_url)
         deadline = time.time() + timeout
@@ -434,6 +439,7 @@ class GenAIEvaluationJob:
         return json.loads(body)
 
     def scores(self) -> Dict[str, Any]:
+        """Read the job's ``_scores.json``; raise ``FileNotFoundError`` when there is none."""
         scores = self._read_json("_scores.json")
         if scores is None:
             raise FileNotFoundError("[PySDK Error] no _scores.json under %s" % self.output_s3)

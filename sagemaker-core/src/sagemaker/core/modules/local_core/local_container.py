@@ -44,7 +44,7 @@ from sagemaker.core.common_utils import (
 from sagemaker.core.utils.utils import Unassigned
 from sagemaker.core.shapes import DataSource
 
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 STUDIO_HOST_NAME = "sagemaker-local"
 DOCKER_COMPOSE_FILENAME = "docker-compose.yaml"

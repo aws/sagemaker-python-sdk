@@ -35,6 +35,27 @@ from .constants import (
 
 logger = logging.getLogger(__name__)
 
+# Token left in the rendered pipeline definition by the evaluators; it is
+# replaced with the real pipeline name once the name is known.
+_PIPELINE_NAME_PLACEHOLDER = "{{ pipeline_name }}"
+
+
+def _resolve_pipeline_name(pipeline_definition: str, pipeline_name: str) -> str:
+    """Substitute the pipeline name into an already-rendered pipeline definition.
+
+    The definition has already been rendered once, so it is treated as plain
+    text here: only the literal ``{{ pipeline_name }}`` token is replaced and
+    no other content is interpreted as a template.
+
+    Args:
+        pipeline_definition (str): Rendered pipeline definition JSON string.
+        pipeline_name (str): Pipeline name to substitute.
+
+    Returns:
+        str: Pipeline definition with the pipeline name filled in.
+    """
+    return pipeline_definition.replace(_PIPELINE_NAME_PLACEHOLDER, pipeline_name)
+
 
 def _create_evaluation_pipeline(
     eval_type: EvalType,
@@ -46,12 +67,12 @@ def _create_evaluation_pipeline(
 ) -> Any:
     """Helper method to create a SageMaker pipeline for evaluation.
 
-    Re-renders pipeline_definition with actual pipeline_name before creating.
+    Fills in the actual pipeline_name in pipeline_definition before creating.
 
     Args:
         eval_type (EvalType): Type of evaluation.
         role_arn (str): IAM role ARN for pipeline execution.
-        pipeline_definition (str): JSON pipeline definition (Jinja2 template).
+        pipeline_definition (str): Rendered JSON pipeline definition.
         session (Optional[Any]): SageMaker session object.
         region (Optional[str]): AWS region.
         tags (Optional[List[TagsDict]]): List of tags to include in pipeline
@@ -59,16 +80,14 @@ def _create_evaluation_pipeline(
     Returns:
         Any: Created Pipeline instance (ready for execution).
     """
-    from jinja2 import Template
 
     pipeline_name = _get_pipeline_name(eval_type)
     client_request_token = str(uuid.uuid4())
 
     logger.info(f"Creating new pipeline: {pipeline_name}")
 
-    # Re-render pipeline definition with actual pipeline_name
-    template = Template(pipeline_definition)
-    resolved_pipeline_definition = template.render(pipeline_name=pipeline_name)
+    # Fill in the actual pipeline_name
+    resolved_pipeline_definition = _resolve_pipeline_name(pipeline_definition, pipeline_name)
 
     # Create tags for the pipeline
     # Note: Tags must be Tag objects, not dicts, for Pydantic validation to pass
@@ -204,11 +223,11 @@ def _get_or_create_pipeline(
 
     Searches for existing pipeline using Pipeline.get_all with pipeline_name_prefix.
     Validates tag using Tag.get_all and updates if found. Otherwise creates new pipeline with UUID.
-    Re-renders pipeline_definition with actual pipeline_name before create/update.
+    Fills in the actual pipeline_name in pipeline_definition before create/update.
 
     Args:
         eval_type: Type of evaluation
-        pipeline_definition: JSON pipeline definition (Jinja2 template)
+        pipeline_definition: Rendered JSON pipeline definition
         role_arn: IAM role ARN for pipeline execution
         session: Boto3 session (optional)
         region: AWS region (optional)
@@ -220,7 +239,6 @@ def _get_or_create_pipeline(
     Raises:
         ClientError: If AWS service call fails
     """
-    from jinja2 import Template
 
     pipeline_name_prefix = _get_pipeline_name_prefix(eval_type)
 
@@ -245,9 +263,10 @@ def _get_or_create_pipeline(
                 pipeline_name = pipeline.pipeline_name
                 logger.info(f"Found existing pipeline: {pipeline_name}")
 
-                # Re-render pipeline definition with actual pipeline_name
-                template = Template(pipeline_definition)
-                resolved_pipeline_definition = template.render(pipeline_name=pipeline_name)
+                # Fill in the actual pipeline_name
+                resolved_pipeline_definition = _resolve_pipeline_name(
+                    pipeline_definition, pipeline_name
+                )
 
                 # Update pipeline with latest definition
                 logger.info(f"Updating pipeline {pipeline_name} with latest definition")

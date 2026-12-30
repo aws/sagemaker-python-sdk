@@ -23,7 +23,7 @@ import re
 import errno
 
 from sagemaker.core import s3
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 

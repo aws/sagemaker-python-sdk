@@ -47,6 +47,21 @@ def _make_mock_job(**overrides):
 
 
 class TestAgentRFTJobProperties:
+    def test_max_runtime_in_seconds_absent(self):
+        assert AgentRFTJob(_make_mock_job()).max_runtime_in_seconds is None
+
+    def test_max_runtime_in_seconds_present(self):
+        doc = json.loads(SAMPLE_CONFIG_DOC)
+        doc["StoppingCondition"] = {"MaxRuntimeInSeconds": 7200}
+        job = _make_mock_job(job_config_document=json.dumps(doc))
+        assert AgentRFTJob(job).max_runtime_in_seconds == 7200
+
+    def test_max_runtime_in_seconds_null_stopping_condition(self):
+        doc = json.loads(SAMPLE_CONFIG_DOC)
+        doc["StoppingCondition"] = None
+        job = _make_mock_job(job_config_document=json.dumps(doc))
+        assert AgentRFTJob(job).max_runtime_in_seconds is None
+
     def test_delegated_properties(self):
         job = _make_mock_job()
         rft = AgentRFTJob(job)

@@ -218,12 +218,12 @@ def reflected_steps(usage: UsageSnapshot, steps_done: int, tokens_per_step: int 
     """How many steps the usage counters actually cover.
 
     BillableTokenUsage lags the loop by up to one aggregation window, so dividing a stale total by the live step
-    count under-projects (and the projection oscillates as the sweep catches up). When the loop has a fixed token
+    count under-projects (and the projection oscillates as the counters catch up). When the loop has a fixed token
     cost per step, ``total_tokens // tokens_per_step`` is the step the counters reflect; it never exceeds
     ``steps_done`` and is at least 1 once anything has been billed.
 
     ``tokens_per_step`` must come from the loop shape (e.g. ``batch * seq_len`` train tokens). It cannot be learned
-    from the counters: an advance between two reads covers however many steps the sweep folded in, and a value
+    from the counters: an advance between two reads covers however many steps the counters folded in, and a value
     that is k times too large makes the projection k times too high.
     """
     if not tokens_per_step or tokens_per_step <= 0 or usage.total_tokens <= 0:
@@ -234,7 +234,7 @@ def reflected_steps(usage: UsageSnapshot, steps_done: int, tokens_per_step: int 
 def proven_steps(usage: UsageSnapshot, responses_per_step: int, max_tokens: int) -> int:
     """The fewest steps the billed sample tokens can come from, with no response above ``max_tokens``.
 
-    The usage sweep can fold in sampling for a step the caller has not counted yet; this count is a floor on the
+    The usage counters can include sampling for a step the caller has not counted yet; this count is a floor on the
     steps the usage reflects.
     """
     cap = responses_per_step * max_tokens
@@ -282,7 +282,7 @@ def project_cost(
     tokens_per_step: int | None = None,
     **meter_kwargs,
 ) -> Projection:
-    """Mode C: scale the spend so far to ``planned_steps``.
+    """Scale the spend so far to ``planned_steps``.
 
     ``target`` is a TrainingClient, a SpendLogger/BudgetGuard (which count optim steps), or a session or job name.
     ``steps_done`` is required for a session name; a job name (``job_category`` set) takes it from DescribeJob's

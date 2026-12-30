@@ -119,6 +119,7 @@ class _RepackModelStep(TrainingStep):
         retry_policies: Optional[List[RetryPolicy]] = None,
         subnets=None,
         security_group_ids=None,
+        source_kms_key: Optional[str] = None,
         **kwargs,
     ):
         """Base class initializer.
@@ -173,6 +174,10 @@ class _RepackModelStep(TrainingStep):
                     job will be created without VPC config (default: None).
             security_group_ids (list[str]): List of security group ids. If not
                 specified, the re-packing job will be created without VPC config (default: None).
+            source_kms_key (str): KMS key ID or ARN used to encrypt the staged copy of an
+                ``s3://`` ``source_dir`` (``<name>-sagemaker-repack.tar.gz``). If not
+                specified, the staged object uses the session's default encryption
+                settings (default: None).
             **kwargs: additional arguments for the repacking job. ``volume_kms_key_id``
                 is consumed here and applied to the repack job's ``Compute`` so the
                 training volume is encrypted with the given KMS key; any remaining
@@ -185,6 +190,7 @@ class _RepackModelStep(TrainingStep):
         self._entry_point_basename = os.path.basename(self._entry_point)
         self._source_dir = source_dir
         self._requirements = requirements
+        self._source_kms_key = source_kms_key
         # The SDK-owned copy of the source that the repack helper files are written
         # into. ``None`` until the first ``_prepare_for_repacking()`` call.
         self._staged_source_dir = None
@@ -343,7 +349,9 @@ class _RepackModelStep(TrainingStep):
 
         The caller's object is read but never overwritten (see issue #6481). The
         staging key is derived from the original one, so it stays in the caller's
-        bucket and prefix and inherits the same access and encryption policies.
+        bucket and prefix. S3 encryption is chosen per upload, not inherited from the
+        original object, so the staged object is encrypted with ``source_kms_key``
+        when one is set (see issue #6649).
 
         Returns:
             str: The S3 URI of the staged source archive.
@@ -364,7 +372,12 @@ class _RepackModelStep(TrainingStep):
             with tarfile.open(new_targz_path, mode="w:gz") as t:
                 t.add(targz_contents_dir, arcname=os.path.sep)
 
-            _save_model(staged_uri, new_targz_path, self.sagemaker_session, kms_key=None)
+            _save_model(
+                staged_uri,
+                new_targz_path,
+                self.sagemaker_session,
+                kms_key=self._source_kms_key,
+            )
 
         return staged_uri
 

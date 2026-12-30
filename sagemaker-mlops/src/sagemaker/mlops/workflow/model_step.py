@@ -300,6 +300,12 @@ class ModelStep(ConfigurableRetryStep):
                     self._repack_model_step_settings.setdefault(
                         "volume_kms_key_id", fields["model_kms_key"]
                     )
+                    # An s3:// source_dir is re-uploaded as a staged copy before the
+                    # repack job runs; encrypt that object with the same key so buckets
+                    # that require a specific CMK accept the upload (GH #6649).
+                    self._repack_model_step_settings.setdefault(
+                        "source_kms_key", fields["model_kms_key"]
+                    )
                 repack_model_step = _RepackModelStep(
                     name="{}-{}-{}".format(self.name, _REPACK_MODEL_NAME_BASE, name_base),
                     sagemaker_session=(

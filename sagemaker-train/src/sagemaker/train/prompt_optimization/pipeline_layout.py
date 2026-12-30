@@ -10,8 +10,7 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""SDK-free pieces of the pipeline layout: step names, state files, container paths
-and the S3 layout.
+"""SDK-free pieces of the pipeline layout: step names, state files, container paths and the S3 layout.
 
 The step containers import this module through ``job_runner`` and have no
 ``sagemaker`` package, so nothing here imports the SDK at module level.
@@ -66,8 +65,10 @@ def model_step_name(index: int) -> str:
 
 
 def canonical_step_name(name: str) -> str:
-    """A step name in the D9 form; a pre-D9 name (``prep``, ``target-model-1``...)
-    maps to its new one."""
+    """A step name in the D9 form.
+
+    A pre-D9 name (``prep``, ``target-model-1``...) maps to its new one.
+    """
     if name in LEGACY_STEP_NAMES:
         return LEGACY_STEP_NAMES[name]
     if name.startswith("target-model-") and name[len("target-model-") :].isdigit():
@@ -108,8 +109,11 @@ SOURCE_NAME = "source.tar.gz"
 
 
 def _is_var(part: Any) -> bool:
-    """True for a pipeline expression. The step containers have no ``sagemaker``
-    package, so the SDK is only imported when a part is not a plain string."""
+    """True for a pipeline expression.
+
+    The step containers have no ``sagemaker`` package, so the SDK is only imported when a part is
+    not a plain string.
+    """
     if isinstance(part, (str, bytes)):
         return False
     try:

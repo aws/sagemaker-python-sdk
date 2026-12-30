@@ -209,6 +209,30 @@ class TestCreateEvaluationPipeline:
         # Should still return the pipeline even if wait fails
         assert result == mock_pipeline
 
+    @patch("sagemaker.train.evaluate.execution._get_pipeline_name")
+    @patch("sagemaker.train.evaluate.execution.Pipeline")
+    def test_create_pipeline_only_substitutes_pipeline_name(
+        self, mock_pipeline_class, mock_get_name, mock_session
+    ):
+        """Only the pipeline_name token is filled in; other content stays as-is."""
+        mock_get_name.return_value = DEFAULT_PIPELINE_NAME
+        mock_pipeline_class.create.return_value = MagicMock()
+        definition = json.dumps(
+            {"PipelineName": "{{ pipeline_name }}", "Other": "{{ other_value }}"}
+        )
+
+        _create_evaluation_pipeline(
+            eval_type=EvalType.BENCHMARK,
+            role_arn=DEFAULT_ROLE,
+            pipeline_definition=definition,
+            session=mock_session,
+            region=DEFAULT_REGION,
+        )
+
+        created = json.loads(mock_pipeline_class.create.call_args.kwargs["pipeline_definition"])
+        assert created["PipelineName"] == DEFAULT_PIPELINE_NAME
+        assert created["Other"] == "{{ other_value }}"
+
 
 class TestCleanUnassignedValue:
     """Tests for _clean_unassigned_value function."""

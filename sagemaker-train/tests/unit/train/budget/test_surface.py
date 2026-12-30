@@ -238,3 +238,36 @@ def test_pilot_path_never_loads_a_tokenizer(gpt_oss, monkeypatch):
         max_tokens=200,
     )
     assert estimate_cost(c, pilot=p, prices=gpt_oss).kind == "range"
+
+
+def test_a_pilot_with_several_sequences_per_call_trains_every_rollout_on_its_full_prompt(
+    gpt_oss, fake_tokenizer
+):
+    # 4 sample calls of 2 sequences: each call bills its 100-token prompt once, each response is 50 tokens.
+    c = RunConfig(
+        base_model="m",
+        method="rl",
+        dataset=ROWS,
+        prompts_per_step=8,
+        rollouts_per_prompt=2,
+        steps=10,
+        max_tokens=2000,
+    )
+    p = PilotRun.from_tokens(
+        session_name="s",
+        base_model="m",
+        region="us-west-2",
+        prompt_tokens=400,
+        response_tokens=400,
+        rollouts=8,
+        sample_calls=4,
+        max_tokens=2000,
+    )
+    e = estimate_cost(c, pilot=p, prices=gpt_oss, tokenizer=fake_tokenizer)
+    rollouts = 8 * 2 * 10
+    assert e.detail.expected.tokens == {
+        "prefill": rollouts * 50,
+        "sample": rollouts * 50,
+        "train": rollouts * (100 + 50),
+    }
+    assert e.detail.bound.tokens["train"] == rollouts * (100 + 2000)

@@ -85,7 +85,7 @@ class RunConfig:
         region: str = "us-west-2",
         billing: str = "mtrl_job",
     ) -> "RunConfig":
-        """From an RFT/MTRL job's hyperparameters (``global_batch_size``, ``group_size``, ``sampling_max_tokens``)."""
+        """From an RFT job's hyperparameters (``global_batch_size``, ``group_size``, ``sampling_max_tokens``)."""
         kw = {
             k: int(hyperparameters[a])
             for k, a in _JOB_FIELDS.items()

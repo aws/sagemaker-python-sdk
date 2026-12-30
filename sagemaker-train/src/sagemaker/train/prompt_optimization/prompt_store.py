@@ -41,14 +41,17 @@ class PromptStore(abc.ABC):
         metadata: Optional[Dict[str, str]] = None,
         tags: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        """Create a prompt + version; return the version ARN. ``tags`` (``[{Key,
-        Value}]``) go on the prompt and its version."""
+        """Create a prompt + version; return the version ARN.
+
+        ``tags`` (``[{Key, Value}]``) go on the prompt and its version.
+        """
 
 
 class StubPromptStore(PromptStore):
     """Offline default: returns a deterministic fake ARN, no AWS."""
 
     def publish(self, name, template_text, variables, model_id=None, metadata=None, tags=None):
+        """Return a stub prompt version ARN for ``name``."""
         return "arn:aws:bedrock:us-west-2:000000000000:prompt/%s:1" % name
 
 
@@ -59,6 +62,7 @@ class BedrockPromptStore(PromptStore):
         self.region = region
 
     def publish(self, name, template_text, variables, model_id=None, metadata=None, tags=None):
+        """Create a prompt and a version in Bedrock Prompt Management and return the version ARN."""
         import boto3
 
         from .tags import as_map
@@ -122,9 +126,11 @@ class BedrockPromptStore(PromptStore):
     def _matching_version(
         self, client, pid, template_text, model_id: Optional[str] = None
     ) -> Optional[str]:
-        """The ARN of a published (non-DRAFT) version whose text is ``template_text``
-        and whose ``modelId`` is ``model_id`` (a version published before the model was
-        set is not reused, so a retry adds the model)."""
+        """The ARN of a published (non-DRAFT) version whose text is ``template_text``.
+
+        Its ``modelId`` must also be ``model_id`` (a version published before the model was set is
+        not reused, so a retry adds the model).
+        """
         token = None
         while True:
             kwargs = {"promptIdentifier": pid, "maxResults": 100}

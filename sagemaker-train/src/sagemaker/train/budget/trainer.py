@@ -27,7 +27,7 @@ _KNOBS = {
     "max_tokens": ("sampling_max_tokens", "max_new_tokens", "max_tokens"),
 }
 _RL_FIELDS = ("prompts_per_step", "rollouts_per_prompt", "steps", "max_tokens")
-_MTRL_JOB_CATEGORY = "AgentRFT"
+_AGENT_RFT_JOB_CATEGORY = "AgentRFT"
 
 
 def _kind(trainer) -> tuple[str, str]:
@@ -186,7 +186,7 @@ def estimate_trainer_cost(
         return estimate_cost(
             cfg,
             session=name,
-            job_category=_MTRL_JOB_CATEGORY,
+            job_category=_AGENT_RFT_JOB_CATEGORY,
             sagemaker_client=client,
             max_budget_usd=max_budget_usd,
             **kwargs,

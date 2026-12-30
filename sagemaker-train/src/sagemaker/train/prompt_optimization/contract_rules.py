@@ -105,8 +105,10 @@ def _input_key(row: Row, placeholders: List[str]) -> str:
 
 
 def _binds_messages(row: Row, placeholders: List[str]) -> bool:
-    """A ``messages`` row fills a one-placeholder template from its user turn, as
-    ``rows_to_apo_samples`` binds it; a multi-placeholder template needs columns."""
+    """A ``messages`` row fills a one-placeholder template from its user turn.
+
+    This is how ``rows_to_apo_samples`` binds it; a multi-placeholder template needs columns.
+    """
     return isinstance(row, dict) and "messages" in row and len(placeholders) == 1
 
 
@@ -329,8 +331,10 @@ def check_inference_component(
     candidate: PromptOptimizationCandidate,
     list_components: Optional[Callable[[str], List[str]]],
 ) -> None:
-    """``from_endpoint``: ``inference_component`` required when the endpoint hosts
-    several components, refused when it hosts one or none.
+    """Check ``inference_component`` for ``from_endpoint``.
+
+    It is required when the endpoint hosts several components, and refused when it hosts one or
+    none.
 
     ``list_components(endpoint_name)`` returns the endpoint's component names
     (``ListInferenceComponents``); ``None`` skips the rule (offline).
@@ -359,8 +363,11 @@ def check_inference_component(
 
 
 def _has_eula(node: Any) -> bool:
-    """True when a hub model document names a hosting EULA anywhere (top level or an
-    inference config): ``HostingEulaUri`` set, as JumpStart's ``is_gated_model`` reads."""
+    """True when a hub model document names a hosting EULA anywhere.
+
+    That is at the top level or in an inference config: ``HostingEulaUri`` set, as JumpStart's
+    ``is_gated_model`` reads.
+    """
     if isinstance(node, dict):
         if node.get("HostingEulaUri"):
             return True

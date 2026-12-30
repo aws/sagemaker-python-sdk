@@ -95,8 +95,10 @@ def fail(rule: str, message: str, exc_type: type = ValueError) -> Exception:
 
 
 def tag_rule(rule: str) -> Callable:
-    """Tag any exception leaving the wrapped function with ``rule``, unless a more
-    specific rule (from :func:`fail` deeper down) is already set."""
+    """Tag any exception leaving the wrapped function with ``rule``.
+
+    Unless a more specific rule (from :func:`fail` deeper down) is already set.
+    """
 
     def decorator(func):
         @functools.wraps(func)
@@ -249,9 +251,11 @@ def row_bucket(count: Optional[int]) -> str:
 
 
 def public_model_id(kind: str, identifier: Any) -> Optional[str]:
-    """Public model names only: a SageMakerPublicHub model id, or a Bedrock model /
-    system inference-profile id. A private hub, an account-scoped Bedrock ARN, an
-    endpoint or a model package is the customer's own, so None is returned."""
+    """Public model names only: a SageMakerPublicHub model id, or a Bedrock model / system inference-profile id.
+
+    A private hub, an account-scoped Bedrock ARN, an endpoint or a model package is the customer's
+    own, so None is returned.
+    """
     from urllib.parse import quote
 
     from .target_deploy import parse_hub_model_arn
@@ -388,8 +392,10 @@ class OptimizePromptCall:  # pylint: disable=R0902,R0903 -- a bag of event field
 
 
 def _grader_kind(a: dict) -> str:
-    """``lambda`` / ``judge`` / ... from ``grader_spec``, else ``apo_file`` or
-    ``default`` (APO's own judge)."""
+    """``lambda`` / ``judge`` / ... from ``grader_spec``.
+
+    Else ``apo_file`` or ``default`` (APO's own judge).
+    """
     spec_kind = getattr(a.get("grader_spec"), "kind", None)
     if spec_kind in ("code", "lambda", "judge", "steering", "default"):
         return spec_kind

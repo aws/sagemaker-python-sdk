@@ -1,6 +1,21 @@
 """SageMaker RFT SDK - Integration library for multi-turn RL training platform.
 
-Strands + AgentCore (simplest)::
+Strands + AgentCore with the inference proxy::
+
+    from sagemaker.train.rft import get_inference_proxy, sagemaker_rft_handler
+
+    @app.entrypoint
+    @sagemaker_rft_handler
+    def invoke_agent(payload):
+        proxy = get_inference_proxy()  # token, trajectory headers and inference params
+        model = OpenAIModel(
+            model_id=proxy.model_id,
+            client_args={"api_key": proxy.api_key, "base_url": proxy.base_url},
+        )
+        result = Agent(model=model, tools=[...])(payload["prompt"])
+        return {"reward": compute_reward(result)}
+
+Strands + AgentCore::
 
     from sagemaker.train.rft import sagemaker_rft_handler, RolloutFeedbackClient
     from sagemaker.train.rft.adapters.strands import wrap_model
@@ -42,6 +57,7 @@ from sagemaker.train.rft.headers import make_inference_headers, get_inference_he
 from sagemaker.train.rft.feedback import RolloutFeedbackClient
 from sagemaker.train.rft.models import RolloutMetadata, RolloutRequest, InferenceParams
 from sagemaker.train.rft.decorators import sagemaker_rft_handler
+from sagemaker.train.rft.proxy import get_inference_proxy
 from sagemaker.train.rft.context import (
     set_rollout_context,
     clear_rollout_context,
@@ -59,6 +75,7 @@ __all__ = [
     "set_rollout_context",
     "clear_rollout_context",
     "get_inference_params",
+    "get_inference_proxy",
 ]
 
 __version__ = "0.1.0"

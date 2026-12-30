@@ -151,6 +151,7 @@ class PromptOptimizationEvalConfig:
         }
 
     def __repr__(self):
+        """A short description with the criteria and ``compare_with_initial_prompt``."""
         return "PromptOptimizationEvalConfig(criteria=%r, compare_with_initial_prompt=%s)" % (
             self.criteria,
             self.compare_with_initial_prompt,

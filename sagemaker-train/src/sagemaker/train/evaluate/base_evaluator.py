@@ -1074,6 +1074,37 @@ class BaseEvaluator(BaseModel):
         return context
 
     @staticmethod
+    def _validate_numeric_template_values(context: Dict[str, Any]) -> None:
+        """Check that well-known numeric eval fields in the template context are numbers.
+
+        Values for these fields can come from a user recipe, overrides or the Hub
+        override spec, and are written into the pipeline definition. A value that is
+        not a number, or a string holding a number, is rejected before rendering.
+
+        Args:
+            context (dict): Template context dictionary.
+
+        Raises:
+            ValueError: If a numeric field holds a non-numeric value.
+        """
+        for key in _DEFAULT_EVAL_FIELD_TYPES:
+            value = context.get(key)
+            if value is None:
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                continue
+            if isinstance(value, str):
+                stripped = value.strip()
+                if stripped == "":
+                    continue
+                try:
+                    float(stripped)
+                    continue
+                except ValueError:
+                    pass
+            raise ValueError(f"Invalid value for '{key}': expected a number.")
+
+    @staticmethod
     def _render_pipeline_definition(template_str: str, context: Dict[str, Any]) -> str:
         """Render pipeline definition from Jinja2 template.
 
@@ -1086,6 +1117,8 @@ class BaseEvaluator(BaseModel):
         """
         from jinja2 import Template
         import json
+
+        BaseEvaluator._validate_numeric_template_values(context)
 
         _logger.info(f"Resolved template parameters: {context}")
 

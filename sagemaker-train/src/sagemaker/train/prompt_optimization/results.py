@@ -49,8 +49,7 @@ def _apo_quality(ctx: RunContext, key: str) -> Optional[float]:
 
 
 def target_summary(ctx: RunContext) -> Dict[str, Any]:
-    """``results.target``: ``{kind, identifier, endpoint_name, inference_component,
-    endpoint_kept}``.
+    """``results.target``: ``{kind, identifier, endpoint_name, inference_component, endpoint_kept}``.
 
     ``kind`` / ``identifier`` are the candidate's (``hub``, ``package``, ``bedrock``,
     ``endpoint``). ``endpoint_kept`` is the name of the endpoint the run deployed
@@ -164,35 +163,43 @@ class PromptOptimizationResults:
 
     @property
     def optimized_prompt(self) -> PromptTemplate:
+        """The optimized prompt template."""
         return PromptTemplate.from_dict(
             self.document.get("optimized_prompt") or {"text": ""}, source="optimized"
         )
 
     @property
     def initial_prompt_version_arn(self) -> Optional[str]:
+        """The ARN of the published initial prompt version, if any."""
         return self.document.get("initial_prompt_version_arn")
 
     @property
     def apo_job_arn(self) -> Optional[str]:
+        """The ARN of the APO job, if any."""
         return self.document.get("apo_job_arn")
 
     @property
     def pipeline_execution_arn(self) -> Optional[str]:
+        """The ARN of the pipeline execution, if any."""
         return self.document.get("pipeline_execution_arn")
 
     @property
     def run_id(self) -> Optional[str]:
+        """The run id, if recorded."""
         return self.document.get("run_id")
 
     @property
     def target(self) -> Optional[Dict[str, Any]]:
-        """``{kind, identifier, endpoint_name, inference_component, endpoint_kept}``;
-        None for a ``results.json`` written before it existed."""
+        """``{kind, identifier, endpoint_name, inference_component, endpoint_kept}``.
+
+        None for a ``results.json`` written before it existed.
+        """
         target = self.document.get("target")
         return dict(target) if isinstance(target, dict) else None
 
     @property
     def eval_job_arns(self) -> Dict[str, str]:
+        """The eval job ARNs, keyed ``initial`` and ``optimized``."""
         return dict(self.document.get("eval_job_arns") or {})
 
     @property
@@ -204,6 +211,7 @@ class PromptOptimizationResults:
 
     @property
     def scores(self) -> Dict[str, Dict[str, Any]]:
+        """The normalized scores per prompt, from the results document or the run context."""
         if self._doc is not None:
             return dict(self._doc.get("scores") or {})
         return self._ctx.scores
@@ -269,6 +277,6 @@ class PromptOptimizationResults:
         )
 
     def _apo_score(self, key: str) -> Optional[float]:
-        """APO's own average score for ``key`` on its optimization rows, if reported."""
+        """The average score APO reports for ``key`` on its optimization rows, if any."""
         apo = self._ctx.apo_scores.get(key, {}) if isinstance(self._ctx.apo_scores, dict) else {}
         return _as_number(apo.get("quality")) if isinstance(apo, dict) else None

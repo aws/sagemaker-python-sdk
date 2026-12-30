@@ -19,10 +19,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import warnings
-import six
-from six.moves import urllib
 import re
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 
 def _sanitize_git_url(repo_url):
@@ -203,7 +201,7 @@ def _validate_git_config(git_config):
         if key == "2FA_enabled":
             if not isinstance(git_config["2FA_enabled"], bool):
                 raise ValueError("Please enter a bool type for 2FA_enabled'.")
-        elif not isinstance(git_config[key], six.string_types):
+        elif not isinstance(git_config[key], str):
             raise ValueError("'{}' must be a string.".format(key))
 
 
@@ -427,7 +425,7 @@ def _insert_username_and_password_to_repo_url(url, username, password):
     Returns:
         str: the component needed for the git clone command.
     """
-    password = urllib.parse.quote_plus(password)
+    password = quote_plus(password)
     # urllib parses ' ' as '+', but what we need is '%20' here
     password = password.replace("+", "%20")
     index = len("https://")

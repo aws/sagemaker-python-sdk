@@ -22,7 +22,6 @@ import io
 import json
 
 import numpy as np
-from six import with_metaclass
 
 # Lazy import to avoid circular dependency with amazon modules
 # from sagemaker.core.serializers.utils import read_records
@@ -59,7 +58,7 @@ class BaseDeserializer(abc.ABC):
         """The content types that are expected from the inference endpoint."""
 
 
-class SimpleBaseDeserializer(with_metaclass(abc.ABCMeta, BaseDeserializer)):
+class SimpleBaseDeserializer(BaseDeserializer):
     """Abstract base class for creation of new deserializers.
 
     This class extends the API of :class:~`sagemaker.deserializers.BaseDeserializer` with more

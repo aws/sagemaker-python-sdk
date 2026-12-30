@@ -70,8 +70,10 @@ class PromptOptimizationFailed(RuntimeError):
 
 
 def apo_job_name_prefix(project_name: Optional[str], run_id: Optional[str]) -> Optional[str]:
-    """The name the ``PromptOptimization`` step gives its first APO job (a resubmit
-    appends ``-r<id>``); it always holds the whole run id."""
+    """The name the ``PromptOptimization`` step gives its first APO job.
+
+    A resubmit appends ``-r<id>``; it always holds the whole run id.
+    """
     from .pipeline_layout import apo_job_base_name
 
     if not project_name or not run_id:
@@ -261,9 +263,11 @@ class PromptOptimizationRun:
 
     @property
     def status(self):
-        """Pipeline mode: ``PipelineExecutionStatus`` as the service returns it
-        (``Executing``, ``Stopping``, ``Stopped``, ``Failed``, ``Succeeded``); None
-        before ``start()``. Other modes: the manifest's ``RunStatus``."""
+        """Pipeline mode: ``PipelineExecutionStatus`` as the service returns it.
+
+        That is ``Executing``, ``Stopping``, ``Stopped``, ``Failed`` or ``Succeeded``; None before
+        ``start()``. Other modes: the manifest's ``RunStatus``.
+        """
         if self._pipeline_mode:
             if not self.execution_arn:
                 return None
@@ -286,6 +290,7 @@ class PromptOptimizationRun:
 
     @property
     def run_id(self) -> Optional[str]:
+        """The run id from the run's context."""
         return self._ctx.run_id
 
     @property
@@ -320,6 +325,7 @@ class PromptOptimizationRun:
 
     @property
     def manifest(self) -> RunManifest:
+        """The run's manifest."""
         return self._manifest
 
     @property
@@ -434,8 +440,10 @@ class PromptOptimizationRun:
 
     @property
     def results(self) -> Optional[PromptOptimizationResults]:
-        """Pipeline mode: the run's results (``results.json`` plus the eval part);
-        None until the execution ``Succeeded``. Other modes: read from the context."""
+        """Pipeline mode: the run's results, ``results.json`` plus the eval part.
+
+        None until the execution ``Succeeded``. Other modes: read from the context.
+        """
         if not self._pipeline_mode:
             return PromptOptimizationResults(self._ctx)
         if not self.execution_arn:
@@ -462,8 +470,9 @@ class PromptOptimizationRun:
 
     @_emitter("PromptOptimizationRun.release", _RUN_PARAMS)
     def release(self) -> None:
-        """Delete what this run deployed: its inference component (a model package
-        run), then its endpoint, endpoint config and models.
+        """Delete what this run deployed: its inference component (a model package run).
+
+        Then its endpoint, endpoint config and models.
 
         Only resources carrying this module's owner tag and this run's id are
         deleted, so a caller's endpoint is never touched; the per-hash grader
@@ -586,8 +595,11 @@ class PromptOptimizationRun:
         return pending
 
     def _running_apo_jobs(self, state, bedrock) -> List[Dict[str, Any]]:
-        """The run's APO jobs still running: by the ARN ``PromptOptimization`` wrote,
-        else by job name (``apo-<project>-<run id>``, newest first)."""
+        """The run's APO jobs still running.
+
+        Found by the ARN ``PromptOptimization`` wrote, else by job name (``apo-<project>-<run id>``,
+        newest first).
+        """
         from .pipeline_layout import OPTIMIZE, is_apo_job_of
 
         if bedrock is None or not self.run_id:

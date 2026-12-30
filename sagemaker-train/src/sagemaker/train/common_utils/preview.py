@@ -35,14 +35,17 @@ class SageMakerPreviewWarning(FutureWarning):
 
 
 def _sdk_dirs() -> tuple:
-    """The directories of the ``sagemaker`` namespace package, one per installed
-    distribution (sagemaker-core, sagemaker-train, ...)."""
+    """The directories of the ``sagemaker`` namespace package.
+
+    One per installed distribution (sagemaker-core, sagemaker-train, ...).
+    """
     return tuple(os.path.join(os.path.abspath(path), "") for path in sagemaker.__path__)
 
 
 def _caller_stacklevel() -> int:
-    """The ``stacklevel`` of the first frame outside the SDK, as seen by the function
-    that calls ``warnings.warn``.
+    """The ``stacklevel`` of the first frame outside the SDK.
+
+    It is the level as seen by the function that calls ``warnings.warn``.
 
     A fixed level would point at SDK internals: decorators such as the telemetry
     wrapper add frames, and ``create_version`` reaches ``create`` through two of them.

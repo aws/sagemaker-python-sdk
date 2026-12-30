@@ -40,7 +40,14 @@ SUCCESS_EXIT_CODE = 0
 
 
 def _parse_args(args):
-    """Parses CLI arguments."""
+    """Parses CLI arguments.
+
+    Values after ``--property_references`` are pipeline parameter values chosen by
+    whoever starts the execution. Parse the SDK's own options only from the
+    arguments before that marker, so an option-shaped parameter value cannot be
+    read as one of them. The property-reference pairs are taken literally, and the
+    ``--run_in_context`` the SDK appends after them is pulled out explicitly.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--region", type=str, required=True)
     parser.add_argument("--s3_base_uri", type=str, required=True)
@@ -54,8 +61,30 @@ def _parse_args(args):
     )
     parser.add_argument("--func_step_s3_dir", type=str)
 
-    args, _ = parser.parse_known_args(args)
-    return args
+    if args is not None and "--property_references" in args:
+        marker = args.index("--property_references")
+        property_references = args[marker + 1 :]
+        # The SDK appends "--run_in_context <value>" and then
+        # "--serialize_output_to_json true" after all property-reference pairs, so
+        # peel them off the end in reverse order. Everything else after the marker
+        # is caller-controlled data, not an option.
+        trailing = {}
+        for option in ("--serialize_output_to_json", "--run_in_context"):
+            if len(property_references) >= 2 and property_references[-2] == option:
+                trailing[option] = property_references[-1]
+                property_references = property_references[:-2]
+        parsed, _ = parser.parse_known_args(args[:marker])
+        parsed.property_references = property_references
+        if "--run_in_context" in trailing:
+            parsed.run_in_context = trailing["--run_in_context"]
+        if "--serialize_output_to_json" in trailing:
+            parsed.serialize_output_to_json = (
+                str(trailing["--serialize_output_to_json"]).lower() == "true"
+            )
+        return parsed
+
+    parsed, _ = parser.parse_known_args(args)
+    return parsed
 
 
 def _get_sagemaker_session(region):

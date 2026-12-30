@@ -121,6 +121,7 @@ class RunConfig:
     def from_ctx(
         cls, ctx, manifest_path: Optional[str] = None, role: Optional[str] = None
     ) -> "RunConfig":
+        """Build a ``RunConfig`` from a run context."""
         from .dataset_source import InlineDatasetSource
 
         source = ctx.dataset_source or InlineDatasetSource([])
@@ -174,10 +175,12 @@ class RunConfig:
         )
 
     def to_json(self) -> str:
+        """Serialize this config to a JSON string."""
         return json.dumps(asdict(self), indent=2)
 
     @classmethod
     def from_json(cls, text: str) -> "RunConfig":
+        """Build a ``RunConfig`` from the JSON that ``to_json`` writes."""
         return cls(**json.loads(text))
 
     def grader_spec(self):
@@ -189,6 +192,7 @@ class RunConfig:
         return GraderSpec(**self.grader)
 
     def dataset_source(self):
+        """Rebuild the dataset source from this config's ``dataset`` entry."""
         from .dataset_source import dataset_source_from_config
 
         return dataset_source_from_config(self.dataset)

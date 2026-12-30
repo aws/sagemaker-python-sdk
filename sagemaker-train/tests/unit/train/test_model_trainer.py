@@ -2973,13 +2973,13 @@ def _make_source_dir(root, entry_script="train.py"):
     return root
 
 
-@patch("sagemaker.train.model_trainer.Session.upload_data")
-@patch("sagemaker.train.model_trainer.Session.default_bucket")
-def test_source_dir_with_in_root_symlink_is_staged(
-    mock_default_bucket, mock_upload_data, modules_session
-):
+def test_source_dir_with_in_root_symlink_is_staged(modules_session):
     """A source_dir whose nested symlinks resolve inside it is staged normally."""
-    mock_default_bucket.return_value = DEFAULT_BUCKET
+    # The trainer uploads through the session instance it is given, so stub that
+    # instance; patching Session.upload_data on the class does not reach a mock.
+    # modules_session is module-scoped, so clear state left by earlier tests.
+    mock_upload_data = modules_session.upload_data
+    mock_upload_data.reset_mock(return_value=True, side_effect=True)
     mock_upload_data.return_value = f"s3://{DEFAULT_BUCKET}/code"
     with tempfile.TemporaryDirectory() as source_dir:
         _make_source_dir(source_dir)
@@ -2998,13 +2998,10 @@ def test_source_dir_with_in_root_symlink_is_staged(
     assert mock_upload_data.called
 
 
-@patch("sagemaker.train.model_trainer.Session.upload_data")
-@patch("sagemaker.train.model_trainer.Session.default_bucket")
-def test_source_dir_with_out_of_root_symlink_is_rejected(
-    mock_default_bucket, mock_upload_data, modules_session
-):
+def test_source_dir_with_out_of_root_symlink_is_rejected(modules_session):
     """A source_dir nested symlink resolving outside it is rejected before staging."""
-    mock_default_bucket.return_value = DEFAULT_BUCKET
+    mock_upload_data = modules_session.upload_data
+    mock_upload_data.reset_mock(return_value=True, side_effect=True)
     with tempfile.TemporaryDirectory() as outside_dir, tempfile.TemporaryDirectory() as source_dir:
         _make_source_dir(source_dir)
         nested = os.path.join(source_dir, "configs")

@@ -24,9 +24,10 @@ import boto3
 
 from sagemaker.ai_registry.dataset import DataSet
 from sagemaker.core.resources import Job, ModelPackageGroup, ModelPackage, MlflowApp
-from sagemaker.core.shapes import Tag, VpcConfig
+from sagemaker.core.shapes import StoppingCondition, Tag, VpcConfig
 from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter, TelemetryParamType
 from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.utils.utils import Unassigned
 from sagemaker.core.workflow.pipeline_capture import capture_create_job_request
 from sagemaker.core.workflow.pipeline_context import PipelineSession, runnable_by_pipeline
 from sagemaker.train.custom_agent_lambda import CustomAgentLambda
@@ -78,6 +79,10 @@ MAX_HYPERPARAMETERS = 50
 JOB_CONFIG_SCHEMA_VERSION = "1.0.0"
 JOB_CATEGORY = "AgentRFT"
 MTRL_TECHNIQUE = "MTRL"
+# Bounds for StoppingCondition.MaxRuntimeInSeconds in the AgentRFT job config schema.
+# The service applies the maximum (7 days) when no StoppingCondition is sent.
+_MIN_MAX_RUNTIME_IN_SECONDS = 60
+_MAX_MAX_RUNTIME_IN_SECONDS = 604800
 
 
 def _resolve_agent_runtime_arn(agent_runtime_id: str, session=None) -> str:
@@ -169,6 +174,11 @@ class MultiTurnRLTrainer(BaseTrainer):
         networking: VpcConfig for the job (optional).
         kms_key_arn: KMS key ID for output encryption (optional).
         accept_eula: Boolean for EULA acceptance (optional).
+        stopping_condition: StoppingCondition that caps how long the job can run (optional).
+            Only ``max_runtime_in_seconds`` is supported, between 60 and 604800 seconds
+            (7 days). When the job reaches the limit, SageMaker stops it. If not specified,
+            the service default of 604800 seconds (7 days) applies. The limit is set at
+            job creation and cannot be changed afterwards.
         **kwargs: Passed to BaseTrainer (sagemaker_session, role, base_job_name, tags).
         notifications (Optional[Dict[str, Any]]):
             Configuration for SNS notifications on job status changes. Requires 'sns_topic_arn'.
@@ -199,6 +209,7 @@ class MultiTurnRLTrainer(BaseTrainer):
         recipe: Optional[str] = None,
         overrides: Optional[dict] = None,
         notifications: Optional[Dict[str, Any]] = None,
+        stopping_condition: Optional[StoppingCondition] = None,
         **kwargs,
     ):
         super().__init__(notifications=notifications, **kwargs)
@@ -208,6 +219,7 @@ class MultiTurnRLTrainer(BaseTrainer):
 
         self._validate_agent_config(agent_env)
         self._validate_networking(networking)
+        self._validate_stopping_condition(stopping_condition)
 
         # Resolve bare agent runtime ID to full ARN
         if (
@@ -234,6 +246,7 @@ class MultiTurnRLTrainer(BaseTrainer):
         self.mlflow_run_name = mlflow_run_name
         self.networking = networking
         self.kms_key_arn = kms_key_arn
+        self.stopping_condition = stopping_condition
 
         session = self.sagemaker_session or TrainDefaults.get_sagemaker_session(
             sagemaker_session=self.sagemaker_session
@@ -276,6 +289,7 @@ class MultiTurnRLTrainer(BaseTrainer):
             ("kms_key_arn", TelemetryParamType.ATTR_EXISTS),
             ("mlflow_app_arn", TelemetryParamType.ATTR_EXISTS),
             ("agent_env", TelemetryParamType.ATTR_EXISTS),
+            ("stopping_condition", TelemetryParamType.ATTR_EXISTS),
             ("wait", TelemetryParamType.KWARG_EXISTS),
         ],
     )
@@ -393,6 +407,9 @@ class MultiTurnRLTrainer(BaseTrainer):
             return self._latest_job.output_model_package_arn
         return None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="MultiTurnRLTrainer.stream_logs"
+    )
     def stream_logs(self, poll: int = 5, start_time=None) -> None:
         """Stream CloudWatch logs for the latest MTRL training job.
 
@@ -466,6 +483,12 @@ class MultiTurnRLTrainer(BaseTrainer):
             config["VpcConfig"] = {
                 "SecurityGroupIds": self.networking.security_group_ids,
                 "Subnets": self.networking.subnets,
+            }
+        if self.stopping_condition is not None:
+            # Re-validate: the attribute is public and may be reassigned after __init__.
+            self._validate_stopping_condition(self.stopping_condition)
+            config["StoppingCondition"] = {
+                "MaxRuntimeInSeconds": self.stopping_condition.max_runtime_in_seconds
             }
         return config
 
@@ -664,6 +687,43 @@ class MultiTurnRLTrainer(BaseTrainer):
                 f"Invalid agent_env: '{agent_env}'. "
                 "Must be a Bedrock AgentCore ARN, Lambda ARN, agent runtime ID, "
                 "or CustomAgentLambda."
+            )
+
+    @staticmethod
+    def _validate_stopping_condition(stopping_condition):
+        """Validate a StoppingCondition against the AgentRFT job config schema.
+
+        The schema accepts only ``MaxRuntimeInSeconds``, an integer from 60 to 604800.
+        """
+        if stopping_condition is None:
+            return
+        if not isinstance(stopping_condition, StoppingCondition):
+            raise ValueError(
+                "stopping_condition must be a sagemaker.core.shapes.StoppingCondition, "
+                f"got {type(stopping_condition).__name__}."
+            )
+        unsupported = [
+            name
+            for name in ("max_wait_time_in_seconds", "max_pending_time_in_seconds")
+            if not isinstance(getattr(stopping_condition, name, None), (Unassigned, type(None)))
+        ]
+        if unsupported:
+            raise ValueError(
+                f"stopping_condition fields {unsupported} are not supported for Multi-Turn RL "
+                "jobs. Only max_runtime_in_seconds is supported."
+            )
+        max_runtime = stopping_condition.max_runtime_in_seconds
+        # pydantic coerces True to 1 on normal construction; the bool check guards
+        # instances built with model_construct(), which skips validation.
+        if (
+            isinstance(max_runtime, bool)
+            or not isinstance(max_runtime, int)
+            or not _MIN_MAX_RUNTIME_IN_SECONDS <= max_runtime <= _MAX_MAX_RUNTIME_IN_SECONDS
+        ):
+            raise ValueError(
+                "stopping_condition.max_runtime_in_seconds must be an integer between "
+                f"{_MIN_MAX_RUNTIME_IN_SECONDS} and {_MAX_MAX_RUNTIME_IN_SECONDS} seconds "
+                f"(7 days), got {max_runtime!r}."
             )
 
     @staticmethod

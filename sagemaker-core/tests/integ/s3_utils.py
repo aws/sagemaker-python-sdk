@@ -17,7 +17,7 @@ import re
 import tarfile
 
 import boto3
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 from sagemaker.core.common_utils import custom_extractall_tarfile
 

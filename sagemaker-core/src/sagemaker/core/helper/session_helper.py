@@ -21,7 +21,6 @@ import re
 import sys
 import time
 import uuid
-import six
 import warnings
 from functools import reduce
 from typing import Dict, Any, Optional, List
@@ -2252,7 +2251,7 @@ class Session(object):  # pylint: disable=too-many-public-methods
 
 def _expand_container_def(c_def):
     """Placeholder docstring"""
-    if isinstance(c_def, six.string_types):
+    if isinstance(c_def, str):
         return container_def(c_def)
     return c_def
 

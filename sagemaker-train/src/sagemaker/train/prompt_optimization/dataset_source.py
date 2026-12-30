@@ -10,8 +10,9 @@
 # distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
-"""Dataset seam for PREPARING_DATA: produce train + held-out rows and convert
-them into APO ``evaluationSamples``.
+"""Dataset seam for PREPARING_DATA.
+
+Produce train + held-out rows and convert them into APO ``evaluationSamples``.
 
 Why a seam (not ``DataSet.split`` directly): the registry ``DataSet.split`` is
 CSV-only, takes a local path, does not return the rows, and registers SFT datasets
@@ -114,8 +115,10 @@ def _split(
     max_train: Optional[int] = _DEFAULT_MAX_TRAIN,
     label_field: str = _LABEL_FIELD,
 ) -> PreparedData:
-    """Deterministic 80/20 split (2.2): fixed seed, stratified on ``label_field``
-    when any row carries it, up to ``max_train`` training rows, ids recorded.
+    """Deterministic 80/20 split (2.2) with a fixed seed.
+
+    Stratified on ``label_field`` when any row carries it, up to ``max_train`` training rows, ids
+    recorded.
 
     Stdlib-only (``random``) so the package stays dependency-light. Held-out keeps
     the label proportions; the train cap is applied after the split so held-out is
@@ -184,15 +187,17 @@ class InlineDatasetSource(DatasetSource):
         max_train: Optional[int] = _DEFAULT_MAX_TRAIN,
         label_field: str = _LABEL_FIELD,
     ) -> PreparedData:
+        """Split the inline rows into train and held-out sets."""
         out = _split(self.rows, holdout_ratio, seed, max_train, label_field)
         out.train_version, out.heldout_version = "inline:train", "inline:heldout"
         return out
 
 
 class PreSplitDatasetSource(DatasetSource):
-    """Split owned upstream (the ``dataset-transformation`` skill). train and
-    held-out are supplied, not derived -- ``prepare`` returns them as-is (no
-    ``_split``), so the skill's seed/ratios/stratification stay authoritative.
+    """Split owned upstream (the ``dataset-transformation`` skill).
+
+    train and held-out are supplied, not derived -- ``prepare`` returns them as-is (no ``_split``),
+    so the skill's seed/ratios/stratification stay authoritative.
 
     ``train`` / ``heldout`` are each a list of rows (inline, for tests) OR an
     ``s3://`` URI / local path to JSONL (read lazily in ``prepare``, so the
@@ -262,6 +267,10 @@ class PreSplitDatasetSource(DatasetSource):
         max_train: Optional[int] = _DEFAULT_MAX_TRAIN,
         label_field: str = _LABEL_FIELD,
     ) -> PreparedData:
+        """Return the supplied train and held-out rows as-is (the split parameters are ignored).
+
+        The APO sample cap still applies to the train rows.
+        """
         # Split params are ignored (the split already happened upstream); the APO
         # sample cap (max_train) is still honored on the train rows.
         if holdout_ratio != 0.2 or seed != _DEFAULT_SEED:
@@ -417,13 +426,15 @@ class StubDatasetRegistrar(DatasetRegistrar):
     """Offline default: no AWS; returns a deterministic non-ARN handle."""
 
     def register(self, name, rows, ctx):
+        """Log the registration and return a stub handle (``stub:dataset/<name>``)."""
         _logger.info("dataset(stub): would register %d rows as %r", len(rows or []), name)
         return "stub:dataset/%s" % name
 
 
 class RegistryDatasetRegistrar(DatasetRegistrar):
-    """Real: write the split rows to S3 as JSONL, then register an AI Registry
-    ``DataSet`` version (``CUSTOM`` format). Returns ``<arn>:<version>``.
+    """Real: write the split rows to S3 as JSONL, then register an AI Registry ``DataSet`` version.
+
+    The version uses the ``CUSTOM`` format. Returns ``<arn>:<version>``.
 
     ``boto3`` / the registry ``DataSet`` are imported lazily so the module stays
     import-light and offline. ``endpoint_url`` (optional) points the SageMaker Hub
@@ -436,6 +447,10 @@ class RegistryDatasetRegistrar(DatasetRegistrar):
         self.endpoint_url = endpoint_url
 
     def register(self, name, rows, ctx):
+        """Write the rows to S3 as JSONL and register them as an AI Registry ``DataSet`` version.
+
+        Returns ``<arn>:<version>``.
+        """
         import json as _json
         import os
 

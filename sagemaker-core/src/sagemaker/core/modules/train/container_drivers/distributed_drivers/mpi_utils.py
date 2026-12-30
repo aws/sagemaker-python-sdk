@@ -15,6 +15,7 @@
 from __future__ import absolute_import
 
 import os
+import re
 import sys
 import subprocess
 import time
@@ -36,6 +37,7 @@ from common.utils import (  # noqa: E402 # pylint: disable=C0413,E0611
 FINISHED_STATUS_FILE = "/tmp/done.algo-1"
 READY_FILE = "/tmp/ready.%s"
 DEFAULT_SSH_PORT = 22
+_ENV_VAR_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _write_file_to_host(host: str, status_file: str) -> bool:
@@ -219,11 +221,29 @@ def validate_smddpmprun() -> bool:
         return False
 
 
+def _is_valid_env_entry(name: str, value: str) -> bool:
+    """Return True if the variable can be written as a single NAME=value line."""
+    if not _ENV_VAR_NAME_PATTERN.match(name):
+        return False
+    return "\n" not in value and "\r" not in value
+
+
 def write_env_vars_to_file():
-    """Write environment variables to /etc/environment file."""
+    """Write environment variables to /etc/environment file.
+
+    Each variable is written as one ``NAME=value`` line. Variables whose name is
+    not a valid identifier, or whose value spans more than one line, cannot be
+    represented in this format and are skipped.
+    """
     with open("/etc/environment", "a", encoding="utf-8") as f:
-        for name in os.environ:
-            f.write(f"{name}={os.environ.get(name)}\n")
+        for name, value in os.environ.items():
+            if not _is_valid_env_entry(name, value):
+                logger.warning(
+                    f"Skipping environment variable '{name}' when writing /etc/environment: "
+                    "the name must be a valid identifier and the value must be a single line."
+                )
+                continue
+            f.write(f"{name}={value}\n")
 
 
 def get_mpirun_command(

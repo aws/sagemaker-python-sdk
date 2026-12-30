@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, List, Optional, Union
+from typing import Any, List, Mapping, Optional, Union
 
 import requests as req_lib
 
@@ -39,6 +39,26 @@ def _build_endpoint(region: str, stage: str = "") -> str:
     return f"https://{prefix}sagemaker.{region}.api.aws"
 
 
+def _runtime_region(metadata: Mapping[str, Any]) -> str:
+    """Return ``metadata.region``, else ``AWS_REGION``, else ``us-west-2``."""
+    return metadata.get("region") or os.environ.get("AWS_REGION") or "us-west-2"
+
+
+def _runtime_endpoint(metadata: Mapping[str, Any], region: str) -> str:
+    """Return the RFT Runtime endpoint, without a trailing slash.
+
+    ``metadata.endpoint``, else ``RFT_RUNTIME_ENDPOINT``, else the regional
+    endpoint ``https://job-runtime.sagemaker.<region>.api.aws`` (with the
+    ``RFT_STAGE`` prefix for non-prod stages).
+    """
+    endpoint = (
+        metadata.get("endpoint")
+        or os.environ.get("RFT_RUNTIME_ENDPOINT")
+        or _build_endpoint(region, os.environ.get("RFT_STAGE", ""))
+    )
+    return endpoint.rstrip("/")
+
+
 class RolloutFeedbackClient:
     """Client for reporting rollout completion to the RFT Runtime Service.
 
@@ -59,12 +79,8 @@ class RolloutFeedbackClient:
                 f"metadata must be a dict or RolloutMetadata, got {type(metadata).__name__}."
             )
 
-        self._region = metadata.get("region") or os.environ.get("AWS_REGION") or "us-west-2"
-        self._endpoint = (
-            metadata.get("endpoint")
-            or os.environ.get("RFT_RUNTIME_ENDPOINT")
-            or _build_endpoint(self._region, os.environ.get("RFT_STAGE", ""))
-        ).rstrip("/")
+        self._region = _runtime_region(metadata)
+        self._endpoint = _runtime_endpoint(metadata, self._region)
         self._job_arn = metadata.get("job_arn") or metadata.get("jobArn") or ""
         self._trajectory_id = (
             metadata.get("trajectory_id")

@@ -33,7 +33,7 @@ import tempfile
 
 from threading import Thread
 from typing import Dict, List
-from six.moves.urllib.parse import urlparse
+from urllib.parse import urlparse
 
 import sagemaker
 from sagemaker.core.config.config_schema import CONTAINER_CONFIG, LOCAL

@@ -133,8 +133,9 @@ def scan_scorer_source(scorer_source: str):
 
 @dataclass
 class GraderSpec:
-    """A grader described independently of the heavy ai_registry Evaluator, so it
-    can be built and tested offline. Derive one from an Evaluator with
+    """A grader described independently of the heavy ai_registry Evaluator.
+
+    It can be built and tested offline. Derive one from an Evaluator with
     ``grader_spec_from_evaluator`` or pass one directly.
     """
 
@@ -155,8 +156,9 @@ class GraderSpec:
 
 @dataclass
 class GraderConfig:
-    """The result of bridging: APO fields to merge into the input doc, plus any
-    wrapper Lambda ARN that was deployed.
+    """The result of bridging: APO fields to merge into the input doc.
+
+    Also holds any wrapper Lambda ARN that was deployed.
     """
 
     fields: Dict[str, Any] = field(default_factory=dict)
@@ -224,6 +226,7 @@ class StubLambdaDeployer(LambdaDeployer):
     owned = False
 
     def deploy_wrapper(self, function_name, source, region=None, tags=None):
+        """Log the deploy and return a stub Lambda ARN."""
         region = region or "us-west-2"
         _logger.info(
             "grader(stub): would deploy wrapper Lambda %s (%d chars)", function_name, len(source)
@@ -232,9 +235,10 @@ class StubLambdaDeployer(LambdaDeployer):
 
 
 class BedrockLambdaDeployer(LambdaDeployer):
-    """Real deployer: zip the single-file source, CreateFunction (or update an
-    owned one) and wait for readiness. It sets no resource policy on the function:
-    APO invokes the grader with the caller's own permissions.
+    """Real deployer: zip the single-file source and create or update the Lambda function.
+
+    It creates the function (or updates an owned one) and waits for readiness. It sets no resource
+    policy on the function: APO invokes the grader with the caller's own permissions.
     """
 
     owned = True
@@ -273,6 +277,7 @@ class BedrockLambdaDeployer(LambdaDeployer):
             warnings.warn(message, UserWarning, stacklevel=3)
 
     def deploy_wrapper(self, function_name, source, region=None, tags=None):
+        """Zip ``source``, create or update the Lambda function, wait for it to be ready and return its ARN."""
         import io
         import time
         import zipfile
@@ -359,8 +364,10 @@ LAMBDA_ROLE_PREFIX = "SageMakerForLambda"
 
 
 def lambda_role_matches_policy(role_arn: Optional[str]) -> bool:
-    """True when ``role_arn`` names a role MCCA can pass to Lambda:
-    ``role/SageMakerForLambda*`` or ``role/service-role/SageMakerForLambda*``."""
+    """True when ``role_arn`` names a role MCCA can pass to Lambda.
+
+    That is ``role/SageMakerForLambda*`` or ``role/service-role/SageMakerForLambda*``.
+    """
     name = str(role_arn or "").rsplit(":role/", 1)[-1]
     if name.startswith("service-role/"):
         name = name[len("service-role/") :]
@@ -408,6 +415,7 @@ class GraderBridge:
     def build(
         self, spec: Optional[GraderSpec], region: Optional[str] = None, run_id: Optional[str] = None
     ) -> GraderConfig:
+        """Bridge a ``GraderSpec`` to a ``GraderConfig``: the APO grader fields and any wrapper Lambda ARN."""
         if spec is None or spec.kind == "default":
             # APO uses its built-in default judge.
             return GraderConfig(fields={}, kind="default")

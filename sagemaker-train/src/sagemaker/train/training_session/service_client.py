@@ -38,6 +38,8 @@ from sagemaker.train.training_session._endpoints import (
 if TYPE_CHECKING:
     from sagemaker.core.helper.session_helper import Session
 from sagemaker.train.training_session.exceptions import ArtifactDeletionError
+from sagemaker.core.telemetry.constants import Feature
+from sagemaker.core.telemetry.telemetry_logging import _telemetry_emitter
 from sagemaker.train.training_session._utils import (
     DEFAULT_LATEST_SCAN_LIMIT,
     DEFAULT_LIST_MODEL_PACKAGES_LIMIT,
@@ -438,6 +440,9 @@ class ServiceClient:
             self._s3_client = self._sagemaker_session.boto_session.client("s3")
         return self._s3_client
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.estimate_cost"
+    )
     def estimate_cost(self, base_model: str, **kwargs: Any) -> Any:
         """Estimate a training session before creating it.
 
@@ -591,6 +596,9 @@ class ServiceClient:
             )
         return None
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.create_lora_training_client"
+    )
     def create_lora_training_client(
         self,
         base_model: str,
@@ -663,6 +671,39 @@ class ServiceClient:
         Returns:
             A :class:`TrainingClient` bound to the running session.
         """
+        return self._create_lora_training_client(
+            base_model,
+            rank=rank,
+            alpha=alpha,
+            training_session_name=training_session_name,
+            model_package_group_arn=model_package_group_arn,
+            s3_output_path=s3_output_path,
+            kms_key_arn=kms_key_arn,
+            vpc_config=vpc_config,
+            seed=seed,
+            train_mlp=train_mlp,
+            train_attn=train_attn,
+            train_unembed=train_unembed,
+            user_metadata=user_metadata,
+        )
+
+    def _create_lora_training_client(
+        self,
+        base_model: str,
+        *,
+        rank: int = DEFAULT_LORA_RANK,
+        alpha: int = DEFAULT_LORA_ALPHA,
+        training_session_name: Optional[str] = None,
+        model_package_group_arn: Optional[str] = None,
+        s3_output_path: Optional[str] = None,
+        kms_key_arn: Optional[str] = None,
+        vpc_config: "Optional[VpcConfig | dict[str, Any]]" = None,
+        seed: Optional[int] = None,
+        train_mlp: Optional[bool] = None,
+        train_attn: Optional[bool] = None,
+        train_unembed: Optional[bool] = None,
+        user_metadata: Optional[Dict[str, str]] = None,
+    ) -> TrainingClient:
         _warn_unsupported(
             seed=seed,
             train_mlp=train_mlp,
@@ -735,6 +776,10 @@ class ServiceClient:
         """
         return await asyncio.to_thread(self.create_lora_training_client, base_model, **kwargs)
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="ServiceClient.create_training_client_from_state",
+    )
     def create_training_client_from_state(
         self,
         model_package_arn: str,
@@ -774,6 +819,10 @@ class ServiceClient:
             **kwargs,
         )
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION,
+        func_name="ServiceClient.create_training_client_from_state_with_optimizer",
+    )
     def create_training_client_from_state_with_optimizer(
         self, model_package_arn: str, **kwargs: Any
     ) -> TrainingClient:
@@ -804,7 +853,7 @@ class ServiceClient:
                 **kwargs,
                 "base_model": base_model_arn_from_model_package(mp_desc, self._region),
             }
-        tc = self.create_lora_training_client(**kwargs)
+        tc = self._create_lora_training_client(**kwargs)
         # Wait for the restore, so the client returned is ready to train.
         try:
             if load_optimizer:
@@ -829,6 +878,9 @@ class ServiceClient:
             raise
         return tc
 
+    @_telemetry_emitter(
+        feature=Feature.MODEL_CUSTOMIZATION, func_name="ServiceClient.create_sampling_client"
+    )
     def create_sampling_client(
         self,
         *,

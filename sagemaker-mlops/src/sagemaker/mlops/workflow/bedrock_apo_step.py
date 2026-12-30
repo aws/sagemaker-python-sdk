@@ -75,9 +75,11 @@ def _pascal_key(key: str) -> str:
 
 
 def _pascal_keys(value: Any, reject_keys: frozenset = frozenset()) -> Any:
-    """Convert dict keys to PascalCase, recursively. Pipeline variables and other
-    non-container values pass through unchanged. A converted key in ``reject_keys``
-    raises ``ValueError``."""
+    """Convert dict keys to PascalCase, recursively.
+
+    Pipeline variables and other non-container values pass through unchanged. A converted key
+    in ``reject_keys`` raises ``ValueError``.
+    """
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():

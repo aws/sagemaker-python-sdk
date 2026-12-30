@@ -512,6 +512,8 @@ class GenAIEvaluationExecution(BaseModel):
     endpoint_url: Optional[str] = Field(default=None, description="Endpoint override.")
 
     class Config:
+        """Pydantic model configuration."""
+
         arbitrary_types_allowed = True
 
     def __init__(self, **data: Any) -> None:
@@ -722,8 +724,10 @@ class GenAIEvaluationExecution(BaseModel):
         return scores
 
     def _fetch_newest(self, relative_key_re: "re.Pattern[str]") -> Optional[Dict[str, Any]]:
-        """Download and parse the newest object whose key, relative to the output
-        prefix, matches ``relative_key_re``; None when there is none."""
+        """Download and parse the newest object whose key matches ``relative_key_re``.
+
+        The key is taken relative to the output prefix. Returns None when there is none.
+        """
         s3 = _client("s3", self.region, boto_session=getattr(self, "_boto_session", None))
         bucket, _, prefix = self.s3_output_path[len("s3://") :].partition("/")
         # Delimiter-safe: an output prefix of "eval-output" must not pick up keys
@@ -1035,6 +1039,8 @@ class GenAIEvaluator(BaseModel):
     _minted_job_name_base: Optional[str] = PrivateAttr(default=None)
 
     class Config:
+        """Pydantic model configuration."""
+
         arbitrary_types_allowed = True
 
     @validator("sagemaker_session", always=True, pre=True)

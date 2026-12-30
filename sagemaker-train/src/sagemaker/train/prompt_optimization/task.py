@@ -125,10 +125,12 @@ class PromptOptimizationTask:
         dataset_arn: Optional[str] = None,
         **unknown: Any,
     ):
-        """``dataset_arn``: the registered DataSet version that ``dataset`` was read
-        from, when ``dataset`` is inline rows, a path or an S3 URI. Lineage only: the
-        rows sent are still ``dataset``; the run's lineage links this DataSet to the
-        APO job. Ignored when ``dataset`` is itself a DataSet or DataSet ARN."""
+        """``dataset_arn``: the registered DataSet version that ``dataset`` was read from.
+
+        Applies when ``dataset`` is inline rows, a path or an S3 URI. Lineage only: the rows sent
+        are still ``dataset``; the run's lineage links this DataSet to the APO job. Ignored when
+        ``dataset`` is itself a DataSet or DataSet ARN.
+        """
         from .contract_keys import reject_unknown
 
         reject_unknown("PromptOptimizationTask", unknown, PromptOptimizationTask.__init__)
@@ -173,6 +175,7 @@ class PromptOptimizationTask:
 
     @property
     def placeholders(self) -> List[str]:
+        """The placeholder variables of the prompt."""
         return list(self.prompt.variables)
 
     @property
@@ -186,6 +189,7 @@ class PromptOptimizationTask:
         return self.placeholders[0] if len(self.placeholders) == 1 else "query"
 
     def __repr__(self):
+        """A short description with the placeholders, reference field and grader."""
         return "PromptOptimizationTask(placeholders=%s, reference_field=%r, grader=%r)" % (
             self.placeholders,
             self.reference_field,

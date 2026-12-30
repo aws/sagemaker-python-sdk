@@ -110,8 +110,10 @@ def composite_label(metrics: Sequence[str], weights: Sequence[float]) -> str:
 
 
 def grader_function_name(source: str) -> str:
-    """The reused scorer Lambda's name: ``SageMakerPromptOptimization-<16 hex of
-    sha256(source)>``; the prefix is the one the managed policy grants on."""
+    """The reused scorer Lambda's name: ``SageMakerPromptOptimization-<16 hex of sha256(source)>``.
+
+    The prefix is the one the managed policy grants on.
+    """
     return GRADER_FUNCTION_PREFIX + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
 
 
@@ -397,7 +399,7 @@ class Grader:
     # --- contract ------------------------------------------------------------- #
     @property
     def metric_label(self) -> str:
-        """APO's ``customEvaluationMetricLabel``; defaults per form."""
+        """The APO ``customEvaluationMetricLabel``; defaults per form."""
         if self._metric_label:
             return self._metric_label
         if self.form == "evaluator":
@@ -506,4 +508,5 @@ class Grader:
         )
 
     def __repr__(self):
+        """A short description with the grader form and metric label."""
         return "Grader(form=%s, metric_label=%r)" % (self.form, self.metric_label)
