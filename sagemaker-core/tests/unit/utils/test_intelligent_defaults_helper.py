@@ -152,8 +152,22 @@ class TestGetInferredS3Uri:
         mock_bucket.objects.filter.return_value.all.return_value = []
         mock_s3_resource.Bucket.return_value = mock_bucket
 
-        with pytest.raises(S3ConfigNotFoundError):
+        with pytest.raises(S3ConfigNotFoundError, match=r"<key-prefix>/config\.yaml"):
             _get_inferred_s3_uri("s3://bucket/nonexistent", mock_s3_resource)
+
+    def test_get_inferred_s3_uri_directory_without_config(self):
+        """Test inferring S3 URI when the directory has no config.yaml."""
+        mock_s3_resource = Mock()
+        mock_bucket = Mock()
+        mock_object1 = Mock()
+        mock_object1.key = "path/file1.yaml"
+        mock_object2 = Mock()
+        mock_object2.key = "path/file2.yaml"
+        mock_bucket.objects.filter.return_value.all.return_value = [mock_object1, mock_object2]
+        mock_s3_resource.Bucket.return_value = mock_bucket
+
+        with pytest.raises(S3ConfigNotFoundError, match=r"contains a config\.yaml file"):
+            _get_inferred_s3_uri("s3://bucket/path", mock_s3_resource)
 
 
 class TestLoadConfigFromFile:
