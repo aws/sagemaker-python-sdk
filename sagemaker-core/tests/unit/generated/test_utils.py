@@ -6,6 +6,7 @@ from sagemaker.core.resources import TrainingJob, DataQualityJobDefinition
 from sagemaker.core.shapes import (
     AdditionalS3DataSource,
     ProductionVariant,
+    ProductionVariantManagedInstanceScaling,
     TracingConfig,
     TrialComponent,
     TrialComponentParameterValue,
@@ -424,6 +425,28 @@ def test_serialize_tracing_config_keeps_false_and_zero():
         enable_tracing=False, initial_sampling_percentage=0, large_payload_delivery_s3_uri=""
     )
     assert serialize(empty_uri) == expected  # noqa: F405
+
+
+def test_serialize_managed_instance_scaling_keeps_a_minimum_of_zero():
+    # Scale to zero needs MinInstanceCount 0 to reach the API.
+    scaling = ProductionVariantManagedInstanceScaling(
+        status="ENABLED", min_instance_count=0, max_instance_count=2
+    )
+    assert serialize(scaling) == {  # noqa: F405
+        "Status": "ENABLED",
+        "MinInstanceCount": 0,
+        "MaxInstanceCount": 2,
+    }
+
+
+def test_serialize_omits_an_empty_nested_managed_instance_scaling():
+    variant = ProductionVariant(
+        variant_name="AllTraffic",
+        managed_instance_scaling=ProductionVariantManagedInstanceScaling(),
+    )
+    assert serialize(variant) == {"VariantName": "AllTraffic"}  # noqa: F405
+    unset_max = ProductionVariantManagedInstanceScaling(status="ENABLED", min_instance_count=1)
+    assert "MaxInstanceCount" not in serialize(unset_max)  # noqa: F405
 
 
 def test_serialize_method_nested_shape():
