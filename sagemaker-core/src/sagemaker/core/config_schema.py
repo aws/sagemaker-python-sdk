@@ -400,6 +400,10 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                         "role_arn": {"type": "string"},
                                     },
                                 },
+                                "GlobalInferenceGateway": {
+                                    "type": "object",
+                                    "properties": {"execution_role_arn": {"type": "string"}},
+                                },
                                 "Hub": {
                                     "type": "object",
                                     "properties": {
