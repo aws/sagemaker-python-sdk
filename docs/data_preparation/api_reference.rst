@@ -53,6 +53,20 @@ LabelingSummary
    :members: from_dataset
    :undoc-members:
 
+Preflight validation
+--------------------
+
+Check a full input schema for output-field collisions before submitting an
+auto-labeling job. The report is advisory when the input is only a sample.
+
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.api.FieldCollision
+   :members:
+
+.. autoclass:: sagemaker.ai_registry.data_preparer.auto_labeling.api.LabelingPreflightReport
+   :members: safe_to_submit
+
+.. autofunction:: sagemaker.ai_registry.data_preparer.auto_labeling.api.validate_labeling_inputs
+
 Exceptions
 ----------
 

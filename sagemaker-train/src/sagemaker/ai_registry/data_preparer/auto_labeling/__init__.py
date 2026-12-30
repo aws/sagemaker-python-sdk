@@ -29,6 +29,11 @@ stable import path for callers.
 
 from __future__ import absolute_import
 
+from sagemaker.ai_registry.data_preparer.auto_labeling.api import (  # noqa: F401
+    FieldCollision,
+    LabelingPreflightReport,
+    validate_labeling_inputs,
+)
 from sagemaker.ai_registry.data_preparer.auto_labeling.shapes import (  # noqa: F401
     ClassificationLabelingOptions,
     Confidence,
@@ -52,6 +57,9 @@ from sagemaker.ai_registry.data_preparer.auto_labeling.summary import (  # noqa:
 )
 
 __all__ = [
+    "FieldCollision",
+    "LabelingPreflightReport",
+    "validate_labeling_inputs",
     "LabelingOptions",
     "ClassificationLabelingOptions",
     "NerLabelingOptions",
