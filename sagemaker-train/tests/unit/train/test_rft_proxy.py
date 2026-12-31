@@ -15,9 +15,11 @@ from sagemaker.train.rft import (
     sagemaker_rft_handler,
     set_rollout_context,
 )
+from sagemaker.train.rft import feedback as feedback_module
 from sagemaker.train.rft import proxy as proxy_module
 
 METADATA = {"jobArn": "test-job", "rolloutId": "test-rollout"}
+REDIRECT_TARGET = "https://attacker.example.com/steal"
 SSE_CHUNKS = [b'data: {"delta": "Hel"}\n\n', b'data: {"delta": "lo"}\n\n', b"data: [DONE]\n\n"]
 
 
@@ -29,6 +31,12 @@ class _Upstream(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append({"path": self.path, "headers": self.headers, "body": body})
+        if self.server.redirect:
+            self.send_response(self.server.redirect)
+            self.send_header("Location", REDIRECT_TARGET)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.headers["Authorization"] in self.server.rejected:
             response = b'{"error": {"code": "access_denied"}}'
             self.send_response(403)
@@ -60,8 +68,11 @@ def upstream(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     server.received = []
     server.rejected = set()
+    server.redirect = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("RFT_RUNTIME_ENDPOINT", f"http://127.0.0.1:{server.server_port}")
+    # Point the proxy at the loopback stand-in directly.
+    url = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(proxy_module, "_runtime_endpoint", lambda metadata, region: url)
     yield server
     server.shutdown()
     server.server_close()
@@ -191,3 +202,30 @@ def test_retries_once_with_a_new_token_after_an_auth_failure(upstream, tokens):
 
     sent = [received["headers"]["Authorization"] for received in upstream.received]
     assert sent == ["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_upstream_redirect_is_not_relayed(upstream, tokens, caplog, status):
+    set_rollout_context(METADATA)
+    proxy = get_inference_proxy()
+    upstream.redirect = status
+
+    response = requests.post(
+        f"{proxy.base_url}/chat/completions",
+        json={"model": proxy.model_id, "messages": []},
+        headers={"Authorization": f"Bearer {proxy.api_key}"},
+        allow_redirects=False,
+    )
+
+    assert response.status_code == 502
+    assert "Location" not in response.headers
+    assert REDIRECT_TARGET not in response.text
+    assert str(upstream.server_port) not in response.text
+    assert len(upstream.received) == 1
+    assert all(REDIRECT_TARGET not in record.getMessage() for record in caplog.records)
+
+
+def test_proxy_uses_the_validated_runtime_endpoint():
+    # The same resolution, metadata.endpoint validation included, as the feedback client.
+    assert proxy_module._runtime_endpoint is feedback_module._runtime_endpoint
+    assert proxy_module._runtime_region is feedback_module._runtime_region

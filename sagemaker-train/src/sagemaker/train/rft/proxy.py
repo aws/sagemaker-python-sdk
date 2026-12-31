@@ -85,6 +85,7 @@ def get_inference_proxy() -> _InferenceProxy:
 
     Raises:
         RuntimeError: If called outside a rollout, or no token can be generated.
+        ValueError: If the region or ``RFT_STAGE`` is invalid.
     """
     metadata = get_rollout_context()
     if metadata is None:
@@ -207,6 +208,13 @@ def _handler_class(proxy: _InferenceProxy) -> type[BaseHTTPRequestHandler]:
                     upstream = send(force_refresh=True)
             except requests.RequestException as e:
                 return self._error(502, f"RFT Runtime Service unreachable: {e}")
+            if 300 <= upstream.status_code < 400:
+                # Never relay a redirect: the client would follow its Location off the service.
+                logger.warning(
+                    "Inference proxy: redirect not relayed: status=%s", upstream.status_code
+                )
+                upstream.close()
+                return self._error(502, "RFT Runtime Service returned a redirect")
             with upstream:
                 self.send_response(upstream.status_code)
                 for name, value in upstream.headers.items():
