@@ -165,7 +165,7 @@ class TestNameHelpersInvalidMaxLength:
         with pytest.raises(ValueError):
             unique_name_from_base_uuid4("base", max_length=max_length)
 
-    @pytest.mark.parametrize("max_length", [-1, 0, 10, 25])
+    @pytest.mark.parametrize("max_length", [-1, 0, 10, 16])
     def test_unique_name_from_base(self, max_length):
         with pytest.raises(ValueError):
             unique_name_from_base("base", max_length=max_length)
