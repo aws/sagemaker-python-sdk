@@ -400,10 +400,15 @@ SAGEMAKER_PYTHON_SDK_CONFIG_SCHEMA = {
                                         "role_arn": {"type": "string"},
                                     },
                                 },
+                                "GlobalInferenceGateway": {
+                                    "type": "object",
+                                    "properties": {"execution_role_arn": {"type": "string"}},
+                                },
                                 "Hub": {
                                     "type": "object",
                                     "properties": {
-                                        "s3_storage_config": {"s3_output_path": {"type": "string"}}
+                                        "s3_storage_config": {"s3_output_path": {"type": "string"}},
+                                        "security_config": {"kms_key_id": {"type": "string"}},
                                     },
                                 },
                                 "HyperParameterTuningJob": {
