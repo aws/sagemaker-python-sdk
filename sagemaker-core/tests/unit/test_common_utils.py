@@ -101,8 +101,8 @@ class TestNameFromBase:
 
     def test_name_from_base_empty(self):
         """Test with empty base."""
-        result = name_from_base("")
-        assert len(result) > 0
+        with pytest.raises(ValueError):
+            name_from_base("")
 
 
 class TestUniqueNameFromBaseUuid4:
@@ -152,6 +152,30 @@ class TestUniqueNameFromBase:
         base = "y" * 100
         result = unique_name_from_base(base, max_length=45)
         assert len(result) <= 45
+
+
+class TestNameHelpersInvalidMaxLength:
+    @pytest.mark.parametrize("max_length", [-1, 0, 10, 14])
+    def test_name_from_base(self, max_length):
+        with pytest.raises(ValueError):
+            name_from_base("base", max_length=max_length)
+
+    @pytest.mark.parametrize("max_length", [-1, 0, 10, 37])
+    def test_unique_name_from_base_uuid4(self, max_length):
+        with pytest.raises(ValueError):
+            unique_name_from_base_uuid4("base", max_length=max_length)
+
+    @pytest.mark.parametrize("max_length", [-1, 0, 10, 25])
+    def test_unique_name_from_base(self, max_length):
+        with pytest.raises(ValueError):
+            unique_name_from_base("base", max_length=max_length)
+
+    @pytest.mark.parametrize(
+        "helper", [name_from_base, unique_name_from_base_uuid4, unique_name_from_base]
+    )
+    def test_empty_base(self, helper):
+        with pytest.raises(ValueError):
+            helper("")
 
 
 class TestBaseNameFromImage:
