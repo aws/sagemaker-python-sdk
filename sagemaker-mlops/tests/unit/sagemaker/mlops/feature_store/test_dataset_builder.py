@@ -3,7 +3,10 @@
 """Unit tests for dataset_builder.py"""
 
 import datetime
+import json
+
 import pytest
+from botocore.exceptions import ClientError
 from unittest.mock import Mock, patch, MagicMock
 import pandas as pd
 
@@ -442,7 +445,7 @@ class TestDatasetBuilderRegisterAsDataset:
         assert arns == []
 
     def test_register_hub_content_called_on_success(self, mock_session, mock_feature_group):
-        """DataSet.create is called with correct params."""
+        """DataSet.create is called with correct params (lineage in description, not ContentMetadata)."""
         builder = DatasetBuilder(
             _sagemaker_session=mock_session,
             _base=mock_feature_group,
@@ -461,13 +464,13 @@ class TestDatasetBuilderRegisterAsDataset:
             call_kwargs = mock_create.call_args[1]
             assert "customers-fg" in call_kwargs["name"]
             assert call_kwargs["source"] == "s3://bucket/output/result.csv"
-            assert call_kwargs["content_metadata"]["SourceFeatureGroups"] == [
-                "arn:aws:sagemaker:us-west-2:123456789012:feature-group/customers-fg"
-            ]
+            assert call_kwargs.get("content_metadata") is None
             assert (
-                call_kwargs["content_metadata"]["ExtractionMethod"] == "FeatureStoreDatasetBuilder"
+                "arn:aws:sagemaker:us-west-2:123456789012:feature-group/customers-fg"
+                in call_kwargs["description"]
             )
-            assert call_kwargs["content_metadata"]["AthenaQueryExecutionId"] == "abc-123"
+            assert "abc-123" in call_kwargs["description"]
+            assert "FeatureStoreDatasetBuilder" in call_kwargs["description"]
             assert call_kwargs["sagemaker_session"] == mock_session
             assert call_kwargs["wait"] is False
 
@@ -489,8 +492,8 @@ class TestDatasetBuilderRegisterAsDataset:
                 csv_path="s3://bucket/output/result.csv",
             )
 
-    def test_register_graceful_on_generic_error(self, mock_session, mock_feature_group):
-        """Generic errors log warning, don't raise."""
+    def test_register_raises_on_generic_error(self, mock_session, mock_feature_group):
+        """Non-permission registration failures propagate to the caller."""
         builder = DatasetBuilder(
             _sagemaker_session=mock_session,
             _base=mock_feature_group,
@@ -502,7 +505,115 @@ class TestDatasetBuilderRegisterAsDataset:
             "sagemaker.ai_registry.dataset.DataSet.create",
         ) as mock_create:
             mock_create.side_effect = Exception("Some service error")
-            # Should NOT raise
+            with pytest.raises(Exception, match="Some service error"):
+                builder._register_as_hub_content_dataset(
+                    csv_path="s3://bucket/output/result.csv",
+                )
+
+    def _mock_register_session(self, mock_session):
+        from sagemaker.ai_registry.air_hub import AIRHub
+
+        mock_session.get_caller_identity_arn.return_value = (
+            "arn:aws:iam::123456789012:role/SageMakerRole"
+        )
+        mock_client = Mock()
+        mock_client.import_hub_content.return_value = {"HubContentArn": "test-arn"}
+        mock_session.sagemaker_client = mock_client
+        AIRHub.hubName = "test-hub"
+        AIRHub.hubDisplayName = "test-hub"
+        return mock_client
+
+    @patch(
+        "sagemaker.ai_registry.dataset.TrainDefaults.get_role",
+        return_value="arn:aws:iam::123456789012:role/SageMakerRole",
+    )
+    @patch("sagemaker.train.common_utils.finetune_utils._get_current_domain_id", return_value=None)
+    @patch("sagemaker.ai_registry.dataset._determine_new_version", return_value="1.0.0")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub._ensure_hub_name_initialized")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub._create_airegistry_hub_if_not_exists")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub.download_from_s3")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub.describe_hub_content")
+    @patch("sagemaker.ai_registry.dataset.DataSet.wait")
+    def test_import_hub_content_omits_content_metadata(
+        self,
+        _mock_wait,
+        mock_describe,
+        _mock_download,
+        _mock_create_hub,
+        _mock_ensure_hub,
+        _mock_version,
+        _mock_domain,
+        _mock_get_role,
+        mock_session,
+        mock_feature_group,
+    ):
+        """ImportHubContent document must not include ContentMetadata (rejected by the API)."""
+        mock_client = self._mock_register_session(mock_session)
+        mock_describe.return_value = {
+            "HubContentArn": "test-arn",
+            "HubContentVersion": "1.0.0",
+            "CreationTime": "2024-01-01",
+            "LastModifiedTime": "2024-01-01",
+        }
+
+        builder = DatasetBuilder(
+            _sagemaker_session=mock_session,
+            _base=mock_feature_group,
+            _output_path="s3://bucket/output",
+            _register_as_dataset=True,
+        )
+        builder._register_as_hub_content_dataset(
+            csv_path="s3://bucket/output/result.csv",
+            query_execution_id="abc-123",
+        )
+
+        mock_client.import_hub_content.assert_called_once()
+        document = json.loads(mock_client.import_hub_content.call_args[1]["HubContentDocument"])
+        assert "ContentMetadata" not in document
+        assert document["DatasetFileFormat"] == "Custom"
+        assert document["DatasetType"] == "BYOD"
+
+    @patch(
+        "sagemaker.ai_registry.dataset.TrainDefaults.get_role",
+        return_value="arn:aws:iam::123456789012:role/SageMakerRole",
+    )
+    @patch("sagemaker.train.common_utils.finetune_utils._get_current_domain_id", return_value=None)
+    @patch("sagemaker.ai_registry.dataset._determine_new_version", return_value="1.0.0")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub._ensure_hub_name_initialized")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub._create_airegistry_hub_if_not_exists")
+    @patch("sagemaker.ai_registry.air_hub.AIRHub.download_from_s3")
+    @patch("sagemaker.ai_registry.dataset.DataSet.wait")
+    def test_import_hub_content_validation_error_not_swallowed(
+        self,
+        _mock_wait,
+        _mock_download,
+        _mock_create_hub,
+        _mock_ensure_hub,
+        _mock_version,
+        _mock_domain,
+        _mock_get_role,
+        mock_session,
+        mock_feature_group,
+    ):
+        """Validation failures from ImportHubContent must not be silently swallowed."""
+        mock_client = self._mock_register_session(mock_session)
+        mock_client.import_hub_content.side_effect = ClientError(
+            {
+                "Error": {
+                    "Code": "ValidationException",
+                    "Message": "Invalid JSON format in dataset document",
+                }
+            },
+            "ImportHubContent",
+        )
+
+        builder = DatasetBuilder(
+            _sagemaker_session=mock_session,
+            _base=mock_feature_group,
+            _output_path="s3://bucket/output",
+            _register_as_dataset=True,
+        )
+        with pytest.raises(ClientError):
             builder._register_as_hub_content_dataset(
                 csv_path="s3://bucket/output/result.csv",
             )
