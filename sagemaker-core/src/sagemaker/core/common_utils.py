@@ -147,6 +147,10 @@ def name_from_base(base, max_length=63, short=False):
         str: Input parameter with appended timestamp.
     """
     timestamp = sagemaker_short_timestamp() if short else sagemaker_timestamp()
+    if not base:
+        raise ValueError("base must not be empty")
+    if max_length < len(timestamp) + 2:
+        raise ValueError("max_length is too small to fit the timestamp suffix")
     trimmed_base = base[: max_length - len(timestamp) - 1]
     return "{}-{}".format(trimmed_base, timestamp)
 
@@ -166,6 +170,10 @@ def unique_name_from_base_uuid4(base, max_length=63):
     """
     random.seed(int(uuid.uuid4()))  # using uuid to randomize
     unique = str(uuid.uuid4())
+    if not base:
+        raise ValueError("base must not be empty")
+    if max_length < len(unique) + 2:
+        raise ValueError("max_length is too small to fit the unique suffix")
     trimmed_base = base[: max_length - len(unique) - 1]
     return "{}-{}".format(trimmed_base, unique)
 
