@@ -244,6 +244,12 @@ def json_lines_deserializer():
             b'{"Name": "Gilbert", "Score": 24}\n{"Name": "Alexa", "Score": 29}',
             [{"Name": "Gilbert", "Score": 24}, {"Name": "Alexa", "Score": 29}],
         ),
+        (b"", []),
+        (b"  \n ", []),
+        (
+            b'{"Name": "Gilbert", "Score": 24}\n\n{"Name": "Alexa", "Score": 29}',
+            [{"Name": "Gilbert", "Score": 24}, {"Name": "Alexa", "Score": 29}],
+        ),
     ],
 )
 def test_json_lines_deserializer(json_lines_deserializer, source, expected):
