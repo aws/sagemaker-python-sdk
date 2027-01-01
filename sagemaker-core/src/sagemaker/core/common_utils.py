@@ -184,6 +184,10 @@ def unique_name_from_base(base, max_length=63):
     unique = "%04x" % random.randrange(16**4)  # 4-digit hex
     ts = str(int(time.time()))
     available_length = max_length - 2 - len(ts) - len(unique)
+    if not base:
+        raise ValueError("base must not be empty")
+    if available_length < 1:
+        raise ValueError("max_length is too small to fit the timestamp and unique suffixes")
     trimmed = base[:available_length]
     return "{}-{}-{}".format(trimmed, ts, unique)
 
