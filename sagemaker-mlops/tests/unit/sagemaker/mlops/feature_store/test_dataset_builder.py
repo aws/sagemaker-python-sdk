@@ -601,3 +601,40 @@ class TestDatasetBuilderRegisterAsDataset:
             builder._to_csv_from_feature_group()
 
         mock_register.assert_not_called()
+
+
+def test_to_dataframe_preserves_feature_types(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fg = Mock(spec=FeatureGroup)
+    fg.feature_group_name = "accounts"
+    fg.record_identifier_feature_name = "account_id"
+    fg.event_time_feature_name = "event_time"
+    fg.offline_store_config = MagicMock()
+    fg.feature_definitions = [
+        FeatureDefinition(feature_name="account_id", feature_type="String"),
+        FeatureDefinition(feature_name="balance", feature_type="Integral"),
+        FeatureDefinition(feature_name="event_time", feature_type="String"),
+        FeatureDefinition(feature_name="rate", feature_type="Fractional"),
+    ]
+    builder = DatasetBuilder(
+        _base=fg, _sagemaker_session=Mock(sagemaker_config={}), _output_path="s3://bucket/"
+    )
+    result = {"ResultConfiguration": {"OutputLocation": "s3://bucket/data.csv"}, "Query": "sql"}
+    (tmp_path / "data.csv").write_text(
+        "account_id,balance,event_time,rate,account_id.1,row_recent\n"
+        "0042,100,20260101,1,0001,1\n0043,,20260102,2,0002,1\n"
+    )
+    with (
+        patch.object(FeatureGroup, "get", return_value=fg),
+        patch.object(builder, "_run_query", return_value={"QueryExecution": result}),
+        patch("sagemaker.mlops.feature_store.feature_utils.S3Downloader.download"),
+    ):
+        builder.with_feature_group(fg, included_feature_names=["account_id"])
+        df, query = builder.to_dataframe()
+
+    assert df["account_id"].tolist() == ["0042", "0043"]
+    assert df["account_id.1"].tolist() == ["0001", "0002"]
+    assert df["balance"].dtype == "Int64"
+    assert df["balance"][0] == 100 and pd.isna(df["balance"][1])
+    assert pd.api.types.is_float_dtype(df["rate"])
+    assert "row_recent" not in df and query == "sql"
