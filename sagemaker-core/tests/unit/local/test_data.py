@@ -15,6 +15,11 @@
 
 from __future__ import absolute_import
 
+import sys
+import time
+
+import pytest
+
 from sagemaker.core.local.data import MultiRecordStrategy
 
 
@@ -58,3 +63,88 @@ def test_multi_record_strategy_pad_empty():
     result = list(strategy.pad("dummy", size=6))
 
     assert result == []
+
+
+def _greedy_batches(records, size):
+    """Fill each batch with records while sys.getsizeof() of it stays under the limit."""
+    size_in_bytes = size * 1024 * 1024
+    batches = []
+    batch = b"" if isinstance(records[0], bytes) else ""
+    for record in records:
+        if sys.getsizeof(batch + record) < size_in_bytes:
+            batch += record
+        else:
+            batches.append(batch)
+            batch = record
+    batches.append(batch)
+    return batches
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        ["%04d,abc\n" % i for i in range(300)],
+        ["r%d,%s\n" % (i, "x" * (i % 37)) for i in range(300)],
+        ["caf\xe9 %d\n" % i if i % 50 == 7 else "row %d\n" % i for i in range(300)],
+        ["\u20ac%d\n" % i if i % 60 == 11 else "row %d\n" % i for i in range(300)],
+        ["\U0001f600%d\n" % i if i % 70 == 13 else "row %d\n" % i for i in range(300)],
+        ["", "a\n", "", "", "\xe9\n", ""] * 400,
+        [b"%04d,abc\n" % i for i in range(300)],
+        [b"r%d,%s\n" % (i, b"x" * (i % 37)) for i in range(300)],
+    ],
+)
+def test_multi_record_strategy_pad_fills_each_batch_up_to_the_limit(records):
+    """Records are grouped greedily, by the size of the joined batch."""
+    size = 400 / (1024 * 1024)
+    strategy = MultiRecordStrategy(_ListSplitter(records))
+
+    batches = list(strategy.pad("dummy", size=size))
+
+    assert len(batches) > 1
+    assert batches == _greedy_batches(records, size)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        ["\xe9", "", "b"],
+        ["abc" * 10, "\xe9", "", "b"],
+        ["abc", "\xe9", "", "b"],
+        ["abc" * 10, "\xe9", "b", "", "c"],
+    ],
+)
+def test_multi_record_strategy_pad_one_character_records(records):
+    """A one-character record can be a shared str whose size includes a UTF-8 copy."""
+    size = sys.getsizeof("\xe9") / (1024 * 1024)
+    strategy = MultiRecordStrategy(_ListSplitter(records))
+
+    assert list(strategy.pad("dummy", size=size)) == _greedy_batches(records, size)
+
+
+def test_multi_record_strategy_pad_unlimited_size():
+    """size=0 puts every record in one batch."""
+    records = ["row %d\n" % i for i in range(1000)]
+    strategy = MultiRecordStrategy(_ListSplitter(records))
+
+    assert list(strategy.pad("dummy", size=0)) == ["".join(records)]
+
+
+def test_multi_record_strategy_pad_mixed_record_types():
+    """Mixing str and bytes records still raises TypeError."""
+    strategy = MultiRecordStrategy(_ListSplitter(["abc", b"def"]))
+
+    with pytest.raises(TypeError, match="can only concatenate str"):
+        list(strategy.pad("dummy", size=6))
+
+
+def test_multi_record_strategy_pad_many_small_records_is_linear():
+    """Filling a large batch does not copy the batch again for each record."""
+    records = ["%095d\n" % i for i in range(64 * 1024)]  # 6 MB of 96-byte lines
+    strategy = MultiRecordStrategy(_ListSplitter(records))
+
+    start = time.perf_counter()
+    batches = list(strategy.pad("dummy", size=6))
+    elapsed = time.perf_counter() - start
+
+    assert "".join(batches) == "".join(records)
+    assert elapsed < 2
