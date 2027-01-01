@@ -884,14 +884,12 @@ class DatasetBuilder:
             )
             return
 
-        # Generate a dataset name from the base FG name + timestamp
-        base_name = ""
+        # Stable name per feature group so repeated extractions version the same dataset.
         if isinstance(self._base, FeatureGroup):
             base_name = getattr(self._base, "feature_group_name", "dataset")
         else:
             base_name = "dataframe-dataset"
-        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        dataset_name = f"fs-{base_name}-{timestamp}"
+        dataset_name = f"fs-{base_name}"
 
         try:
             from sagemaker.ai_registry.dataset import DataSet

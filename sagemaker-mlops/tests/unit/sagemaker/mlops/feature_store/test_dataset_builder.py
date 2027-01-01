@@ -3,6 +3,7 @@
 """Unit tests for dataset_builder.py"""
 
 import datetime
+import re
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 import pandas as pd
@@ -440,6 +441,53 @@ class TestDatasetBuilderRegisterAsDataset:
         )
         arns = builder._collect_source_feature_group_arns()
         assert arns == []
+
+    def test_register_dataset_name_stable_across_runs(self, mock_session, mock_feature_group):
+        """Dataset name must not include a per-run timestamp so DataSet.create can version."""
+        builder = DatasetBuilder(
+            _sagemaker_session=mock_session,
+            _base=mock_feature_group,
+            _output_path="s3://bucket/output",
+            _register_as_dataset=True,
+        )
+        mock_sagemaker_client = MagicMock()
+        mock_session.sagemaker_client = mock_sagemaker_client
+
+        recorded_names = []
+
+        def capture_create(**kwargs):
+            recorded_names.append(kwargs["name"])
+            return MagicMock(name=kwargs["name"], version="1.0.0")
+
+        mock_datetime_class = MagicMock()
+        mock_datetime_class.now.side_effect = [
+            datetime.datetime(2026, 12, 15, 20, 34, 40),
+            datetime.datetime(2026, 12, 15, 20, 34, 46),
+        ]
+        mock_datetime_module = MagicMock()
+        mock_datetime_module.datetime = mock_datetime_class
+
+        with patch(
+            "sagemaker.ai_registry.dataset.DataSet.create",
+            side_effect=capture_create,
+        ), patch(
+            "sagemaker.mlops.feature_store.dataset_builder.datetime",
+            mock_datetime_module,
+        ):
+            builder._register_as_hub_content_dataset(
+                csv_path="s3://bucket/output/run-1.csv",
+                query_execution_id="query-1",
+            )
+            builder._register_as_hub_content_dataset(
+                csv_path="s3://bucket/output/run-2.csv",
+                query_execution_id="query-2",
+            )
+
+        assert len(recorded_names) == 2
+        assert recorded_names[0] == recorded_names[1]
+        assert recorded_names[0] == "fs-customers-fg"
+        assert not re.search(r"-\d{8}-\d{6}$", recorded_names[0])
+        assert mock_session.sagemaker_client is mock_sagemaker_client
 
     def test_register_hub_content_called_on_success(self, mock_session, mock_feature_group):
         """DataSet.create is called with correct params."""
