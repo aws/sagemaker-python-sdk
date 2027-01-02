@@ -296,6 +296,57 @@ class TestDatasetBuilder:
         assert len(builder._feature_groups_to_be_merged) == 1
 
 
+class TestConstructDeletedQuery:
+    @staticmethod
+    def _feature_group():
+        cols = ["id", "event_time"]
+        return FeatureGroupToBeMerged(
+            cols,
+            cols,
+            cols,
+            "AwsDataCatalog",
+            "my_db",
+            "my_fg",
+            "id",
+            FeatureDefinition(feature_name="event_time", feature_type=FeatureTypeEnum.STRING),
+            table_type=TableType.FEATURE_GROUP,
+        )
+
+    @staticmethod
+    def _builder():
+        return DatasetBuilder(None, None, None)
+
+    def test_event_time_range_without_write_time_separates_where_and_and(self):
+        builder = self._builder()
+        builder.with_event_time_range(
+            datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc),
+        )
+
+        query = builder._construct_deleted_query(self._feature_group(), "base")
+
+        assert "is_deletedAND" not in query
+        assert "WHERE is_deleted AND " in query
+
+    def test_event_time_range_with_write_time_separates_conditions(self):
+        builder = self._builder()
+        builder.with_event_time_range(
+            datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc),
+        )
+        builder.as_of(datetime.datetime(2024, 3, 1, tzinfo=datetime.timezone.utc))
+
+        query = builder._construct_deleted_query(self._feature_group(), "base")
+
+        assert "is_deletedAND" not in query
+        assert "WHERE is_deleted AND " in query
+
+    def test_no_extra_conditions(self):
+        query = self._builder()._construct_deleted_query(self._feature_group(), "base")
+
+        assert "WHERE is_deleted)" in query
+
+
 class TestDatasetBuilderCreate:
     @pytest.fixture
     def mock_session(self):

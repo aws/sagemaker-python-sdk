@@ -750,7 +750,7 @@ class DatasetBuilder:
             conds = self._construct_event_time_conditions(
                 f"origin_{suffix}", fg.event_time_identifier_feature
             )
-            event_conds = "".join(f"AND {c}\n" for c in conds)
+            event_conds = "".join(f" AND {c}\n" for c in conds)
 
         return (
             f"deleted_{suffix} AS (\n"
