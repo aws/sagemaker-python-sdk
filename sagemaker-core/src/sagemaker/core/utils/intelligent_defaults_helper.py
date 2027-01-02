@@ -146,7 +146,7 @@ def _get_inferred_s3_uri(s3_uri, s3_resource_for_config):
         # Customer provided us with an incorrect s3 path.
         raise S3ConfigNotFoundError(
             s3_uri=s3_uri,
-            message="Provide a valid S3 URI in the format s3://<bucket>/<key-prefix>/{_CONFIG_FILE_NAME}.",
+            message=f"Provide a valid S3 URI in the format s3://<bucket>/<key-prefix>/{_CONFIG_FILE_NAME}.",
         )
     if len(s3_files_with_same_prefix) > 1:
         # Customer has provided us with a S3 URI which points to a directory
@@ -158,7 +158,7 @@ def _get_inferred_s3_uri(s3_uri, s3_resource_for_config):
             # We don't know which file we should be operating with.
             raise S3ConfigNotFoundError(
                 s3_uri=s3_uri,
-                message="Provide an S3 URI pointing to a directory that contains a {_CONFIG_FILE_NAME} file.",
+                message=f"Provide an S3 URI pointing to a directory that contains a {_CONFIG_FILE_NAME} file.",
             )
         # Customer has a config.yaml present in the directory that was provided as the S3 URI
         return inferred_s3_uri

@@ -15,7 +15,9 @@
 
 from __future__ import absolute_import
 
-from sagemaker.core.local.data import MultiRecordStrategy
+import pytest
+
+from sagemaker.core.local.data import MultiRecordStrategy, get_batch_strategy_instance
 
 
 class _ListSplitter:
@@ -58,3 +60,9 @@ def test_multi_record_strategy_pad_empty():
     result = list(strategy.pad("dummy", size=6))
 
     assert result == []
+
+
+def test_get_batch_strategy_instance_names_invalid_strategy():
+    """The error message includes the strategy that was rejected."""
+    with pytest.raises(ValueError, match="Invalid Batch Strategy: Invalid -"):
+        get_batch_strategy_instance("Invalid", _ListSplitter([]))

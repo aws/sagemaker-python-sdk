@@ -105,7 +105,7 @@ class TestGetBatchStrategyInstance:
     def test_raises_error_for_invalid_strategy(self):
         """Test raises ValueError for invalid strategy."""
         splitter = NoneSplitter()
-        with pytest.raises(ValueError, match="Invalid Batch Strategy"):
+        with pytest.raises(ValueError, match="Invalid Batch Strategy: Invalid -"):
             get_batch_strategy_instance("Invalid", splitter)
 
 
