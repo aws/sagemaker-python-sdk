@@ -445,7 +445,11 @@ def create_athena_query(feature_group_name: str, session: Session):
     """
     from sagemaker.mlops.feature_store.athena_query import AthenaQuery
 
-    fg = CoreFeatureGroup.get(feature_group_name=feature_group_name)
+    fg = CoreFeatureGroup.get(
+        feature_group_name=feature_group_name,
+        session=session.boto_session,
+        region=session.boto_region_name,
+    )
 
     if not fg.offline_store_config or not fg.offline_store_config.data_catalog_config:
         raise RuntimeError("No metastore is configured with this feature group.")
@@ -813,9 +817,7 @@ def get_feature_group_as_dataframe(
     msg = f"Feature Group used: {feature_group_name}"
     logger.info(msg)
 
-    fg = FeatureGroup(name=feature_group_name, sagemaker_session=sagemaker_session)
-
-    sample_query = fg.athena_query()
+    sample_query = create_athena_query(feature_group_name, sagemaker_session)
     query_string = re.sub(r"#\{(table)\}", sample_query.table_name, query)
 
     msg = f"Running query:\n\t{sample_query} \n\n\t-> Save on bucket {athena_bucket}\n"
