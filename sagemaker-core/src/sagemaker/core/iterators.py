@@ -193,6 +193,11 @@ class LineIterator(BaseIterator):
                 print("Unknown event type:" + chunk)
                 continue
 
+            # At this point line holds only the unfinished tail after the last newline.
+            if self.read_pos:
+                self.buffer = io.BytesIO(line)
+                self.read_pos = 0
+
             # Check buffer size before writing to prevent unbounded memory consumption
             chunk_size = len(chunk["PayloadPart"]["Bytes"])
             current_size = self.buffer.getbuffer().nbytes

@@ -166,6 +166,30 @@ def test_line_iterator_next_multiple_lines():
     assert line2 == b'{"outputs": [" line2"]}'
 
 
+def test_line_iterator_reclaims_consumed_lines(monkeypatch):
+    """Only the unfinished line should count towards the buffer limit on the next read."""
+    monkeypatch.setattr("sagemaker.core.iterators._MAX_BUFFER_SIZE", 8)
+    stream = [
+        {"PayloadPart": {"Bytes": b"one\ntw"}},
+        {"PayloadPart": {"Bytes": b"o\ntri\n"}},
+        {"PayloadPart": {"Bytes": b"four"}},
+    ]
+    assert list(LineIterator(stream)) == [b"one", b"two", b"tri", b"four"]
+
+
+def test_line_iterator_still_limits_unfinished_lines(monkeypatch):
+    """A partial line and the next chunk must still fit in the buffer together."""
+    monkeypatch.setattr("sagemaker.core.iterators._MAX_BUFFER_SIZE", 8)
+    stream = [
+        {"PayloadPart": {"Bytes": b"ok\n12345"}},
+        {"PayloadPart": {"Bytes": b"6789"}},
+    ]
+    iterator = LineIterator(stream)
+    assert next(iterator) == b"ok"
+    with pytest.raises(RuntimeError, match="Line buffer exceeded maximum size"):
+        next(iterator)
+
+
 def test_line_iterator_split_json():
     """Test LineIterator handles JSON split across multiple chunks."""
     mock_stream = [
