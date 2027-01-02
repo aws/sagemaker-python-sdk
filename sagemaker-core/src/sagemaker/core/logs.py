@@ -155,8 +155,7 @@ def log_stream(client, log_group, stream_name, start_time=0, skip=0):
 
     next_token = None
 
-    event_count = 1
-    while event_count > 0:
+    while True:
         if next_token is not None:
             token_arg = {"nextToken": next_token}
         else:
@@ -169,7 +168,6 @@ def log_stream(client, log_group, stream_name, start_time=0, skip=0):
             startFromHead=True,
             **token_arg,
         )
-        next_token = response["nextForwardToken"]
         events = response["events"]
         event_count = len(events)
         if event_count > skip:
@@ -180,3 +178,8 @@ def log_stream(client, log_group, stream_name, start_time=0, skip=0):
             events = []
         for ev in events:
             yield ev
+
+        # GetLogEvents can return an empty page while the forward token still advances.
+        if response["nextForwardToken"] == next_token:
+            break
+        next_token = response["nextForwardToken"]
